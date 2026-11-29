@@ -25,6 +25,24 @@ const STORAGE_PROVIDERS: readonly StorageProviderName[] = ["LOCAL_DISK"];
 /** Nest log levels, ordered most severe first. */
 export type LogLevel = "error" | "warn" | "log" | "debug" | "verbose";
 
+/**
+ * One PostgreSQL connection, in the shape the driver takes it.
+ *
+ * Named because there are two of them. A managed provider puts a connection
+ * pooler in front of Postgres, and the pooler cannot carry everything
+ * Postgres can — so the connection the application queries through and the
+ * connection a migration runs over are not always the same host.
+ */
+export interface DatabaseConnection {
+  readonly host: string;
+  readonly port: number;
+  readonly username: string;
+  readonly password: string;
+  readonly name: string;
+  readonly ssl: boolean;
+  readonly sslRejectUnauthorized: boolean;
+}
+
 export interface AppEnvironment {
   readonly nodeEnv: NodeEnvironment;
   readonly port: number;
@@ -116,15 +134,17 @@ export interface AppEnvironment {
       readonly templateLanguage: string;
     };
   };
-  readonly database: {
-    readonly host: string;
-    readonly port: number;
-    readonly username: string;
-    readonly password: string;
-    readonly name: string;
-    readonly ssl: boolean;
-    readonly sslRejectUnauthorized: boolean;
+  readonly database: DatabaseConnection & {
     readonly logging: boolean;
+    /**
+     * The same database, reached without the connection pooler.
+     *
+     * A pooler runs in transaction mode, which cannot carry session state,
+     * so the work that depends on it has to bypass one: migrations, dumps,
+     * logical replication, `LISTEN`/`NOTIFY`. Equal to the fields above when
+     * there is no pooler in front.
+     */
+    readonly direct: DatabaseConnection;
   };
 }
 
@@ -261,6 +281,201 @@ function readStorageProvider(source: NodeJS.ProcessEnv, issues: string[]): Stora
   return raw as StorageProviderName;
 }
 
+/**
+ * The pooled endpoint's hostname suffix.
+ *
+ * Neon serves one database on two hostnames that differ only by this suffix
+ * on the first label, so the direct endpoint is derivable from the pooled
+ * one. `DATABASE_URL_UNPOOLED` overrides the derivation for a provider that
+ * does not follow the convention.
+ */
+const POOLER_SUFFIX = "-pooler";
+
+/**
+ * libpq's `sslmode`, mapped onto what node-postgres can actually do.
+ *
+ * Two deliberate divergences from libpq. It has no opportunistic mode — it
+ * either negotiates TLS or it does not — so `allow` and `prefer` encrypt
+ * here rather than falling back to plaintext. And `require` in libpq
+ * encrypts *without* checking the certificate; this build checks it anyway,
+ * because `DATABASE_SSL_REJECT_UNAUTHORIZED` is meant to be the only way to
+ * opt out of verification and it has to mean the same thing whether the
+ * connection came from a URL or from the discrete variables.
+ */
+function readSslMode(
+  url: URL,
+  key: string,
+  issues: string[],
+  fallbackSsl: boolean,
+  rejectUnauthorized: boolean,
+): { ssl: boolean; sslRejectUnauthorized: boolean } {
+  const mode = url.searchParams.get("sslmode")?.trim().toLowerCase();
+  // No `sslmode` in the URL leaves the decision to DATABASE_SSL, which is
+  // the same default the discrete variables get. A managed provider always
+  // states one.
+  if (!mode) return { ssl: fallbackSsl, sslRejectUnauthorized: rejectUnauthorized };
+
+  switch (mode) {
+    case "disable":
+      return { ssl: false, sslRejectUnauthorized: rejectUnauthorized };
+    // The one value that asks for encryption without verification. It is
+    // explicit, so it wins over DATABASE_SSL_REJECT_UNAUTHORIZED.
+    case "no-verify":
+      return { ssl: true, sslRejectUnauthorized: false };
+    case "allow":
+    case "prefer":
+    case "require":
+    case "verify-ca":
+    case "verify-full":
+      return { ssl: true, sslRejectUnauthorized: rejectUnauthorized };
+    default:
+      issues.push(`${key} has an unrecognised sslmode "${mode}"`);
+      return { ssl: true, sslRejectUnauthorized: rejectUnauthorized };
+  }
+}
+
+/**
+ * Parses a `postgres://` connection string into the fields the driver takes.
+ *
+ * `DATABASE_URL` is how a managed provider hands over a database. It is
+ * parsed here rather than passed to `pg` as a URL for two reasons: the SSL
+ * decision stays in one place and keeps obeying
+ * `DATABASE_SSL_REJECT_UNAUTHORIZED`, and everything downstream — the
+ * application's connection and the migration CLI's — goes on reading one
+ * validated shape rather than branching on how the environment spelled it.
+ *
+ * Note that `channel_binding`, which Neon's URL carries, is a libpq
+ * parameter that node-postgres does not implement. It is accepted and
+ * ignored; the connection is still verified TLS.
+ */
+function parseConnectionUrl(
+  raw: string,
+  key: string,
+  issues: string[],
+  fallbackSsl: boolean,
+  rejectUnauthorized: boolean,
+): DatabaseConnection | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    issues.push(`${key} is not a valid URL`);
+    return null;
+  }
+
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+    issues.push(
+      `${key} must use the postgres:// or postgresql:// scheme, received "${url.protocol}//"`,
+    );
+    return null;
+  }
+
+  // Percent-decoded: a password containing `@`, `/` or `:` has to be encoded
+  // in the URL, and must not reach the driver still encoded.
+  const username = decodeURIComponent(url.username);
+  const password = decodeURIComponent(url.password);
+  const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
+
+  if (!username) issues.push(`${key} must carry a username`);
+  if (!password) issues.push(`${key} must carry a password`);
+  if (!name) issues.push(`${key} must name a database`);
+
+  const port = url.port === "" ? 5432 : Number(url.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    issues.push(`${key} must have a port between 1 and 65535, received "${url.port}"`);
+  }
+
+  return {
+    host: url.hostname,
+    port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 5432,
+    username,
+    password,
+    name,
+    ...readSslMode(url, key, issues, fallbackSsl, rejectUnauthorized),
+  };
+}
+
+/** The same connection with the pooler endpoint's suffix removed. */
+function withoutPooler(connection: DatabaseConnection): DatabaseConnection {
+  const labels = connection.host.split(".");
+  const endpoint = labels[0];
+  if (endpoint === undefined || !endpoint.endsWith(POOLER_SUFFIX)) return connection;
+
+  labels[0] = endpoint.slice(0, -POOLER_SUFFIX.length);
+  return { ...connection, host: labels.join(".") };
+}
+
+/**
+ * The database connections.
+ *
+ * A connection string is the only way to name a database — there are no
+ * discrete host/user/password variables. One URL, parsed once, is what a
+ * managed provider hands over, and it leaves nothing to assemble wrongly.
+ *
+ * **Which variable is read depends on `NODE_ENV`, and that is the point.**
+ * The suite drops and rebuilds its schema (`test/global-setup.ts`) and
+ * truncates every table between cases (`test/fixtures.ts`), so it reads
+ * `TEST_DATABASE_URL` and nothing else. `DATABASE_URL` is never even
+ * consulted under test. Pointing the suite at the application's database
+ * therefore takes deliberately pasting that URL into the test variable; it
+ * cannot happen by leaving an environment file in place.
+ */
+function readDatabase(
+  source: NodeJS.ProcessEnv,
+  issues: string[],
+  nodeEnv: NodeEnvironment,
+): AppEnvironment["database"] {
+  const logging = readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development");
+  // A URL that states no `sslmode` is assumed to be remote, because every
+  // database this reaches now is. Set DATABASE_SSL=false for a plaintext
+  // server on the loopback — a failed TLS handshake is a loud, one-line fix,
+  // whereas defaulting the other way would quietly send credentials to a
+  // managed provider in clear text.
+  const ssl = readBoolean(source, "DATABASE_SSL", issues, true);
+  // Verifying the server certificate is the whole point of enabling SSL.
+  // Turning verification off is an explicit, auditable opt-in for providers
+  // that present a self-signed certificate.
+  const sslRejectUnauthorized = readBoolean(
+    source,
+    "DATABASE_SSL_REJECT_UNAUTHORIZED",
+    issues,
+    true,
+  );
+
+  // Only reachable when something below recorded an issue, and
+  // `validateEnvironment` throws on any issue — so these values never reach
+  // a driver.
+  const unusable: DatabaseConnection = {
+    host: "",
+    port: 5432,
+    username: "",
+    password: "",
+    name: "",
+    ssl,
+    sslRejectUnauthorized,
+  };
+
+  const key = nodeEnv === "test" ? "TEST_DATABASE_URL" : "DATABASE_URL";
+  const url = source[key]?.trim() ?? "";
+  if (!url) {
+    issues.push(`${key} is required`);
+    return { ...unusable, logging, direct: unusable };
+  }
+
+  const pooled = parseConnectionUrl(url, key, issues, ssl, sslRejectUnauthorized);
+
+  // The direct endpoint is derived from the pooled one unless named. Both
+  // variables take the `_UNPOOLED` suffix, so the test and application paths
+  // are configured identically.
+  const unpooledKey = `${key}_UNPOOLED`;
+  const unpooled = source[unpooledKey]?.trim() ?? "";
+  const direct = unpooled
+    ? parseConnectionUrl(unpooled, unpooledKey, issues, ssl, sslRejectUnauthorized)
+    : pooled && withoutPooler(pooled);
+
+  return { ...(pooled ?? unusable), logging, direct: direct ?? unusable };
+}
+
 export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): AppEnvironment {
   const issues: string[] = [];
 
@@ -333,19 +548,7 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
       // into an error the laboratory cannot explain.
       renderTimeoutMs: readPositiveInt(source, "PDF_RENDER_TIMEOUT_MS", issues, 30_000, 300_000),
     },
-    database: {
-      host: readString(source, "DATABASE_HOST", issues, "localhost"),
-      port: readPort(source, "DATABASE_PORT", issues, 5432),
-      username: readString(source, "DATABASE_USER", issues),
-      password: readString(source, "DATABASE_PASSWORD", issues),
-      name: readString(source, "DATABASE_NAME", issues),
-      ssl: readBoolean(source, "DATABASE_SSL", issues, false),
-      // Verifying the server certificate is the whole point of enabling SSL.
-      // Turning verification off is an explicit, auditable opt-in for
-      // providers that present a self-signed certificate.
-      sslRejectUnauthorized: readBoolean(source, "DATABASE_SSL_REJECT_UNAUTHORIZED", issues, true),
-      logging: readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development"),
-    },
+    database: readDatabase(source, issues, nodeEnv),
   };
 
   if (issues.length > 0) {

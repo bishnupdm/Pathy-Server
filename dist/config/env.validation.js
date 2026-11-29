@@ -107,6 +107,97 @@ function readStorageProvider(source, issues) {
     }
     return raw;
 }
+const POOLER_SUFFIX = "-pooler";
+function readSslMode(url, key, issues, fallbackSsl, rejectUnauthorized) {
+    const mode = url.searchParams.get("sslmode")?.trim().toLowerCase();
+    if (!mode)
+        return { ssl: fallbackSsl, sslRejectUnauthorized: rejectUnauthorized };
+    switch (mode) {
+        case "disable":
+            return { ssl: false, sslRejectUnauthorized: rejectUnauthorized };
+        case "no-verify":
+            return { ssl: true, sslRejectUnauthorized: false };
+        case "allow":
+        case "prefer":
+        case "require":
+        case "verify-ca":
+        case "verify-full":
+            return { ssl: true, sslRejectUnauthorized: rejectUnauthorized };
+        default:
+            issues.push(`${key} has an unrecognised sslmode "${mode}"`);
+            return { ssl: true, sslRejectUnauthorized: rejectUnauthorized };
+    }
+}
+function parseConnectionUrl(raw, key, issues, fallbackSsl, rejectUnauthorized) {
+    let url;
+    try {
+        url = new URL(raw);
+    }
+    catch {
+        issues.push(`${key} is not a valid URL`);
+        return null;
+    }
+    if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+        issues.push(`${key} must use the postgres:// or postgresql:// scheme, received "${url.protocol}//"`);
+        return null;
+    }
+    const username = decodeURIComponent(url.username);
+    const password = decodeURIComponent(url.password);
+    const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
+    if (!username)
+        issues.push(`${key} must carry a username`);
+    if (!password)
+        issues.push(`${key} must carry a password`);
+    if (!name)
+        issues.push(`${key} must name a database`);
+    const port = url.port === "" ? 5432 : Number(url.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        issues.push(`${key} must have a port between 1 and 65535, received "${url.port}"`);
+    }
+    return {
+        host: url.hostname,
+        port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 5432,
+        username,
+        password,
+        name,
+        ...readSslMode(url, key, issues, fallbackSsl, rejectUnauthorized),
+    };
+}
+function withoutPooler(connection) {
+    const labels = connection.host.split(".");
+    const endpoint = labels[0];
+    if (endpoint === undefined || !endpoint.endsWith(POOLER_SUFFIX))
+        return connection;
+    labels[0] = endpoint.slice(0, -POOLER_SUFFIX.length);
+    return { ...connection, host: labels.join(".") };
+}
+function readDatabase(source, issues, nodeEnv) {
+    const logging = readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development");
+    const ssl = readBoolean(source, "DATABASE_SSL", issues, true);
+    const sslRejectUnauthorized = readBoolean(source, "DATABASE_SSL_REJECT_UNAUTHORIZED", issues, true);
+    const unusable = {
+        host: "",
+        port: 5432,
+        username: "",
+        password: "",
+        name: "",
+        ssl,
+        sslRejectUnauthorized,
+    };
+    const key = nodeEnv === "test" ? "TEST_DATABASE_URL" : "DATABASE_URL";
+    const url = source[key]?.trim() ?? "";
+    if (!url) {
+        issues.push(`${key} is required`);
+        return { ...unusable, logging, direct: unusable };
+    }
+    const pooled = parseConnectionUrl(url, key, issues, ssl, sslRejectUnauthorized);
+    const unpooledKey = `${key}_UNPOOLED`;
+    const unpooled = source[unpooledKey]?.trim() ?? "";
+    const direct = unpooled
+        ? parseConnectionUrl(unpooled, unpooledKey, issues, ssl, sslRejectUnauthorized)
+        : pooled && withoutPooler(pooled);
+    return { ...(pooled ?? unusable), logging, direct: direct ?? unusable };
+}
 export function validateEnvironment(source = process.env) {
     const issues = [];
     const nodeEnv = readNodeEnv(source, issues);
@@ -153,16 +244,7 @@ export function validateEnvironment(source = process.env) {
             chromiumPath: source.PDF_CHROMIUM_PATH?.trim() ?? "",
             renderTimeoutMs: readPositiveInt(source, "PDF_RENDER_TIMEOUT_MS", issues, 30_000, 300_000),
         },
-        database: {
-            host: readString(source, "DATABASE_HOST", issues, "localhost"),
-            port: readPort(source, "DATABASE_PORT", issues, 5432),
-            username: readString(source, "DATABASE_USER", issues),
-            password: readString(source, "DATABASE_PASSWORD", issues),
-            name: readString(source, "DATABASE_NAME", issues),
-            ssl: readBoolean(source, "DATABASE_SSL", issues, false),
-            sslRejectUnauthorized: readBoolean(source, "DATABASE_SSL_REJECT_UNAUTHORIZED", issues, true),
-            logging: readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development"),
-        },
+        database: readDatabase(source, issues, nodeEnv),
     };
     if (issues.length > 0) {
         throw new EnvironmentValidationError(issues);

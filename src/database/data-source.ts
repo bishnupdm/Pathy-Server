@@ -11,19 +11,28 @@ import { ENTITIES } from "./entities/index.js";
  * (see `database.module.ts`); this file exists so `npm run migration:*` can
  * connect without booting the Nest application. Both paths read the same
  * validated environment.
+ *
+ * It uses `database.direct` rather than the application's connection. Where
+ * a managed provider puts a pooler in front of Postgres, that pooler runs in
+ * transaction mode and cannot carry session state — and a migration that
+ * runs over one fails in ways that never name pooling: a `SET` that does not
+ * outlive its own transaction, so the next statement reports a relation that
+ * does not exist, or a write landing on a backend left read-only by an
+ * earlier client. Without a pooler the two connections are identical.
  */
 loadEnvFile({ path: [".env.local", ".env"], quiet: true });
 
 const { database } = validateEnvironment();
+const connection = database.direct;
 
 export const dataSourceOptions = {
   type: "postgres" as const,
-  host: database.host,
-  port: database.port,
-  username: database.username,
-  password: database.password,
-  database: database.name,
-  ssl: database.ssl ? { rejectUnauthorized: database.sslRejectUnauthorized } : false,
+  host: connection.host,
+  port: connection.port,
+  username: connection.username,
+  password: connection.password,
+  database: connection.name,
+  ssl: connection.ssl ? { rejectUnauthorized: connection.sslRejectUnauthorized } : false,
   // Schema changes go through migrations only — never `synchronize`
   // (docs/DATABASE.md §2, docs/PHASES.md §8).
   synchronize: false,

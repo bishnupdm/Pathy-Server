@@ -4,14 +4,15 @@ import { validateEnvironment } from "../config/env.validation.js";
 import { ENTITIES } from "./entities/index.js";
 loadEnvFile({ path: [".env.local", ".env"], quiet: true });
 const { database } = validateEnvironment();
+const connection = database.direct;
 export const dataSourceOptions = {
     type: "postgres",
-    host: database.host,
-    port: database.port,
-    username: database.username,
-    password: database.password,
-    database: database.name,
-    ssl: database.ssl ? { rejectUnauthorized: database.sslRejectUnauthorized } : false,
+    host: connection.host,
+    port: connection.port,
+    username: connection.username,
+    password: connection.password,
+    database: connection.name,
+    ssl: connection.ssl ? { rejectUnauthorized: connection.sslRejectUnauthorized } : false,
     synchronize: false,
     migrationsRun: false,
     entities: [...ENTITIES],

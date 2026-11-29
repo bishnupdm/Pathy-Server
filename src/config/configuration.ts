@@ -3,6 +3,7 @@ import { ConfigModule } from "@nestjs/config";
 import { validateEnvironment } from "./env.validation.js";
 import type {
   AppEnvironment,
+  DatabaseConnection,
   LogLevel,
   NodeEnvironment,
   StorageProviderName,
@@ -23,4 +24,4 @@ export const appConfigModule = ConfigModule.forRoot({
   }),
 });
 
-export type { AppEnvironment, LogLevel, NodeEnvironment, StorageProviderName };
+export type { AppEnvironment, DatabaseConnection, LogLevel, NodeEnvironment, StorageProviderName };

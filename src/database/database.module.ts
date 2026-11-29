@@ -16,6 +16,13 @@ import type { AppEnvironment } from "../config/configuration.js";
  *
  * `synchronize` is permanently false: every schema change must be a
  * reviewed migration (docs/DATABASE.md §2, §45).
+ *
+ * This is the application's query traffic, so it uses the pooled connection
+ * when the environment supplies one — `database.direct` is for the migration
+ * CLI (see `data-source.ts`). Nothing here depends on session state: there
+ * is no `schema` to `SET search_path` for, and the delivery queue polls
+ * `FOR UPDATE SKIP LOCKED` inside a transaction rather than using
+ * `LISTEN`/`NOTIFY`, so a pooler in transaction mode carries all of it.
  */
 @Module({
   imports: [
