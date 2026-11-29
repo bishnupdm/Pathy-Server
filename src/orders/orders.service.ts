@@ -1,0 +1,771 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { DataSource, Not } from "typeorm";
+import type { EntityManager, SelectQueryBuilder } from "typeorm";
+
+import { Invoice } from "../billing/entities/invoice.entity.js";
+import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
+import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import type { Paginated } from "../common/http/pagination.dto.js";
+import type { OrderItemStatus, OrderStatus } from "../database/entities/status.js";
+import { PackageTest } from "../master-data/entities/package-test.entity.js";
+import { Package } from "../master-data/entities/package.entity.js";
+import { Test } from "../master-data/entities/test.entity.js";
+import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
+import { SamplesService } from "../samples/samples.service.js";
+import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { Visit } from "../visits/entities/visit.entity.js";
+import { OrderItem } from "./entities/order-item.entity.js";
+import { Order } from "./entities/order.entity.js";
+import type {
+  AddOrderItemsDto,
+  CreateOrderDto,
+  OrderLineDto,
+  OrderQueryDto,
+  UpdateOrderDto,
+} from "./dto/order.dto.js";
+
+/** A line ready to be written, with its price already taken from the catalogue. */
+interface ResolvedLine {
+  testId: string | null;
+  packageId: string | null;
+  price: string;
+  discount: string;
+}
+
+/**
+ * Which statuses an order may move to from the one it holds.
+ *
+ * `COMPLETED` and `CANCELLED` are both terminal. A completed order has had
+ * its results reported; a cancelled one was withdrawn. Neither is something
+ * to reopen — the honest action is a new order, which says what actually
+ * happened.
+ */
+const ALLOWED_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  CONFIRMED: ["IN_PROGRESS", "COMPLETED", "CANCELLED"],
+  IN_PROGRESS: ["COMPLETED", "CANCELLED"],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    private readonly numbering: NumberingService,
+    private readonly samples: SamplesService,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  /**
+   * A page of orders, never wider than the caller's branch access.
+   *
+   * Orders are branch-owned (docs/MULTI_TENANCY.md §12), so the list is
+   * confined to `authorizedBranchIds` before any filter the caller asked
+   * for. An empty grant means no orders — never all of them.
+   */
+  async list(context: TenantContext, query: OrderQueryDto): Promise<Paginated<Order>> {
+    const { page, pageSize, skip, take } = paginationOf(query);
+
+    if (context.authorizedBranchIds.length === 0) {
+      return { rows: [], meta: paginatedMeta(page, pageSize, 0) };
+    }
+
+    const builder = this.repositories
+      .for(Order, context)
+      .createQueryBuilder("order")
+      .leftJoinAndSelect("order.patient", "patient")
+      .leftJoinAndSelect("order.visit", "visit")
+      .leftJoinAndSelect("order.branch", "branch")
+      .andWhere("order.branchId IN (:...authorizedBranches)", {
+        authorizedBranches: context.authorizedBranchIds,
+      })
+      .orderBy("order.createdAt", "DESC")
+      .skip(skip)
+      .take(take);
+
+    // Asking for a branch outside the grant narrows the result to nothing
+    // rather than widening it: the predicate above still stands.
+    if (query.branchId)
+      builder.andWhere("order.branchId = :branchId", { branchId: query.branchId });
+    if (query.patientId) {
+      builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
+    }
+    if (query.visitId) builder.andWhere("order.visitId = :visitId", { visitId: query.visitId });
+    if (query.status && query.status !== "ALL") {
+      builder.andWhere("order.status = :status", { status: query.status });
+    }
+    if (query.priority)
+      builder.andWhere("order.priority = :priority", { priority: query.priority });
+    if (query.from) builder.andWhere("order.createdAt >= :from", { from: query.from });
+    if (query.to) {
+      // Inclusive of the whole closing day: `to` is a calendar date and the
+      // column is an instant, so a plain `<=` would exclude that morning.
+      builder.andWhere("order.createdAt < (:to::date + interval '1 day')", { to: query.to });
+    }
+    if (query.search) {
+      builder.andWhere(
+        "(order.orderNumber ILIKE :search" +
+          " OR patient.patientCode ILIKE :search" +
+          " OR patient.firstName ILIKE :search" +
+          " OR patient.lastName ILIKE :search)",
+        { search: `%${query.search}%` },
+      );
+    }
+
+    const [rows, total] = await builder.getManyAndCount();
+
+    return { rows, meta: paginatedMeta(page, pageSize, total) };
+  }
+
+  /**
+   * One order with its lines, or 404.
+   *
+   * An order in a branch this membership may not act in reads as not found
+   * rather than forbidden: a 403 would confirm it exists, turning an
+   * authorisation error into a way to probe for valid identifiers.
+   */
+  async findOne(context: TenantContext, id: string): Promise<Order> {
+    const order = await this.itemsQuery(context).andWhere("order.id = :id", { id }).getOne();
+
+    if (!order) {
+      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+    }
+
+    this.assertVisibleBranch(context, order);
+
+    return order;
+  }
+
+  /**
+   * Place an order.
+   *
+   * The patient and branch come from the visit, never from the request
+   * (docs/MULTI_TENANCY.md §7): an order happens wherever the attendance did
+   * and for whoever attended, so there is no mismatched pair for a caller to
+   * send. The visit must still be open — adding tests to a visit someone has
+   * closed or cancelled is almost always a mistake about which visit.
+   *
+   * Everything after that is one transaction: allocating the order number,
+   * writing the order, expanding and pricing its lines, and totalling them.
+   * A failure at any point leaves no order, no orphan lines and no gap in
+   * the numbering.
+   */
+  async create(context: TenantContext, dto: CreateOrderDto): Promise<Order> {
+    if (dto.id) {
+      const existing = await this.repositories
+        .for(Order, context)
+        .findOne({ where: { id: dto.id } });
+      if (existing) return this.findOne(context, existing.id);
+    }
+
+    const visit = await this.repositories.for(Visit, context).findByIdOrFail(dto.visitId);
+    this.repositories.assertBranchAuthorized(context, visit.branchId);
+
+    if (visit.status !== "OPEN") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: `This visit is ${visit.status.toLowerCase()} and cannot take new orders.`,
+      });
+    }
+
+    const created = await this.insertOrder(context, dto, visit);
+
+    return this.findOne(context, created);
+  }
+
+  private async insertOrder(
+    context: TenantContext,
+    dto: CreateOrderDto,
+    visit: Visit,
+  ): Promise<string> {
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const orders = this.repositories.inTransaction(Order, context, manager);
+        const orderNumber = await this.numbering.next(
+          manager,
+          NumberScope.ORDER,
+          context.tenantId,
+          // Order numbers are unique per branch (docs/DATABASE.md §19).
+          visit.branchId,
+        );
+
+        // `insert`, never `save`: with a client-supplied primary key `save`
+        // would update whatever row already holds it, in any laboratory
+        // (see `TenantScopedRepository.insert`).
+        const order = await orders.insert({
+          ...(dto.id ? { id: dto.id } : {}),
+          branchId: visit.branchId,
+          patientId: visit.patientId,
+          visitId: visit.id,
+          orderNumber,
+          status: "CONFIRMED" as const,
+          priority: dto.priority ?? "ROUTINE",
+          totalAmount: "0",
+          discountAmount: "0",
+          netAmount: "0",
+          createdBy: context.userId,
+          version: 1,
+        });
+
+        await this.writeLines(context, manager, order.id, dto.items, new Set());
+        await this.recalculateTotals(manager, context, order.id);
+
+        // Placing the order is what decides which specimens are needed
+        // (docs/PHASES.md §16). In the same transaction, so an order can
+        // never exist with nobody knowing what to draw for it.
+        await this.samples.planForOrder(manager, context, order.id);
+
+        return order.id;
+      });
+    } catch (error) {
+      if (sqlStateOf(error) !== SqlState.UNIQUE_VIOLATION) throw error;
+
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "That order identifier is already in use. Generate a new one and retry.",
+      });
+    }
+  }
+
+  /** Add lines to an order that is still being worked. */
+  async addItems(context: TenantContext, id: string, dto: AddOrderItemsDto): Promise<Order> {
+    const order = await this.findOne(context, id);
+    this.assertOpenForChanges(order);
+
+    const alreadyOrdered = new Set(
+      order.items
+        .filter((item) => item.testId !== null && item.status !== "CANCELLED")
+        .map((item) => item.testId as string),
+    );
+
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockUninvoiced(manager, context, order.id);
+      await this.writeLines(context, manager, order.id, dto.items, alreadyOrdered);
+      await this.recalculateTotals(manager, context, order.id);
+
+      // Only the lines with no live sample are planned, so this adds a
+      // specimen for a newly-ordered test and leaves the rest alone.
+      await this.samples.planForOrder(manager, context, order.id);
+    });
+
+    return this.findOne(context, id);
+  }
+
+  /**
+   * Price the requested lines and write them.
+   *
+   * `alreadyOrdered` carries the tests the order holds from an earlier
+   * request, so duplicate detection spans the whole order and not just this
+   * batch (docs/DESIGN.md §30).
+   */
+  private async writeLines(
+    context: TenantContext,
+    manager: EntityManager,
+    orderId: string,
+    lines: readonly OrderLineDto[],
+    alreadyOrdered: Set<string>,
+  ): Promise<void> {
+    const resolved = await this.resolveLines(context, manager, lines, alreadyOrdered);
+    const items = this.repositories.inTransaction(OrderItem, context, manager);
+
+    for (const line of resolved) {
+      await items.insert({
+        orderId,
+        testId: line.testId,
+        packageId: line.packageId,
+        price: line.price,
+        discount: line.discount,
+        status: "PENDING" as const,
+      });
+    }
+  }
+
+  /**
+   * Turn what the caller asked for into priced lines.
+   *
+   * This is where the snapshot is taken (docs/PHASES.md §14): the catalogue
+   * price is copied onto the line and never read again, so repricing a test
+   * tomorrow cannot rewrite what this order cost.
+   *
+   * A package becomes several lines — one carrying its price, and one per
+   * test it contains today, priced at zero. Expanding now rather than
+   * resolving through `package_tests` on read is what makes the *contents* a
+   * snapshot too: a package that gains a test next month must not
+   * retroactively add it to an order placed today.
+   */
+  private async resolveLines(
+    context: TenantContext,
+    manager: EntityManager,
+    lines: readonly OrderLineDto[],
+    alreadyOrdered: Set<string>,
+  ): Promise<ResolvedLine[]> {
+    const tests = this.repositories.inTransaction(Test, context, manager);
+    const packages = this.repositories.inTransaction(Package, context, manager);
+    const resolved: ResolvedLine[] = [];
+    const seen = new Set(alreadyOrdered);
+
+    for (const line of lines) {
+      const hasTest = line.testId !== undefined;
+      const hasPackage = line.packageId !== undefined;
+
+      if (hasTest === hasPackage) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message: "Each order line names either a test or a package, not both and not neither.",
+        });
+      }
+
+      if (line.testId !== undefined) {
+        const test = await tests.findByIdOrFail(line.testId);
+        this.assertOrderable(test.status, "test", test.name);
+        this.claim(seen, test.id, test.name);
+
+        resolved.push({
+          testId: test.id,
+          packageId: null,
+          price: test.price,
+          discount: line.discount ?? "0",
+        });
+        continue;
+      }
+
+      const bundle = await packages.findByIdOrFail(line.packageId as string);
+      this.assertOrderable(bundle.status, "package", bundle.name);
+
+      const contents = await this.packageContents(context, manager, bundle.id);
+      if (contents.length === 0) {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message: `The package "${bundle.name}" has no tests in it and cannot be ordered.`,
+        });
+      }
+
+      // The charge for the bundle. Its tests follow, priced at zero.
+      resolved.push({
+        testId: null,
+        packageId: bundle.id,
+        price: bundle.price,
+        discount: line.discount ?? "0",
+      });
+
+      for (const test of contents) {
+        this.claim(seen, test.id, test.name, bundle.name);
+        resolved.push({ testId: test.id, packageId: bundle.id, price: "0", discount: "0" });
+      }
+    }
+
+    return resolved;
+  }
+
+  /** The tests a package contains right now. */
+  private async packageContents(
+    context: TenantContext,
+    manager: EntityManager,
+    packageId: string,
+  ): Promise<Test[]> {
+    return this.repositories
+      .inTransaction(Test, context, manager)
+      .createQueryBuilder("test")
+      .innerJoin(PackageTest, "link", "link.test_id = test.id AND link.tenant_id = test.tenant_id")
+      .andWhere("link.package_id = :packageId", { packageId })
+      .orderBy("test.name", "ASC")
+      .getMany();
+  }
+
+  /**
+   * Refuse a test that is already on the order.
+   *
+   * Duplicate prevention is listed among order creation's requirements
+   * (docs/DESIGN.md §30), and the common way to trip it is not clicking
+   * twice — it is ordering a package that happens to contain a test already
+   * added on its own. Saying which package makes that fixable rather than
+   * baffling.
+   *
+   * A partial unique index on `(order_id, test_id)` enforces the same rule
+   * in the database; this check exists to make the refusal legible.
+   */
+  private claim(seen: Set<string>, testId: string, testName: string, viaPackage?: string): void {
+    if (!seen.has(testId)) {
+      seen.add(testId);
+      return;
+    }
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message: viaPackage
+        ? `"${testName}" is already on this order, and the package "${viaPackage}" contains it too.`
+        : `"${testName}" is already on this order.`,
+    });
+  }
+
+  /** Retirement exists precisely so that retired configuration stops being orderable. */
+  private assertOrderable(status: string, kind: string, name: string): void {
+    if (status === "ACTIVE") return;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message: `The ${kind} "${name}" has been retired and can no longer be ordered.`,
+    });
+  }
+
+  /**
+   * Re-total an order from its lines, in the database.
+   *
+   * Every figure here is NUMERIC and every sum is computed by PostgreSQL.
+   * Nothing is added up in JavaScript, because JavaScript has one numeric
+   * type and it is a double — which cannot represent 0.1, let alone total a
+   * column of prices without drift (docs/DATABASE.md §2).
+   *
+   * Cancelled lines are excluded: an order with a withdrawn test is owed
+   * less. The order's own cancellation is different and deliberately does
+   * *not* touch the lines, so a cancelled order still records what it was
+   * worth.
+   *
+   * `version` is untouched. It exists so that a client cannot overwrite an
+   * edit it never saw (docs/DATABASE.md §38), and these three columns are
+   * server-derived — no client ever sends them, so none can clobber them.
+   * Bumping it here would only invalidate the caller's token for edits it is
+   * genuinely entitled to make.
+   *
+   * Raw SQL is a deliberate exception to routing everything through
+   * `TenantScopedRepository`: `UPDATE … FROM (subquery)` is not something
+   * that wrapper expresses. The tenant is not thereby unscoped — it is bound
+   * into both the inner and outer predicates, from the request's
+   * server-derived context.
+   */
+  private async recalculateTotals(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE "orders" AS o
+          SET "total_amount"    = t.total,
+              "discount_amount" = t.discount,
+              "net_amount"      = t.net,
+              "updated_at"      = now()
+         FROM (
+           SELECT coalesce(sum("price"), 0)      AS total,
+                  coalesce(sum("discount"), 0)   AS discount,
+                  coalesce(sum("net_amount"), 0) AS net
+             FROM "order_items"
+            WHERE "order_id" = $1
+              AND "tenant_id" = $2
+              AND "status" <> 'CANCELLED'
+         ) AS t
+        WHERE o."id" = $1
+          AND o."tenant_id" = $2`,
+      [orderId, context.tenantId],
+    );
+  }
+
+  /** Change an order's own fields, refusing a stale write (docs/DATABASE.md §38). */
+  async update(context: TenantContext, id: string, dto: UpdateOrderDto): Promise<Order> {
+    const { expectedVersion, ...changes } = dto;
+    const order = await this.findOne(context, id);
+    this.assertOpenForChanges(order);
+
+    const defined = Object.fromEntries(
+      Object.entries(changes).filter(([, value]) => value !== undefined),
+    );
+
+    const result = await this.repositories.for(Order, context).update(
+      { id, version: expectedVersion ?? order.version },
+      {
+        ...defined,
+        version: order.version + 1,
+      },
+    );
+
+    if (result.affected === 0) {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          "This order has been changed by someone else since you loaded it. " +
+          "Reload it and reapply your changes.",
+      });
+    }
+
+    return this.findOne(context, id);
+  }
+
+  /** Move an order along its lifecycle. Cancellation has its own method. */
+  async setStatus(
+    context: TenantContext,
+    id: string,
+    status: Exclude<OrderStatus, "CANCELLED">,
+  ): Promise<Order> {
+    return this.transition(context, id, status);
+  }
+
+  /**
+   * Withdraw an order.
+   *
+   * Separate from `setStatus` because it is a separate grant:
+   * `order:cancel` is its own permission in the catalogue, and one route
+   * cannot demand different permissions for different bodies.
+   *
+   * The lines are deliberately left alone. Cancelling them would re-total
+   * the order to zero and erase what it was worth, and a cancelled order is
+   * still a record of something that was asked for.
+   */
+  async cancel(context: TenantContext, id: string): Promise<Order> {
+    const order = await this.findOne(context, id);
+
+    if (order.status === "CANCELLED") return order;
+    this.assertTransitionAllowed(order.status, "CANCELLED");
+
+    // The lock and the invoice check are in one transaction with the write,
+    // so an invoice cannot be raised against this order while it is being
+    // withdrawn (see `lockUninvoiced`).
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockUninvoiced(manager, context, id);
+
+      await this.repositories
+        .inTransaction(Order, context, manager)
+        .update({ id }, { status: "CANCELLED" as const, version: order.version + 1 });
+    });
+
+    return this.findOne(context, id);
+  }
+
+  private async transition(
+    context: TenantContext,
+    id: string,
+    status: OrderStatus,
+  ): Promise<Order> {
+    const order = await this.findOne(context, id);
+
+    if (order.status === status) return order;
+
+    this.assertTransitionAllowed(order.status, status);
+
+    await this.repositories
+      .for(Order, context)
+      .update({ id }, { status, version: order.version + 1 });
+
+    return this.findOne(context, id);
+  }
+
+  /**
+   * Withdraw or reinstate one line.
+   *
+   * A test is cancelled rather than deleted, for the reason everything else
+   * in this system is: the row is the record that it was ordered, and from
+   * Phase 10 a sample may already reference it (docs/DATABASE.md §43).
+   *
+   * The order is re-totalled afterwards, so withdrawing a test reduces what
+   * is owed.
+   */
+  async setItemStatus(
+    context: TenantContext,
+    orderId: string,
+    itemId: string,
+    status: OrderItemStatus,
+  ): Promise<Order> {
+    const order = await this.findOne(context, orderId);
+    this.assertOpenForChanges(order);
+
+    const item = order.items.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+    }
+
+    // A package charge takes its tests with it, so a withdrawal affects
+    // every line the bundle paid for, not just the one named.
+    const affected =
+      item.packageId !== null && item.testId === null
+        ? order.items
+            .filter((candidate) => candidate.packageId === item.packageId)
+            .map((candidate) => candidate.id)
+        : [itemId];
+
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockUninvoiced(manager, context, orderId);
+
+      // Inside the order's row lock, so a sample cannot be collected in the
+      // window between this check and the write it guards.
+      if (status === "CANCELLED") {
+        await this.samples.assertItemsNotDrawn(manager, context, affected);
+      }
+
+      await this.repositories
+        .inTransaction(OrderItem, context, manager)
+        .update({ id: itemId }, { status });
+
+      // A cancelled package charge takes its tests with it: the bundle was
+      // withdrawn, so the tests it paid for are no longer ordered.
+      if (item.packageId !== null && item.testId === null) {
+        await manager
+          .createQueryBuilder()
+          .update(OrderItem)
+          .set({ status })
+          .where("order_id = :orderId", { orderId })
+          .andWhere("tenant_id = :tenantId", { tenantId: context.tenantId })
+          .andWhere("package_id = :packageId", { packageId: item.packageId })
+          .execute();
+      }
+
+      await this.recalculateTotals(manager, context, orderId);
+
+      // Reinstating a withdrawn line makes it need a specimen again.
+      // Planning is idempotent, so this is a no-op for every other status.
+      await this.samples.planForOrder(manager, context, orderId);
+    });
+
+    return this.findOne(context, orderId);
+  }
+
+  /** Change a line's discount, then re-total. */
+  async setItemDiscount(
+    context: TenantContext,
+    orderId: string,
+    itemId: string,
+    discount: string,
+  ): Promise<Order> {
+    const order = await this.findOne(context, orderId);
+    this.assertOpenForChanges(order);
+
+    const item = order.items.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+    }
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        await this.lockUninvoiced(manager, context, orderId);
+
+        await this.repositories
+          .inTransaction(OrderItem, context, manager)
+          .update({ id: itemId }, { discount });
+
+        await this.recalculateTotals(manager, context, orderId);
+      });
+    } catch (error) {
+      // The database refuses a discount larger than the price; without this
+      // the refusal would escape as a 500.
+      if (sqlStateOf(error) !== SqlState.CHECK_VIOLATION) throw error;
+
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: "A discount cannot exceed the price of the line it applies to.",
+      });
+    }
+
+    return this.findOne(context, orderId);
+  }
+
+  /**
+   * Refuse to change an order that has been billed (docs/PHASES.md §15).
+   *
+   * An invoice snapshots what the order cost at the moment it was raised,
+   * and nothing recomputes it afterwards — that is what makes it a statement
+   * rather than a live view. Adding a test to an already-invoiced order, or
+   * discounting one, would therefore leave the two silently disagreeing
+   * about what is owed, which is exactly the inconsistency Phase 9's gate is
+   * about.
+   *
+   * So the order is frozen while a live invoice stands. Cancelling the
+   * invoice releases it, and the amended order can then be billed again —
+   * `uq_invoices_order` is partial on `status <> 'CANCELLED'`, so both
+   * documents survive and the correction is visible.
+   *
+   * Reached through a tenant-scoped repository rather than through
+   * `BillingService`, so `OrdersModule` and `BillingModule` do not form a
+   * cycle.
+   */
+  private async lockUninvoiced(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    /*
+     * Take the order's row lock first, and hold it to the end of this
+     * transaction. `BillingService` locks the same row while it reads the
+     * figures it bills, so the two serialise rather than interleave.
+     *
+     * Order matters: checking for an invoice *before* taking the lock would
+     * be advisory only — an invoice could be raised in the window between
+     * the check and the write, and would then state a total the order no
+     * longer agrees with.
+     *
+     * Raw SQL because `TenantScopedRepository` does not express `FOR
+     * UPDATE`. `tenant_id` is bound from the server-derived context, so this
+     * cannot lock another laboratory's row.
+     */
+    await manager.query(
+      `SELECT "id" FROM "orders" WHERE "id" = $1 AND "tenant_id" = $2 FOR UPDATE`,
+      [orderId, context.tenantId],
+    );
+
+    const invoiced = await this.repositories
+      .inTransaction(Invoice, context, manager)
+      .exists({ orderId, status: Not("CANCELLED") });
+
+    if (!invoiced) return;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message:
+        "This order has been invoiced and can no longer be changed. " +
+        "Cancel the invoice first if it needs amending.",
+    });
+  }
+
+  /** The lifecycle rule, shared by `transition` and `cancel`. */
+  private assertTransitionAllowed(from: OrderStatus, to: OrderStatus): void {
+    if (ALLOWED_TRANSITIONS[from].includes(to)) return;
+
+    throw new BadRequestException({
+      code: ApiErrorCode.VALIDATION_FAILED,
+      message: `A ${from.toLowerCase().replace("_", " ")} order cannot be marked ${to
+        .toLowerCase()
+        .replace("_", " ")}.`,
+    });
+  }
+
+  /** Orders that are finished or withdrawn are a record, not a working document. */
+  private assertOpenForChanges(order: Order): void {
+    if (order.status === "CONFIRMED" || order.status === "IN_PROGRESS") return;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message: `This order is ${order.status.toLowerCase()} and can no longer be changed.`,
+    });
+  }
+
+  /**
+   * An order with its lines, each line with what it names.
+   *
+   * Ordered so a reader sees the shape of the order: standalone tests first,
+   * then each package as a block with its charge line at the head of the
+   * tests it paid for.
+   */
+  private itemsQuery(context: TenantContext): SelectQueryBuilder<Order> {
+    return this.repositories
+      .for(Order, context)
+      .createQueryBuilder("order")
+      .leftJoinAndSelect("order.patient", "patient")
+      .leftJoinAndSelect("order.visit", "visit")
+      .leftJoinAndSelect("order.branch", "branch")
+      .leftJoinAndSelect("order.items", "item")
+      .leftJoinAndSelect("item.test", "test")
+      .leftJoinAndSelect("item.package", "package")
+      .orderBy("item.packageId", "ASC", "NULLS FIRST")
+      .addOrderBy("test.name", "ASC", "NULLS FIRST");
+  }
+
+  /** Branch access is a second axis of authorisation, checked on every read. */
+  private assertVisibleBranch(context: TenantContext, order: Order): void {
+    if (context.authorizedBranchIds.includes(order.branchId)) return;
+
+    throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+  }
+}

@@ -1,0 +1,587 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { DataSource, In } from "typeorm";
+import type { EntityManager } from "typeorm";
+
+import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import type { Paginated } from "../common/http/pagination.dto.js";
+import { FilesService } from "../files/files.service.js";
+import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
+import { Order } from "../orders/entities/order.entity.js";
+import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { DeliveryService } from "./delivery/delivery.service.js";
+import { ReportVersion } from "./entities/report-version.entity.js";
+import { Report } from "./entities/report.entity.js";
+import { PDF_RENDERER } from "./pdf-renderer.js";
+import type { PdfRenderer } from "./pdf-renderer.js";
+import { ReportDocumentService } from "./report-document.service.js";
+import { ReportHtmlService } from "./report-html.service.js";
+import { reportView } from "./report.view.js";
+import type { ReportDetailView, ReportView } from "./report.view.js";
+import type { AmendReportDto, ReportQueryDto } from "./dto/report.dto.js";
+
+/** Statuses whose current version has not gone to the patient. */
+const AWAITING_RELEASE = ["GENERATED", "AMENDED"];
+
+/**
+ * Whether any finding on this order is a critical value nobody has recorded
+ * a telephone call about (docs/DATABASE.md §26.1).
+ *
+ * Pinned to `results.version`, so the question is "is the value that stands
+ * **now** acknowledged" rather than "was something about this result once
+ * acknowledged". An amendment that changes a critical value bumps that
+ * version and so asks for the call to be made again — which is the whole
+ * reason the acknowledgement is not a flag on the row.
+ *
+ * Only `results` can carry one: the critical bounds live on
+ * `reference_ranges`, and a culture or a narrative has no numeric value to
+ * compare against them.
+ */
+const UNACKNOWLEDGED_CRITICAL = `
+  SELECT p."name" AS parameter
+    FROM "results" r
+    JOIN "order_items" oi
+      ON oi."id" = r."order_item_id" AND oi."tenant_id" = r."tenant_id"
+    JOIN "test_parameters" p
+      ON p."id" = r."test_parameter_id" AND p."tenant_id" = r."tenant_id"
+   WHERE r."tenant_id" = $1
+     AND oi."order_id" = $2
+     AND r."flag" IN ('CRITICAL_LOW', 'CRITICAL_HIGH')
+     AND r."status" IN ('VERIFIED', 'RELEASED')
+     AND NOT EXISTS (
+       SELECT 1 FROM "critical_value_acknowledgements" a
+        WHERE a."result_id" = r."id"
+          AND a."tenant_id" = r."tenant_id"
+          AND a."result_version" = r."version"
+     )
+`;
+
+/**
+ * The report lifecycle (docs/PHASES.md Phase 12.2, docs/DATABASE.md §27,
+ * §28).
+ *
+ * Phase 12 is the third hard gate — "report versioning and release rules
+ * must pass" (§33) — and these are those rules.
+ *
+ * ## Generate, release, amend
+ *
+ * **Generate** renders what has been *verified* and stores the PDF as
+ * version 1. Regenerating while that version is unreleased re-renders it in
+ * place: an unreleased version is a working document, nothing outside the
+ * laboratory refers to it, and the same reasoning makes a result draft
+ * freely editable. The old file is removed once the new one is pointed at.
+ *
+ * **Release** stamps the version and the report, and moves the results it
+ * printed to `RELEASED` — the status `RESULT_STATUSES` reserved for this
+ * phase. It refuses while any critical value on the order is
+ * unacknowledged, which is the promise Phase 11.2 made when it built
+ * `critical_value_acknowledgements`.
+ *
+ * **Amend** is the only way past a released version, and it takes a reason.
+ * It renders again, stores a new file, and writes version N+1 — leaving
+ * version N and its bytes exactly as they were released. That is what makes
+ * "released reports are immutable" a fact about the data rather than a rule
+ * somebody remembers.
+ *
+ * ## Why retrieval serves stored bytes
+ *
+ * "A released report renders identically on every later retrieval" is a
+ * completion criterion, and the only way to keep it is to not render again.
+ * A version hands back the file it was generated with, so the document does
+ * not depend on the results still saying what they said, the letterhead
+ * still being the same image, or Chromium still laying out the same way.
+ */
+@Injectable()
+export class ReportLifecycleService {
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    private readonly documents: ReportDocumentService,
+    private readonly html: ReportHtmlService,
+    private readonly files: FilesService,
+    private readonly numbering: NumberingService,
+    @Inject(PDF_RENDERER) private readonly pdf: PdfRenderer,
+    private readonly deliveries: DeliveryService,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  /**
+   * Generate the report for an order, or regenerate its unreleased version.
+   *
+   * Rendering happens **before** the transaction opens. It takes a browser
+   * a second or two, and holding a row lock across it would serialise every
+   * report in the laboratory behind the slowest one.
+   */
+  async generate(context: TenantContext, orderId: string): Promise<ReportDetailView> {
+    const order = await this.order(context, orderId);
+    const existing = await this.findForOrder(context, orderId);
+
+    if (existing !== null && existing.status === "RELEASED") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          `Report ${existing.reportNumber} has already been released and cannot be regenerated. ` +
+          "Amend it instead, with a reason.",
+      });
+    }
+
+    const version = existing?.currentVersionId ?? null;
+    const nextNumber = existing === null ? 1 : (existing.currentVersion?.versionNumber ?? 1);
+
+    const pdf = await this.render(context, orderId, {
+      number: existing?.reportNumber ?? null,
+      version: nextNumber,
+      releasedAt: null,
+    });
+
+    return this.dataSource.transaction(async (manager) => {
+      const reports = this.repositories.inTransaction(Report, context, manager);
+      const versions = this.repositories.inTransaction(ReportVersion, context, manager);
+
+      const report =
+        existing ??
+        (await reports.save({
+          branchId: order.branchId,
+          patientId: order.patientId,
+          orderId: order.id,
+          // Per branch, like an order number (docs/DATABASE.md §19).
+          reportNumber: await this.numbering.next(
+            manager,
+            NumberScope.REPORT,
+            context.tenantId,
+            order.branchId,
+          ),
+          status: "GENERATED" as const,
+        }));
+
+      const file = await this.files.store(
+        context,
+        {
+          entityType: "REPORT",
+          entityId: report.id,
+          mimeType: "application/pdf",
+          bytes: pdf,
+        },
+        manager,
+      );
+
+      const superseded =
+        version === null ? null : await versions.findOne({ where: { id: version } });
+
+      if (superseded === null) {
+        const created = await versions.save({
+          reportId: report.id,
+          versionNumber: 1,
+          fileId: file.id,
+          generatedAt: new Date(),
+          createdBy: context.userId,
+          releaseReason: null,
+        });
+
+        await reports.update({ id: report.id }, { currentVersionId: created.id });
+      } else {
+        // The unreleased version is a working document. Re-rendering it
+        // keeps its number — nothing outside the laboratory has seen it —
+        // and the file it pointed at is removed once nothing does.
+        await versions.update(
+          { id: superseded.id },
+          { fileId: file.id, generatedAt: new Date(), createdBy: context.userId },
+        );
+        // Inside the transaction that just repointed the version, or the
+        // delete sees a snapshot where it is still referenced.
+        await this.files.remove(context, superseded.fileId, manager);
+      }
+
+      return this.detail(context, report.id, manager);
+    });
+  }
+
+  /**
+   * Release the current version to the patient.
+   *
+   * Refuses an unacknowledged critical value: Phase 11.2 built
+   * `critical_value_acknowledgements` on the promise that a report carrying
+   * one could not be released, and this is where that promise is kept.
+   */
+  async release(context: TenantContext, reportId: string): Promise<ReportDetailView> {
+    return this.dataSource.transaction(async (manager) => {
+      const reports = this.repositories.inTransaction(Report, context, manager);
+      const report = await this.load(context, reportId, manager);
+
+      if (report.status === "RELEASED") {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message: `Report ${report.reportNumber} has already been released.`,
+        });
+      }
+
+      if (report.currentVersionId === null) {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message: "This report has no generated version to release.",
+        });
+      }
+
+      await this.assertCriticalValuesAcknowledged(manager, context, report.orderId);
+
+      const at = new Date();
+
+      // Conditional on the status the caller was shown, so two people
+      // releasing one report at once cannot both succeed.
+      const released = await reports.update(
+        { id: report.id, status: In(AWAITING_RELEASE) },
+        { status: "RELEASED" as const, releasedAt: at },
+      );
+
+      if (released.affected === 0) {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message:
+            "This report has been changed by someone else since you loaded it. " +
+            "Reload and try again.",
+        });
+      }
+
+      await this.repositories
+        .inTransaction(ReportVersion, context, manager)
+        .update({ id: report.currentVersionId }, { releasedAt: at });
+
+      await this.markResultsReleased(manager, context, report.orderId);
+
+      return this.detail(context, report.id, manager);
+    });
+  }
+
+  /**
+   * Amend a released report as a new version carrying a reason.
+   *
+   * The phase's critical rule, in one method: nothing about version N
+   * changes — not its row, not its bytes — and version N+1 is rendered from
+   * what the results say now. It lands unreleased, so a corrected document
+   * reaches the patient only when somebody releases it.
+   */
+  async amend(
+    context: TenantContext,
+    reportId: string,
+    dto: AmendReportDto,
+  ): Promise<ReportDetailView> {
+    const report = await this.load(context, reportId);
+
+    if (report.status !== "RELEASED") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          "This report has not been released, so there is nothing to amend. " +
+          "Generate it again to pick up corrected results.",
+      });
+    }
+
+    const nextVersion = (report.currentVersion?.versionNumber ?? 1) + 1;
+
+    const pdf = await this.render(context, report.orderId, {
+      number: report.reportNumber,
+      version: nextVersion,
+      releasedAt: null,
+    });
+
+    return this.dataSource.transaction(async (manager) => {
+      const reports = this.repositories.inTransaction(Report, context, manager);
+      const versions = this.repositories.inTransaction(ReportVersion, context, manager);
+
+      const file = await this.files.store(
+        context,
+        {
+          entityType: "REPORT",
+          entityId: report.id,
+          mimeType: "application/pdf",
+          bytes: pdf,
+        },
+        manager,
+      );
+
+      const created = await versions.save({
+        reportId: report.id,
+        versionNumber: nextVersion,
+        fileId: file.id,
+        generatedAt: new Date(),
+        createdBy: context.userId,
+        releaseReason: dto.reason,
+      });
+
+      // `AMENDED`, not back to `GENERATED`: the patient still holds the
+      // version that was released, and a report in that window has to be
+      // visible as superseded rather than as never sent.
+      const amended = await reports.update(
+        { id: report.id, status: "RELEASED" },
+        { status: "AMENDED" as const, releasedAt: null, currentVersionId: created.id },
+      );
+
+      if (amended.affected === 0) {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message:
+            "This report has been changed by someone else since you loaded it. " +
+            "Reload and try again.",
+        });
+      }
+
+      // A delivery that has already gone out stays exactly as it is — the
+      // patient holds that document and pretending otherwise would be a
+      // second lie. One still sitting in the queue is for a version the
+      // laboratory has just superseded, though, and sending it because it
+      // happened to be queued is worse than not sending it at all. Inside
+      // the amendment's transaction, so a report is never amended without
+      // its pending deliveries being stood down.
+      await this.deliveries.cancelPending(manager, context, report.id);
+
+      return this.detail(context, report.id, manager);
+    });
+  }
+
+  // ------------------------------------------------------------------ reads
+
+  /** A page of reports, never wider than the caller's branch access. */
+  async list(context: TenantContext, query: ReportQueryDto): Promise<Paginated<ReportView>> {
+    const { page, pageSize, skip, take } = paginationOf(query);
+
+    if (context.authorizedBranchIds.length === 0) {
+      return { rows: [], meta: paginatedMeta(page, pageSize, 0) };
+    }
+
+    const builder = this.repositories
+      .for(Report, context)
+      .createQueryBuilder("report")
+      .leftJoinAndSelect("report.patient", "patient")
+      .leftJoinAndSelect("report.currentVersion", "currentVersion")
+      .leftJoinAndSelect("report.order", "order")
+      .andWhere("report.branchId IN (:...authorizedBranches)", {
+        authorizedBranches: context.authorizedBranchIds,
+      })
+      .orderBy("report.createdAt", "DESC")
+      .addOrderBy("report.reportNumber", "DESC")
+      .skip(skip)
+      .take(take);
+
+    // Asking for a branch outside the grant narrows to nothing rather than
+    // widening: the predicate above still stands.
+    if (query.branchId) {
+      builder.andWhere("report.branchId = :branchId", { branchId: query.branchId });
+    }
+    if (query.patientId) {
+      builder.andWhere("report.patientId = :patientId", { patientId: query.patientId });
+    }
+    if (query.status === "AWAITING_RELEASE") {
+      builder.andWhere("report.status IN (:...awaiting)", { awaiting: AWAITING_RELEASE });
+    } else if (query.status && query.status !== "ALL") {
+      builder.andWhere("report.status = :status", { status: query.status });
+    }
+    if (query.search) {
+      builder.andWhere(
+        "(report.reportNumber ILIKE :search" +
+          " OR patient.patientCode ILIKE :search" +
+          " OR patient.firstName ILIKE :search" +
+          " OR patient.lastName ILIKE :search)",
+        { search: `%${query.search}%` },
+      );
+    }
+
+    const [rows, total] = await builder.getManyAndCount();
+
+    return { rows: rows.map(reportView), meta: paginatedMeta(page, pageSize, total) };
+  }
+
+  /** One report with every version it has had, newest first. */
+  async detail(
+    context: TenantContext,
+    reportId: string,
+    manager?: EntityManager,
+  ): Promise<ReportDetailView> {
+    const report = await this.load(context, reportId, manager);
+
+    const versions = await (
+      manager
+        ? this.repositories.inTransaction(ReportVersion, context, manager)
+        : this.repositories.for(ReportVersion, context)
+    ).find({ where: { reportId }, order: { versionNumber: "DESC" } });
+
+    return { report: reportView(report), versions };
+  }
+
+  /** The report for an order, or null where none has been generated. */
+  async forOrder(context: TenantContext, orderId: string): Promise<ReportDetailView | null> {
+    await this.order(context, orderId);
+    const report = await this.findForOrder(context, orderId);
+
+    return report === null ? null : this.detail(context, report.id);
+  }
+
+  /**
+   * The stored PDF of one version.
+   *
+   * The bytes as generated, never re-rendered — which is what makes a
+   * released report reproducible years later.
+   */
+  async versionPdf(
+    context: TenantContext,
+    reportId: string,
+    versionId: string,
+  ): Promise<{ bytes: Buffer; report: Report; version: ReportVersion }> {
+    const report = await this.load(context, reportId);
+    const version = await this.repositories.for(ReportVersion, context).findByIdOrFail(versionId);
+
+    if (version.reportId !== report.id) {
+      // A version reached through the wrong report's route names something
+      // that does not exist at that path.
+      throw new NotFoundException({
+        code: ApiErrorCode.NOT_FOUND,
+        message: "That version belongs to a different report.",
+      });
+    }
+
+    const { bytes } = await this.files.read(context, version.fileId);
+
+    return { bytes, report, version };
+  }
+
+  // ------------------------------------------------------------- internals
+
+  /**
+   * Render the document for a report.
+   *
+   * `verifiedOnly` — the phase's first rule. A report says what the
+   * laboratory has signed off, and nothing else.
+   */
+  private async render(
+    context: TenantContext,
+    orderId: string,
+    identity: { number: string | null; version: number; releasedAt: Date | null },
+  ): Promise<Buffer> {
+    const document = await this.documents.forOrder(context, orderId, {
+      // No watermark: this *is* the report. Phase 12.1's preview is the one
+      // that has to say it is not.
+      watermark: null,
+      verifiedOnly: true,
+      report:
+        identity.number === null
+          ? null
+          : { number: identity.number, version: identity.version, releasedAt: identity.releasedAt },
+    });
+
+    if (document.sections.length === 0) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message:
+          "Nothing on this order has been verified yet, so there is nothing to report. " +
+          "A report carries verified results only.",
+      });
+    }
+
+    return this.pdf.render(this.html.render(document));
+  }
+
+  private async order(context: TenantContext, orderId: string): Promise<Order> {
+    const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
+    this.repositories.assertBranchAuthorized(context, order.branchId);
+
+    if (order.status === "CANCELLED") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "This order has been cancelled, so its results are not to be reported.",
+      });
+    }
+
+    return order;
+  }
+
+  private async findForOrder(context: TenantContext, orderId: string): Promise<Report | null> {
+    return this.repositories
+      .for(Report, context)
+      .findOne({ where: { orderId }, relations: { currentVersion: true } });
+  }
+
+  /** Another laboratory's report is a 404, never a 403. */
+  private async load(
+    context: TenantContext,
+    reportId: string,
+    manager?: EntityManager,
+  ): Promise<Report> {
+    const report = await (
+      manager
+        ? this.repositories.inTransaction(Report, context, manager)
+        : this.repositories.for(Report, context)
+    ).findByIdOrFail(reportId, { relations: { patient: true, currentVersion: true } });
+
+    this.repositories.assertBranchAuthorized(context, report.branchId);
+
+    return report;
+  }
+
+  /**
+   * Refuse to release while a panic value has not been telephoned through.
+   *
+   * Named parameters rather than a count, because "which one" is the only
+   * useful thing to tell somebody who now has a call to make.
+   */
+  private async assertCriticalValuesAcknowledged(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    const rows = await manager.query<{ parameter: string }[]>(UNACKNOWLEDGED_CRITICAL, [
+      context.tenantId,
+      orderId,
+    ]);
+
+    if (rows.length === 0) return;
+
+    const names = [...new Set(rows.map((row) => row.parameter))].join(", ");
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message:
+        `${names} ${rows.length === 1 ? "is a critical value" : "are critical values"} with no ` +
+        "clinician recorded as told. Record the call before releasing this report.",
+    });
+  }
+
+  /**
+   * Move the findings this report printed to `RELEASED`.
+   *
+   * The status `RESULT_STATUSES` reserved for this phase, and the last edge
+   * of the result lifecycle to be reached. Only verified rows move: an
+   * unverified one was not on the document.
+   *
+   * Written across all three discipline tables rather than through the
+   * `order_item_results` view, because a view over a UNION is not
+   * updatable — the one thing that question cannot be asked of it.
+   */
+  private async markResultsReleased(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    for (const table of ["results", "micro_results", "narrative_results"]) {
+      await manager.query(
+        `
+          UPDATE "${table}" AS r
+             SET "status" = 'RELEASED', "updated_at" = now()
+           WHERE r."tenant_id" = $1
+             AND r."status" = 'VERIFIED'
+             AND EXISTS (
+               SELECT 1 FROM "order_items" oi
+                WHERE oi."id" = r."order_item_id"
+                  AND oi."tenant_id" = r."tenant_id"
+                  AND oi."order_id" = $2
+             )
+        `,
+        [context.tenantId, orderId],
+      );
+    }
+  }
+}

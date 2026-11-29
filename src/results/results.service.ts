@@ -1,0 +1,1127 @@
+import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
+import { DataSource, In } from "typeorm";
+import type { EntityManager } from "typeorm";
+
+import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { CRITICAL_FLAGS } from "../database/entities/status.js";
+import { ReferenceRange } from "../master-data/entities/reference-range.entity.js";
+import { TestParameterOption } from "../master-data/entities/test-parameter-option.entity.js";
+import { TestParameter } from "../master-data/entities/test-parameter.entity.js";
+import { FormulaService } from "../master-data/formula.service.js";
+import { ReferenceRangesService } from "../master-data/reference-ranges.service.js";
+import { OrderItem } from "../orders/entities/order-item.entity.js";
+import { Order } from "../orders/entities/order.entity.js";
+import { Sample } from "../samples/entities/sample.entity.js";
+import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
+import type { TenantScopedRepository } from "../tenant/tenant-scoped.repository.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { AMENDABLE, ResultLifecycleService } from "./result-lifecycle.service.js";
+import type { SheetContext } from "./result-lifecycle.service.js";
+import { CriticalValueAcknowledgement } from "./entities/critical-value-acknowledgement.entity.js";
+import { ResultVersion } from "./entities/result-version.entity.js";
+import { Result } from "./entities/result.entity.js";
+import { resultVersionView, resultView } from "./result.view.js";
+import type { ResultDetailView, ResultView } from "./result.view.js";
+import type {
+  AcknowledgeCriticalValueDto,
+  AmendResultsDto,
+  RejectResultsDto,
+  ResultValueDto,
+  SaveResultsDto,
+  SubmitResultsDto,
+} from "./dto/result.dto.js";
+
+/**
+ * What a `NUMERIC` parameter will accept.
+ *
+ * `value_numeric` is `numeric(14,4)`: ten integer digits and four decimal
+ * places. A longer value is refused here rather than allowed through to
+ * PostgreSQL, which would either round it silently — changing a laboratory
+ * measurement without telling anyone — or raise a numeric overflow in the
+ * middle of a submission.
+ */
+const NUMERIC_VALUE = /^-?\d{1,10}(\.\d{1,4})?$/;
+
+/** What a reference range means for a value, decided by PostgreSQL. */
+const FLAG_FROM_RANGE = `
+  CASE
+    WHEN r."value_numeric" IS NULL THEN NULL
+    ELSE (
+      SELECT CASE
+        WHEN rr."critical_low"  IS NOT NULL AND r."value_numeric" <= rr."critical_low"  THEN 'CRITICAL_LOW'
+        WHEN rr."critical_high" IS NOT NULL AND r."value_numeric" >= rr."critical_high" THEN 'CRITICAL_HIGH'
+        WHEN rr."low_value"     IS NOT NULL AND r."value_numeric" <  rr."low_value"     THEN 'LOW'
+        WHEN rr."high_value"    IS NOT NULL AND r."value_numeric" >  rr."high_value"    THEN 'HIGH'
+        ELSE 'NORMAL'
+      END
+      FROM "reference_ranges" rr
+      WHERE rr."id" = r."reference_range_id" AND rr."tenant_id" = r."tenant_id"
+    )
+  END
+`;
+
+/** One line of the entry screen: a parameter and everything known about it. */
+export interface EntrySheetRow {
+  parameter: TestParameter;
+  options: TestParameterOption[];
+  result: ResultView | null;
+  referenceRange: ReferenceRange | null;
+  /** This patient's last reported value for the same parameter. */
+  previous: { value: string; unit: string | null; at: Date } | null;
+  /** True when a critical value's telephone call has been recorded. */
+  criticalAcknowledged: boolean;
+  /**
+   * Why a verifier sent this value back, while it is still sitting there.
+   *
+   * The reason on the current version, and only while that version is a
+   * withdrawal. Once the technician re-states the value a further version
+   * supersedes it and this falls away on its own — which is right: the
+   * note is an instruction to act on, not a label the result keeps.
+   */
+  returnedReason: string | null;
+}
+
+/** Everything the result-entry screen needs, in one response. */
+export interface EntrySheet {
+  orderItem: OrderItem;
+  sample: Sample | null;
+  /** When the specimen was taken — what the patient's age is computed at. */
+  drawnAt: Date;
+  enterable: boolean;
+  /** Why not, in words a technician can act on. Null when enterable. */
+  blockedReason: string | null;
+  rows: EntrySheetRow[];
+}
+
+/**
+ * The working set one entry or submission operates on.
+ *
+ * `SheetContext` is the part every discipline shares — the ordered test,
+ * its specimen and the draw date — and the parameters are what makes this
+ * one quantitative.
+ */
+interface EntryContext extends SheetContext {
+  parameters: TestParameter[];
+}
+
+/**
+ * Quantitative results (docs/PHASES.md Phase 11.2, docs/DATABASE.md §25,
+ * §26, §26.1).
+ *
+ * ## Nothing numeric happens in JavaScript
+ *
+ * Every number this service touches is a string on the way in and a string
+ * on the way out. PostgreSQL parses it into NUMERIC and PostgreSQL does the
+ * arithmetic — the calculated parameters through `FormulaService`, the
+ * flags through `FLAG_FROM_RANGE`, the delta through one statement with a
+ * LATERAL. JavaScript's only numeric type is a double, and a laboratory
+ * value rounded through one is wrong in a way nobody can see on screen
+ * (docs/DATABASE.md §2).
+ *
+ * ## What a result inherits
+ *
+ * Its branch from the order, and its specimen through `sample_items` — the
+ * explicit sample-to-test link. It is never told either. Deriving the
+ * specimen instead from `tests.sample_type_id` would be ambiguous the
+ * moment a rejected sample has a replacement, which is exactly when getting
+ * it right matters.
+ *
+ * ## The lifecycle
+ *
+ * `DRAFT → SUBMITTED → UNDER_VERIFICATION → VERIFIED` (docs/PRD.md §18),
+ * with `RELEASED` reached by Phase 12. `UNDER_VERIFICATION` is a claim
+ * rather than a gate — `verify` accepts a sheet from either of the two
+ * states before it.
+ *
+ * Two edges run backwards, and neither is an edit: `reject` withdraws a
+ * statement and returns the sheet to the bench, and `amend` supersedes a
+ * verified value with a new version carrying a reason. Nothing overwrites
+ * a stated value in place, and nothing overwrites a historical version at
+ * all (docs/PHASES.md §17).
+ *
+ * Submission and verification are separate grants because they are
+ * separate jobs: a result is never verified by the person who entered it.
+ */
+@Injectable()
+export class ResultsService {
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    private readonly formulas: FormulaService,
+    private readonly ranges: ReferenceRangesService,
+    private readonly lifecycle: ResultLifecycleService,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  /**
+   * The entry screen for one ordered test.
+   *
+   * Reading is always allowed, even when entry is not: a technician needs
+   * to see *why* a screen is closed to them, and "the specimen has not
+   * arrived" is an answer, while an empty page is not.
+   */
+  async entrySheet(context: TenantContext, orderItemId: string): Promise<EntrySheet> {
+    const entry = await this.loadContext(context, orderItemId);
+    const parameterIds = entry.parameters.map((parameter) => parameter.id);
+
+    const [results, options, ranges, previous, acknowledged, returned] = await Promise.all([
+      this.repositories.for(Result, context).find({
+        where: { orderItemId },
+        relations: { referenceRange: true, previousResult: true },
+      }),
+      parameterIds.length === 0
+        ? Promise.resolve([])
+        : this.repositories.for(TestParameterOption, context).find({
+            where: { testParameterId: In(parameterIds) },
+            order: { displayOrder: "ASC", value: "ASC" },
+          }),
+      this.ranges.resolveForParameters(context, parameterIds, entry.order.patient, entry.drawnAt),
+      this.previousValues(context, orderItemId, entry.order.patientId, parameterIds),
+      this.acknowledgedResultIds(context, orderItemId),
+      this.returnedReasons(context, orderItemId),
+    ]);
+
+    const byParameter = new Map(results.map((result) => [result.testParameterId, result]));
+    const blocked = this.lifecycle.blockedReason(entry);
+
+    return {
+      orderItem: entry.orderItem,
+      sample: entry.sample,
+      drawnAt: entry.drawnAt,
+      enterable: blocked === null,
+      blockedReason: blocked,
+      rows: entry.parameters.map((parameter) => {
+        const result = byParameter.get(parameter.id) ?? null;
+
+        return {
+          parameter,
+          options: options.filter((option) => option.testParameterId === parameter.id),
+          result: result === null ? null : resultView(result),
+          referenceRange: ranges.get(parameter.id) ?? null,
+          previous: previous.get(parameter.id) ?? null,
+          criticalAcknowledged: result !== null && acknowledged.has(result.id),
+          returnedReason: result === null ? null : (returned.get(result.id) ?? null),
+        };
+      }),
+    };
+  }
+
+  /**
+   * Save keyed-in values as drafts.
+   *
+   * A draft is working state: it may be empty, incomplete and changed as
+   * often as the technician likes. What it may not be is a value that has
+   * already been stated — a submitted result is superseded by a new version
+   * carrying a reason (Phase 11.5), never edited in place.
+   */
+  async saveDraft(
+    context: TenantContext,
+    orderItemId: string,
+    dto: SaveResultsDto,
+  ): Promise<EntrySheet> {
+    await this.dataSource.transaction(async (manager) => {
+      const entry = await this.loadContext(context, orderItemId, manager);
+      this.lifecycle.assertEnterable(entry);
+      await this.applyValues(manager, context, entry, dto.values);
+    });
+
+    return this.entrySheet(context, orderItemId);
+  }
+
+  /**
+   * Submit the test's results for verification.
+   *
+   * Four things happen here and they happen in one transaction, because a
+   * result that is submitted but unflagged, or flagged but without a
+   * version row, is a record that contradicts itself:
+   *
+   * 1. Values on the request are saved, so typing and submitting is one
+   *    action rather than two requests with a window between them.
+   * 2. **Calculated parameters are evaluated**, in PostgreSQL, by
+   *    `FormulaService` — the only thing in this system that evaluates a
+   *    formula. They are computed here rather than at entry because a
+   *    formula is a statement about the finished test, and half-entered
+   *    inputs would produce a number that quietly stops being true.
+   * 3. **Flags are computed in SQL** against the range that applied to this
+   *    patient on the day the specimen was taken, and that range is pinned
+   *    onto the row so a reprint years later shows the same interpretation.
+   * 4. **A delta check** records the patient's previous value for each
+   *    parameter and how far this one moved. It is a flag for a human,
+   *    never a refusal.
+   *
+   * A parameter left blank is left as a draft rather than submitted empty:
+   * laboratories do report partial panels, and a blank line that had
+   * travelled through verification would be indistinguishable from a
+   * measured zero.
+   */
+  async submit(
+    context: TenantContext,
+    orderItemId: string,
+    dto: SubmitResultsDto,
+  ): Promise<EntrySheet> {
+    await this.dataSource.transaction(async (manager) => {
+      const entry = await this.loadContext(context, orderItemId, manager);
+      this.lifecycle.assertEnterable(entry);
+
+      if (dto.values && dto.values.length > 0) {
+        await this.applyValues(manager, context, entry, dto.values);
+      }
+
+      await this.evaluateCalculated(manager, context, entry);
+
+      const results = this.repositories.inTransaction(Result, context, manager);
+      const rows = await results.find({ where: { orderItemId } });
+      const stated = rows.filter(
+        (row) => row.status === "DRAFT" && (row.valueNumeric !== null || row.valueText !== null),
+      );
+
+      if (stated.length === 0) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message:
+            "Nothing has been entered against this test. Enter at least one value before submitting.",
+        });
+      }
+
+      const applicable = await this.ranges.resolveForParameters(
+        context,
+        stated.map((row) => row.testParameterId),
+        entry.order.patient,
+        entry.drawnAt,
+        manager,
+      );
+      const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
+
+      for (const row of stated) {
+        // Conditional on the status the caller was shown, so two
+        // technicians submitting the same test at once cannot both succeed
+        // — the same protection sample transitions use.
+        const updated = await results.update(
+          { id: row.id, status: "DRAFT" },
+          {
+            status: "SUBMITTED" as const,
+            unit: byId.get(row.testParameterId)?.unit ?? null,
+            referenceRangeId: applicable.get(row.testParameterId)?.id ?? null,
+            enteredBy: context.userId,
+          },
+        );
+
+        if (updated.affected === 0) {
+          throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message:
+              "These results have been changed by someone else since you loaded them. " +
+              "Reload and try again.",
+          });
+        }
+      }
+
+      const submittedIds = stated.map((row) => row.id);
+      await this.assignFlags(manager, context, submittedIds);
+      await this.checkDelta(manager, context, submittedIds);
+      await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", submittedIds);
+    });
+
+    return this.entrySheet(context, orderItemId);
+  }
+
+  /**
+   * The three lifecycle transitions, answered with this discipline's sheet.
+   *
+   * The rules are `ResultLifecycleService`'s and are identical for a
+   * culture and a histopathology report; what differs is only what comes
+   * back, because a quantitative screen renders parameter rows and the
+   * others do not. So the logic is shared and the response is not.
+   */
+  async review(context: TenantContext, orderItemId: string): Promise<EntrySheet> {
+    await this.lifecycle.review(context, orderItemId);
+    return this.entrySheet(context, orderItemId);
+  }
+
+  async verify(context: TenantContext, orderItemId: string): Promise<EntrySheet> {
+    await this.lifecycle.verify(context, orderItemId);
+    return this.entrySheet(context, orderItemId);
+  }
+
+  async reject(
+    context: TenantContext,
+    orderItemId: string,
+    dto: RejectResultsDto,
+  ): Promise<EntrySheet> {
+    await this.lifecycle.reject(context, orderItemId, dto.reason);
+    return this.entrySheet(context, orderItemId);
+  }
+
+  /**
+   * Amend a verified result (docs/PHASES.md Phase 11.5).
+   *
+   * **Never an update in place.** A new `result_versions` row carrying a
+   * reason, and the previous one left exactly as it read — a released
+   * report has to stay reproducible, and an amendment that overwrote its
+   * own history would make the document and the record disagree.
+   *
+   * The amended values land in `SUBMITTED`, not back in `VERIFIED`: a
+   * corrected number is a stated value like any other and needs the same
+   * second pair of eyes. `entered_by` becomes the person who amended, so
+   * the different-person rule re-applies to the correction rather than to
+   * the original — and `verified_by` is cleared, because the previous
+   * verifier never saw this number.
+   *
+   * ## What it drags with it
+   *
+   * A calculated parameter derived from an amended input is itself wrong
+   * until it is recomputed, so it is restated alongside — with the same
+   * reason and its own new version. One whose value does not actually move
+   * is left alone rather than being restated for nothing; PostgreSQL
+   * decides that, over NUMERIC, because `1.75` and `1.7500` are the same
+   * measurement and different strings.
+   *
+   * ## What it does not do
+   *
+   * Reopen the order. `ORDER_STATUSES` calls `COMPLETED` terminal — "the
+   * honest action is a new order" — and an amendment is not a new order.
+   * The work was done; what changed is what one of its results says, and
+   * the result's own version history is where that is recorded.
+   */
+  async amend(
+    context: TenantContext,
+    orderItemId: string,
+    dto: AmendResultsDto,
+  ): Promise<EntrySheet> {
+    await this.dataSource.transaction(async (manager) => {
+      const entry = await this.loadContext(context, orderItemId, manager);
+      this.lifecycle.assertAmendable(entry);
+
+      const results = this.repositories.inTransaction(Result, context, manager);
+      const byParameter = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
+      const stored = new Map(
+        (await results.find({ where: { orderItemId } })).map((row) => [row.testParameterId, row]),
+      );
+      const options = await this.repositories
+        .inTransaction(TestParameterOption, context, manager)
+        .find({ where: { testParameterId: In([...byParameter.keys()]) } });
+
+      const amended: string[] = [];
+
+      for (const entered of dto.values) {
+        const parameter = byParameter.get(entered.testParameterId);
+
+        if (!parameter) {
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message: "A value was given for a parameter that does not belong to this test.",
+          });
+        }
+
+        if (parameter.isCalculated) {
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message:
+              `${parameter.name} is calculated from the other parameters of this test. ` +
+              "Amend the values it is derived from and it will follow.",
+          });
+        }
+
+        const row = stored.get(parameter.id);
+
+        if (row === undefined || !AMENDABLE.includes(row.status)) {
+          throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message:
+              `${parameter.name} has not been verified, so there is nothing to amend. ` +
+              "Save it as a draft and submit it in the usual way.",
+          });
+        }
+
+        if (entered.value === null || entered.value === undefined) {
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message:
+              `An amendment states a corrected value for ${parameter.name}; it cannot blank one. ` +
+              "Ask a verifier to send the test back if the result should not have been reported.",
+          });
+        }
+
+        await results.update(
+          { id: row.id, status: row.status },
+          {
+            ...this.valueColumns(
+              parameter,
+              entered.value,
+              options.filter((option) => option.testParameterId === parameter.id),
+            ),
+            unit: parameter.unit,
+            status: "SUBMITTED" as const,
+            enteredBy: context.userId,
+            verifiedBy: null,
+            verifiedAt: null,
+          },
+        );
+
+        amended.push(row.id);
+      }
+
+      const derived = await this.evaluateCalculated(manager, context, entry, true);
+      const affected = [...amended, ...derived];
+
+      await this.pinRanges(manager, context, entry, affected);
+      await this.assignFlags(manager, context, affected);
+      await this.checkDelta(manager, context, affected);
+      await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", affected, dto.reason);
+    });
+
+    return this.entrySheet(context, orderItemId);
+  }
+
+  /** One result, with its history and any critical-value calls made about it. */
+  async findOne(context: TenantContext, id: string): Promise<ResultDetailView> {
+    const result = await this.repositories.for(Result, context).findByIdOrFail(id, {
+      relations: { referenceRange: true, testParameter: true, previousResult: true, sample: true },
+    });
+
+    this.repositories.assertBranchAuthorized(context, result.branchId);
+
+    const [versions, acknowledgements] = await Promise.all([
+      this.repositories
+        .for(ResultVersion, context)
+        .find({ where: { resultId: id }, order: { versionNumber: "DESC" } }),
+      this.repositories
+        .for(CriticalValueAcknowledgement, context)
+        .find({ where: { resultId: id }, order: { notifiedAt: "DESC" } }),
+    ]);
+
+    return {
+      result: resultView(result),
+      versions: versions.map(resultVersionView),
+      acknowledgements,
+    };
+  }
+
+  /**
+   * Every result belonging to one order.
+   *
+   * What the order and sample screens use to say which tests have been
+   * reported without asking per line.
+   */
+  async listForOrder(context: TenantContext, orderId: string): Promise<ResultView[]> {
+    // Reading the order first turns another laboratory's id into a 404
+    // rather than an empty list, which would read as "no results yet".
+    const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
+    this.repositories.assertBranchAuthorized(context, order.branchId);
+
+    const rows = await this.repositories
+      .for(Result, context)
+      .createQueryBuilder("result")
+      .innerJoin("result.orderItem", "orderItem")
+      .leftJoinAndSelect("result.testParameter", "parameter")
+      .leftJoinAndSelect("result.referenceRange", "range")
+      .andWhere("orderItem.orderId = :orderId", { orderId })
+      .orderBy("parameter.displayOrder", "ASC")
+      .addOrderBy("parameter.name", "ASC")
+      .getMany();
+
+    return rows.map(resultView);
+  }
+
+  /**
+   * Record that a critical value was telephoned through
+   * (docs/PHASES.md Phase 11.2).
+   *
+   * A value outside the critical bounds is not merely flagged: somebody has
+   * to tell a clinician, and the laboratory has to be able to show
+   * afterwards that they did. Phase 12.2 refuses to release a report
+   * carrying a critical value with no acknowledgement against its current
+   * version.
+   *
+   * Appended, never edited. A correction is a further acknowledgement.
+   */
+  async acknowledgeCritical(
+    context: TenantContext,
+    resultId: string,
+    dto: AcknowledgeCriticalValueDto,
+  ): Promise<CriticalValueAcknowledgement[]> {
+    const result = await this.repositories.for(Result, context).findByIdOrFail(resultId);
+    this.repositories.assertBranchAuthorized(context, result.branchId);
+
+    if (result.flag === null || !CRITICAL_FLAGS.includes(result.flag)) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: "This result is not a critical value, so there is nothing to acknowledge.",
+      });
+    }
+
+    if (result.status === "DRAFT") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "This result is still a draft. Submit it before recording who was told about it.",
+      });
+    }
+
+    await this.repositories.for(CriticalValueAcknowledgement, context).save({
+      resultId: result.id,
+      // Pinned to the version the call was made about: amending a critical
+      // result must ask for the call to be made again rather than inherit
+      // an answer given about a different number.
+      resultVersion: result.version,
+      notifiedPerson: dto.notifiedPerson,
+      notifiedAt: dto.notifiedAt ? new Date(dto.notifiedAt) : new Date(),
+      readBack: dto.readBack,
+      notifiedBy: context.userId,
+    });
+
+    return this.repositories
+      .for(CriticalValueAcknowledgement, context)
+      .find({ where: { resultId }, order: { notifiedAt: "DESC" } });
+  }
+
+  // ------------------------------------------------------------- internals
+
+  /**
+   * The ordered test, its parameters, and the specimen they were measured
+   * on.
+   *
+   * Everything but the parameters comes from `ResultLifecycleService`,
+   * which resolves the specimen through `sample_items` and refuses a test
+   * that reports in another discipline — the same load every result screen
+   * does, written once.
+   */
+  private async loadContext(
+    context: TenantContext,
+    orderItemId: string,
+    manager?: EntityManager,
+  ): Promise<EntryContext> {
+    const sheet = await this.lifecycle.loadSheet(context, orderItemId, "QUANTITATIVE", manager);
+
+    const parameters = await (
+      manager
+        ? this.repositories.inTransaction(TestParameter, context, manager)
+        : this.repositories.for(TestParameter, context)
+    ).find({
+      where: { testId: sheet.orderItem.test?.id },
+      order: { displayOrder: "ASC", name: "ASC" },
+    });
+
+    return { ...sheet, parameters };
+  }
+
+  /**
+   * Pin the reference range each restated value was interpreted against.
+   *
+   * Resolved afresh rather than carried over from the superseded version:
+   * the range is chosen for this patient's sex and age **on the draw
+   * date**, and a corrected value is interpreted against the same rules
+   * the original was. It resolves to the same row in the ordinary case,
+   * and the point of asking again is the case where it does not — a range
+   * superseded since, whose replacement is not in force on that date, must
+   * not silently start applying.
+   */
+  private async pinRanges(
+    manager: EntityManager,
+    context: TenantContext,
+    entry: EntryContext,
+    resultIds: readonly string[],
+  ): Promise<void> {
+    if (resultIds.length === 0) return;
+
+    const results = this.repositories.inTransaction(Result, context, manager);
+    const rows = await results.find({ where: { id: In([...resultIds]) } });
+
+    const applicable = await this.ranges.resolveForParameters(
+      context,
+      rows.map((row) => row.testParameterId),
+      entry.order.patient,
+      entry.drawnAt,
+      manager,
+    );
+
+    for (const row of rows) {
+      await results.update(
+        { id: row.id },
+        { referenceRangeId: applicable.get(row.testParameterId)?.id ?? null },
+      );
+    }
+  }
+
+  /**
+   * Write keyed-in values onto their result rows, creating rows as needed.
+   *
+   * Every value is validated against its parameter's `data_type` first: a
+   * numeric parameter takes a number, an option parameter one of its own
+   * options, and a calculated parameter takes nothing at all, because it is
+   * derived rather than measured.
+   */
+  private async applyValues(
+    manager: EntityManager,
+    context: TenantContext,
+    entry: EntryContext,
+    values: readonly ResultValueDto[],
+  ): Promise<void> {
+    const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
+    const results = this.repositories.inTransaction(Result, context, manager);
+    const existing = await results.find({ where: { orderItemId: entry.orderItem.id } });
+    const rows = new Map(existing.map((row) => [row.testParameterId, row]));
+
+    const options = await this.repositories
+      .inTransaction(TestParameterOption, context, manager)
+      .find({ where: { testParameterId: In([...byId.keys()]) } });
+
+    for (const entered of values) {
+      const parameter = byId.get(entered.testParameterId);
+
+      if (!parameter) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message: "A value was given for a parameter that does not belong to this test.",
+        });
+      }
+
+      if (parameter.isCalculated) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message: `${parameter.name} is calculated from the other parameters of this test and cannot be keyed in.`,
+        });
+      }
+
+      const columns = this.valueColumns(
+        parameter,
+        entered.value ?? null,
+        options.filter((option) => option.testParameterId === parameter.id),
+      );
+
+      await this.writeValue(results, entry, rows.get(parameter.id), parameter, columns);
+    }
+  }
+
+  /**
+   * Evaluate the test's calculated parameters, in PostgreSQL, over NUMERIC.
+   *
+   * Repeated until nothing changes rather than in one pass: a calculated
+   * parameter may be computed from another one, and the order the
+   * parameters happen to be listed in says nothing about which depends on
+   * which. `FormulaService` has already refused any cycle, so the walk
+   * terminates — at worst after as many passes as there are calculated
+   * parameters.
+   *
+   * A formula whose inputs are missing yields no value, and the parameter
+   * is left blank rather than submitted as something computed from
+   * nothing.
+   *
+   * ## `restate`
+   *
+   * Set by an amendment, whose inputs are already verified. A calculated
+   * parameter derived from a corrected value is itself wrong until it is
+   * recomputed, so it is restated as a new version of its own rather than
+   * left standing — but only if the number actually moved. Whether it
+   * moved is decided by PostgreSQL over NUMERIC: `1.75` and `1.7500` are
+   * one measurement and two strings, and `FormulaService` answers in full
+   * precision while the column holds four decimal places.
+   *
+   * Returns the ids it restated, which is empty in the ordinary path.
+   */
+  private async evaluateCalculated(
+    manager: EntityManager,
+    context: TenantContext,
+    entry: EntryContext,
+    restate = false,
+  ): Promise<string[]> {
+    const calculated = entry.parameters.filter(
+      (parameter) => parameter.isCalculated && parameter.formula !== null,
+    );
+    if (calculated.length === 0) return [];
+
+    const results = this.repositories.inTransaction(Result, context, manager);
+    const rows = new Map(
+      (await results.find({ where: { orderItemId: entry.orderItem.id } })).map((row) => [
+        row.testParameterId,
+        row,
+      ]),
+    );
+
+    const measured: Record<string, string | null> = {};
+    for (const parameter of entry.parameters) {
+      measured[parameter.code] = rows.get(parameter.id)?.valueNumeric ?? null;
+    }
+
+    for (let pass = 0; pass < calculated.length; pass += 1) {
+      let changed = false;
+
+      for (const parameter of calculated) {
+        const computed = await this.formulas.evaluate(
+          parameter.formula as string,
+          measured,
+          manager,
+        );
+
+        if (computed !== measured[parameter.code]) {
+          measured[parameter.code] = computed;
+          changed = true;
+        }
+      }
+
+      if (!changed) break;
+    }
+
+    const restated: string[] = [];
+
+    for (const parameter of calculated) {
+      const computed = measured[parameter.code] ?? null;
+      const existing = rows.get(parameter.id);
+
+      if (!restate) {
+        await this.writeValue(results, entry, existing, parameter, {
+          valueNumeric: computed,
+          valueText: null,
+        });
+        continue;
+      }
+
+      // A stated calculated value whose inputs no longer produce a number
+      // is left standing rather than blanked: `ck_results_submitted_has_value`
+      // refuses a submitted row with no value, and silently withdrawing a
+      // reported figure is not something an amendment should do on its own.
+      if (existing === undefined || computed === null) continue;
+      if (await this.restateCalculated(manager, context, existing.id, computed)) {
+        restated.push(existing.id);
+      }
+    }
+
+    return restated;
+  }
+
+  /**
+   * Write a recomputed calculated value over a stated one, and say whether
+   * it actually changed.
+   *
+   * The comparison is `IS DISTINCT FROM` against the column's own type, so
+   * PostgreSQL decides whether the measurement moved. Raw SQL because the
+   * predicate has no query-builder form; the tenant is still named
+   * explicitly, as it is in every other statement this service issues by
+   * hand.
+   */
+  private async restateCalculated(
+    manager: EntityManager,
+    context: TenantContext,
+    resultId: string,
+    value: string,
+  ): Promise<boolean> {
+    const rows = await manager.query<{ id: string }[]>(
+      `
+        UPDATE "results"
+           SET "value_numeric" = CAST($1 AS numeric(14,4)),
+               "status"        = 'SUBMITTED',
+               "entered_by"    = $2,
+               "verified_by"   = NULL,
+               "verified_at"   = NULL,
+               "updated_at"    = now()
+         WHERE "id" = $3
+           AND "tenant_id" = $4
+           AND "value_numeric" IS DISTINCT FROM CAST($1 AS numeric(14,4))
+        RETURNING "id"
+      `,
+      [value, context.userId, resultId, context.tenantId],
+    );
+
+    return rows.length > 0;
+  }
+
+  /** Create or update one parameter's row, refusing to edit a stated value. */
+  private async writeValue(
+    results: TenantScopedRepository<Result>,
+    entry: EntryContext,
+    existing: Result | undefined,
+    parameter: TestParameter,
+    columns: { valueNumeric: string | null; valueText: string | null },
+  ): Promise<void> {
+    if (existing && existing.status !== "DRAFT") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: `${parameter.name} has already been submitted and can no longer be edited.`,
+      });
+    }
+
+    if (existing) {
+      await results.update({ id: existing.id, status: "DRAFT" }, { ...columns });
+      existing.valueNumeric = columns.valueNumeric;
+      existing.valueText = columns.valueText;
+      return;
+    }
+
+    await results.save({
+      branchId: entry.order.branchId,
+      orderItemId: entry.orderItem.id,
+      testParameterId: parameter.id,
+      sampleId: entry.sample?.id ?? null,
+      ...columns,
+      unit: parameter.unit,
+      status: "DRAFT" as const,
+    });
+  }
+
+  /**
+   * Which column a value belongs in, and whether it is one the parameter
+   * can hold at all.
+   *
+   * The check happens here rather than at the database because the database
+   * would answer with a constraint name, and the person reading the answer
+   * is holding a sample and a keyboard.
+   */
+  private valueColumns(
+    parameter: TestParameter,
+    raw: string | null,
+    options: readonly TestParameterOption[],
+  ): { valueNumeric: string | null; valueText: string | null } {
+    if (raw === null) return { valueNumeric: null, valueText: null };
+
+    switch (parameter.dataType) {
+      case "NUMERIC": {
+        if (!NUMERIC_VALUE.test(raw)) {
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message: `"${raw}" is not a value ${parameter.name} can take. Enter a number with at most four decimal places.`,
+          });
+        }
+        return { valueNumeric: raw, valueText: null };
+      }
+
+      case "BOOLEAN": {
+        const normalised = raw.toLowerCase();
+        if (normalised !== "true" && normalised !== "false") {
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message: `${parameter.name} is recorded as true or false.`,
+          });
+        }
+        return { valueNumeric: null, valueText: normalised };
+      }
+
+      case "OPTION": {
+        if (!options.some((option) => option.value === raw)) {
+          const allowed = options.map((option) => option.value).join(", ");
+          throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message:
+              allowed === ""
+                ? `${parameter.name} has no options configured, so there is nothing to choose from.`
+                : `"${raw}" is not one of ${parameter.name}'s options: ${allowed}.`,
+          });
+        }
+        return { valueNumeric: null, valueText: raw };
+      }
+
+      case "TEXT":
+      default:
+        return { valueNumeric: null, valueText: raw };
+    }
+  }
+
+  /**
+   * Assign every submitted row its flag, in SQL.
+   *
+   * Critical outranks high and low: a value past `critical_high` is also
+   * past `high_value`, and reporting it as merely high would lose the only
+   * part that needs acting on tonight.
+   *
+   * A row with no range resolves to NULL rather than `NORMAL` — "nothing to
+   * compare against" and "within the reference range" are different
+   * statements and a report must not turn the first into the second.
+   */
+  private async assignFlags(
+    manager: EntityManager,
+    context: TenantContext,
+    resultIds: readonly string[],
+  ): Promise<void> {
+    if (resultIds.length === 0) return;
+
+    await manager.query(
+      `
+        UPDATE "results" r
+        SET "flag" = ${FLAG_FROM_RANGE}
+        WHERE r."tenant_id" = $1 AND r."id" = ANY(CAST($2 AS uuid[]))
+      `,
+      [context.tenantId, [...resultIds]],
+    );
+  }
+
+  /**
+   * The delta check (docs/PHASES.md Phase 11.2).
+   *
+   * Finds the patient's most recent earlier value for the same parameter
+   * and records how far this one moved from it. "Earlier" is measured by
+   * when the **specimen was taken**, not when the row happened to be
+   * written: results are entered days after collection and out of order,
+   * and a delta computed against the wrong direction of travel is worse
+   * than none.
+   *
+   * A previous value of zero yields no percentage rather than an error —
+   * the same treatment `FormulaService` gives a zero denominator.
+   *
+   * It is **a flag for a human to look at, never a refusal**. A doubled
+   * creatinine is exactly the result a laboratory must report.
+   */
+  private async checkDelta(
+    manager: EntityManager,
+    context: TenantContext,
+    resultIds: readonly string[],
+  ): Promise<void> {
+    if (resultIds.length === 0) return;
+
+    await manager.query(
+      `
+        WITH target AS (
+          SELECT t."id",
+                 t."test_parameter_id",
+                 t."value_numeric",
+                 o."patient_id",
+                 COALESCE(ts."collected_at", t."created_at") AS drawn_at
+          FROM "results" t
+          JOIN "order_items" oi
+            ON oi."id" = t."order_item_id" AND oi."tenant_id" = t."tenant_id"
+          JOIN "orders" o
+            ON o."id" = oi."order_id" AND o."tenant_id" = oi."tenant_id"
+          LEFT JOIN "samples" ts
+            ON ts."id" = t."sample_id" AND ts."tenant_id" = t."tenant_id"
+          WHERE t."tenant_id" = $1
+            AND t."id" = ANY(CAST($2 AS uuid[]))
+            AND t."value_numeric" IS NOT NULL
+        ),
+        matched AS (
+          SELECT tg."id"            AS target_id,
+                 tg."value_numeric" AS current_value,
+                 p."id"             AS previous_id,
+                 p."value_numeric"  AS previous_value
+          FROM target tg
+          LEFT JOIN LATERAL (
+            SELECT pr."id", pr."value_numeric"
+            FROM "results" pr
+            JOIN "order_items" poi
+              ON poi."id" = pr."order_item_id" AND poi."tenant_id" = pr."tenant_id"
+            JOIN "orders" po
+              ON po."id" = poi."order_id" AND po."tenant_id" = poi."tenant_id"
+            LEFT JOIN "samples" ps
+              ON ps."id" = pr."sample_id" AND ps."tenant_id" = pr."tenant_id"
+            WHERE pr."tenant_id" = $1
+              AND pr."test_parameter_id" = tg."test_parameter_id"
+              AND pr."id" <> tg."id"
+              AND po."patient_id" = tg."patient_id"
+              AND pr."value_numeric" IS NOT NULL
+              AND pr."status" <> 'DRAFT'
+              AND COALESCE(ps."collected_at", pr."created_at") < tg."drawn_at"
+            ORDER BY COALESCE(ps."collected_at", pr."created_at") DESC
+            LIMIT 1
+          ) p ON TRUE
+        )
+        UPDATE "results" r
+        SET "previous_result_id" = m."previous_id",
+            "delta_percent" = CASE
+              WHEN m."previous_value" IS NULL OR m."previous_value" = 0 THEN NULL
+              ELSE ROUND(
+                ((m."current_value" - m."previous_value") / abs(m."previous_value")) * 100, 2
+              )
+            END
+        FROM matched m
+        WHERE r."id" = m."target_id" AND r."tenant_id" = $1
+      `,
+      [context.tenantId, [...resultIds]],
+    );
+  }
+
+  /** This patient's last reported value for each of these parameters. */
+  private async previousValues(
+    context: TenantContext,
+    orderItemId: string,
+    patientId: string,
+    parameterIds: readonly string[],
+  ): Promise<Map<string, { value: string; unit: string | null; at: Date }>> {
+    if (parameterIds.length === 0) return new Map();
+
+    const rows = await this.dataSource.manager.query<
+      {
+        parameter_id: string;
+        value_numeric: string | null;
+        value_text: string | null;
+        unit: string | null;
+        drawn_at: Date;
+      }[]
+    >(
+      `
+        SELECT DISTINCT ON (r."test_parameter_id")
+               r."test_parameter_id"                        AS parameter_id,
+               r."value_numeric"                            AS value_numeric,
+               r."value_text"                               AS value_text,
+               r."unit"                                     AS unit,
+               COALESCE(s."collected_at", r."created_at")    AS drawn_at
+        FROM "results" r
+        JOIN "order_items" oi
+          ON oi."id" = r."order_item_id" AND oi."tenant_id" = r."tenant_id"
+        JOIN "orders" o
+          ON o."id" = oi."order_id" AND o."tenant_id" = oi."tenant_id"
+        LEFT JOIN "samples" s
+          ON s."id" = r."sample_id" AND s."tenant_id" = r."tenant_id"
+        WHERE r."tenant_id" = $1
+          AND r."test_parameter_id" = ANY(CAST($2 AS uuid[]))
+          AND o."patient_id" = $3
+          AND r."order_item_id" <> $4
+          AND r."status" <> 'DRAFT'
+        ORDER BY r."test_parameter_id", COALESCE(s."collected_at", r."created_at") DESC
+      `,
+      [context.tenantId, [...parameterIds], patientId, orderItemId],
+    );
+
+    const previous = new Map<string, { value: string; unit: string | null; at: Date }>();
+
+    for (const row of rows) {
+      const value = row.value_numeric ?? row.value_text;
+      if (value === null) continue;
+
+      previous.set(row.parameter_id, { value, unit: row.unit, at: row.drawn_at });
+    }
+
+    return previous;
+  }
+
+  /**
+   * Why each result on this test was last sent back, where it still stands.
+   *
+   * Matched on `version_number = results.version`, so only a **current**
+   * withdrawal is reported. A result that has since been re-stated has a
+   * later version and drops out of this map by itself.
+   */
+  private async returnedReasons(
+    context: TenantContext,
+    orderItemId: string,
+  ): Promise<Map<string, string>> {
+    const rows = await this.dataSource.manager.query<{ result_id: string; reason: string }[]>(
+      `
+        SELECT rv."result_id" AS result_id, rv."reason" AS reason
+        FROM "result_versions" rv
+        JOIN "results" r ON r."id" = rv."result_id" AND r."tenant_id" = rv."tenant_id"
+        WHERE r."tenant_id" = $1
+          AND r."order_item_id" = $2
+          AND rv."version_number" = r."version"
+          AND rv."status" = 'DRAFT'
+          AND rv."reason" IS NOT NULL
+      `,
+      [context.tenantId, orderItemId],
+    );
+
+    return new Map(rows.map((row) => [row.result_id, row.reason]));
+  }
+
+  /** Results on this test whose current value has had its call recorded. */
+  private async acknowledgedResultIds(
+    context: TenantContext,
+    orderItemId: string,
+  ): Promise<Set<string>> {
+    const rows = await this.repositories
+      .for(CriticalValueAcknowledgement, context)
+      .createQueryBuilder("ack")
+      .innerJoin("ack.result", "result")
+      .andWhere("result.orderItemId = :orderItemId", { orderItemId })
+      // The acknowledgement has to be about the value that stands now, not
+      // about whatever it said before it was amended.
+      .andWhere("ack.resultVersion = result.version")
+      .select("ack.resultId", "result_id")
+      .getRawMany<{ result_id: string }>();
+
+    return new Set(rows.map((row) => row.result_id));
+  }
+}

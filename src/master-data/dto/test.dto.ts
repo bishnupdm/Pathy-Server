@@ -1,0 +1,156 @@
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumberString,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  Min,
+  MinLength,
+} from "class-validator";
+import { Transform } from "class-transformer";
+
+import { RESULT_TYPES } from "../../database/entities/status.js";
+import type { ResultType } from "../../database/entities/status.js";
+import { CODE_MESSAGE, CODE_PATTERN, trim, upper } from "./catalogue.dto.js";
+
+export class CreateTestDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  @Transform(trim)
+  name!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
+  @Transform(upper)
+  code!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  @Transform(trim)
+  description?: string;
+
+  @IsOptional()
+  @IsUUID()
+  departmentId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  sampleTypeId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  containerId?: string;
+
+  /**
+   * Money as a decimal string, never a JavaScript number.
+   *
+   * The column is NUMERIC (docs/DATABASE.md §2); parsing through a double on
+   * the way in would round before the database ever sees the value.
+   */
+  @IsOptional()
+  @IsNumberString({ no_symbols: false }, { message: "price must be a decimal amount" })
+  price?: string;
+
+  /** Expected turnaround in minutes. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  turnaroundTime?: number;
+
+  /**
+   * Which of the three result shapes this test produces. Defaults to
+   * `QUANTITATIVE`, which is what every test configured before Phase 11 is.
+   */
+  @IsOptional()
+  @IsIn(RESULT_TYPES)
+  resultType?: ResultType;
+
+  /** The method line a report carries — "CLIA", "Enzymatic, Trinder". */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @Transform(trim)
+  method?: string;
+
+  @IsOptional()
+  @IsIn(["ACTIVE", "INACTIVE"])
+  status?: "ACTIVE" | "INACTIVE";
+}
+
+export class UpdateTestDto {
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(200) @Transform(trim) name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
+  @Transform(upper)
+  code?: string;
+
+  @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
+  @IsOptional() @IsUUID() departmentId?: string;
+  @IsOptional() @IsUUID() sampleTypeId?: string;
+  @IsOptional() @IsUUID() containerId?: string;
+  @IsOptional() @IsNumberString({}, { message: "price must be a decimal amount" }) price?: string;
+  @IsOptional() @IsInt() @Min(1) turnaroundTime?: number;
+  @IsOptional() @IsIn(RESULT_TYPES) resultType?: ResultType;
+  @IsOptional() @IsString() @MaxLength(200) @Transform(trim) method?: string;
+  @IsOptional() @IsIn(["ACTIVE", "INACTIVE"]) status?: "ACTIVE" | "INACTIVE";
+}
+
+export class CreateTestParameterDto {
+  @IsString() @MinLength(1) @MaxLength(200) @Transform(trim) name!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  @Matches(CODE_PATTERN, { message: CODE_MESSAGE })
+  @Transform(upper)
+  code!: string;
+
+  @IsOptional()
+  @IsIn(["NUMERIC", "TEXT", "OPTION", "BOOLEAN"])
+  dataType?: "NUMERIC" | "TEXT" | "OPTION" | "BOOLEAN";
+
+  @IsOptional() @IsString() @MaxLength(50) @Transform(trim) unit?: string;
+  @IsOptional() @IsInt() @Min(0) displayOrder?: number;
+
+  /**
+   * A derived parameter — the A:G ratio, LDL by Friedewald, eGFR.
+   *
+   * The formula is validated against the test's own parameters before it is
+   * stored, and evaluated only by PostgreSQL over NUMERIC
+   * (`FormulaService`). The two fields have to agree: a CHECK constraint
+   * refuses a calculated parameter with no formula, or a formula on one
+   * that is not calculated.
+   */
+  @IsOptional() @IsBoolean() isCalculated?: boolean;
+
+  @IsOptional() @IsString() @MaxLength(1000) @Transform(trim) formula?: string;
+}
+
+export class UpdateTestParameterDto {
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(200) @Transform(trim) name?: string;
+  @IsOptional()
+  @IsIn(["NUMERIC", "TEXT", "OPTION", "BOOLEAN"])
+  dataType?: "NUMERIC" | "TEXT" | "OPTION" | "BOOLEAN";
+  @IsOptional() @IsString() @MaxLength(50) @Transform(trim) unit?: string;
+  @IsOptional() @IsInt() @Min(0) displayOrder?: number;
+  @IsOptional() @IsBoolean() isCalculated?: boolean;
+  @IsOptional() @IsString() @MaxLength(1000) @Transform(trim) formula?: string;
+}
+
+export class CreateParameterOptionDto {
+  @IsString() @MinLength(1) @MaxLength(100) @Transform(trim) value!: string;
+  @IsOptional() @IsString() @MaxLength(200) @Transform(trim) label?: string;
+  @IsOptional() @IsInt() @Min(0) displayOrder?: number;
+}

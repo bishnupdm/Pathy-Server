@@ -1,0 +1,1 @@
+{"version":3,"file":"api-response.js","sourceRoot":"","sources":["../../../src/common/http/api-response.ts"],"names":[],"mappings":"AAgEA,MAAM,OAAO,UAAU;IAEV;IACA;IAFX,YACW,IAAO,EACP,IAAc;QADd,SAAI,GAAJ,IAAI,CAAG;QACP,SAAI,GAAJ,IAAI,CAAU;IACtB,CAAC;CACL;AAED,MAAM,UAAU,QAAQ,CAAI,IAAO,EAAE,IAAa;IAChD,OAAO,IAAI,UAAU,CAAC,IAAI,EAAE,IAAI,CAAC,CAAC;AACpC,CAAC"}

@@ -1,0 +1,352 @@
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+import { Injectable } from "@nestjs/common";
+const FLAG_LABEL = {
+    NORMAL: "",
+    LOW: "Low",
+    HIGH: "High",
+    CRITICAL_LOW: "Critically low",
+    CRITICAL_HIGH: "Critically high",
+};
+const CULTURE_LABEL = {
+    NO_GROWTH: "No growth",
+    GROWTH: "Growth",
+    MIXED_GROWTH: "Mixed growth",
+};
+const SUSCEPTIBILITY_LETTER = {
+    SUSCEPTIBLE: "S",
+    INTERMEDIATE: "I",
+    RESISTANT: "R",
+};
+const SUSCEPTIBILITY_LABEL = {
+    SUSCEPTIBLE: "Susceptible",
+    INTERMEDIATE: "Intermediate",
+    RESISTANT: "Resistant",
+};
+let ReportHtmlService = class ReportHtmlService {
+    render(document) {
+        return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escape(document.patient.name)} — ${escape(document.order.number)}</title>
+<style>${STYLES}</style>
+</head>
+<body>
+${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
+${this.letterhead(document)}
+${this.patientBlock(document)}
+<main>
+${document.sections.length === 0
+            ? `<p class="empty">No results have been reported against this order yet.</p>`
+            : document.sections.map((section) => this.section(section)).join("\n")}
+</main>
+${this.signatures(document.signatories)}
+${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(document.branch.footer)}</footer>`}
+</body>
+</html>`;
+    }
+    letterhead(document) {
+        const { branch } = document;
+        return `<header class="letterhead">
+  ${branch.letterhead === null
+            ? `<h1>${escape(branch.name)}</h1>`
+            : `<img class="mark" src="${escape(branch.letterhead)}" alt="${escape(branch.name)}" />`}
+  <div class="identity">
+    ${branch.address === null ? "" : `<p>${paragraphs(branch.address)}</p>`}
+    <p>${[branch.phone, branch.email]
+            .filter((part) => Boolean(part))
+            .map(escape)
+            .join(" · ")}</p>
+    ${branch.accreditationNumber === null
+            ? ""
+            : `<p class="accreditation">Accreditation ${escape(branch.accreditationNumber)}</p>`}
+  </div>
+</header>`;
+    }
+    patientBlock(document) {
+        const { patient, order } = document;
+        return `<section class="parties">
+  <dl>
+    ${field("Patient", patient.name)}
+    ${field("Patient ID", patient.code)}
+    ${field("Age / Sex", `${patient.age}${patient.ageIsEstimated ? " (stated)" : ""} · ${titleCase(patient.gender)}`)}
+  </dl>
+  <dl>
+    ${field("Order", order.number)}
+    ${field("Ordered", formatDateTime(order.placedAt))}
+    ${field("Referred by", order.referringDoctor ?? "—")}
+    ${order.priority === "ROUTINE" ? "" : field("Priority", titleCase(order.priority))}
+    ${document.report === null
+            ? ""
+            : field("Report", `${document.report.number} · version ${String(document.report.version)}`)}
+    ${document.report?.releasedAt == null
+            ? ""
+            : field("Released", formatDateTime(document.report.releasedAt))}
+  </dl>
+</section>`;
+    }
+    section(section) {
+        const specimen = section.specimen === null
+            ? ""
+            : `<p class="specimen">Specimen ${escape(section.specimen.barcode ?? "—")}${section.specimen.collectedAt === null
+                ? ""
+                : ` · collected ${escape(formatDateTime(section.specimen.collectedAt))}`}</p>`;
+        const body = section.kind === "QUANTITATIVE"
+            ? this.quantitative(section.rows)
+            : section.kind === "MICROBIOLOGY"
+                ? this.microbiology(section.culture)
+                : this.narrative(section.narrative);
+        return `<section class="test">
+  <div class="test-head">
+    <h2>${escape(section.testName)}</h2>
+    ${section.verified ? "" : `<span class="unverified">Not yet verified</span>`}
+  </div>
+  ${section.method === null ? "" : `<p class="method">Method: ${escape(section.method)}</p>`}
+  ${specimen}
+  ${body}
+  ${this.attribution(section)}
+</section>`;
+    }
+    attribution(section) {
+        if (section.verifiedBy === null)
+            return "";
+        const credentials = [section.verifiedBy.designation, section.verifiedBy.registrationNumber]
+            .filter((part) => Boolean(part))
+            .map(escape)
+            .join(", ");
+        return `<p class="attribution">Verified by ${escape(section.verifiedBy.name)}${credentials === "" ? "" : ` (${credentials})`}${section.verifiedAt === null ? "" : ` on ${escape(formatDateTime(section.verifiedAt))}`}</p>`;
+    }
+    quantitative(rows) {
+        return `<table class="values">
+  <thead>
+    <tr><th>Parameter</th><th class="num">Result</th><th>Unit</th><th>Reference</th></tr>
+  </thead>
+  <tbody>
+    ${rows
+            .map((row) => {
+            const abnormal = row.flag !== null && row.flag !== "NORMAL";
+            const label = row.flag === null ? "" : FLAG_LABEL[row.flag];
+            return `<tr>
+      <td>${escape(row.parameter)}</td>
+      <td class="num${abnormal ? " abnormal" : ""}">${escape(trimDecimal(row.value))}${label === "" ? "" : ` <span class="flag">${escape(label)}</span>`}</td>
+      <td>${escape(row.unit ?? "—")}</td>
+      <td>${escape(row.referenceRange ?? "—")}</td>
+    </tr>`;
+        })
+            .join("\n")}
+  </tbody>
+</table>`;
+    }
+    microbiology(culture) {
+        const header = `<table class="values">
+  <tbody>
+    <tr><td>Culture</td><td class="num">${escape(culture.result === null ? "Not reported" : (CULTURE_LABEL[culture.result] ?? culture.result))}</td></tr>
+    ${culture.colonyCount === null ? "" : `<tr><td>Colony count</td><td class="num">${escape(culture.colonyCount)}</td></tr>`}
+  </tbody>
+</table>`;
+        const isolates = culture.isolates
+            .map((isolate) => `<div class="isolate">
+  <h3><em>${escape(isolate.organism)}</em>${isolate.colonyCount === null ? "" : ` — ${escape(isolate.colonyCount)}`}</h3>
+  ${isolate.susceptibilities.length === 0
+            ? `<p class="empty">No antibiotics were tested against this isolate.</p>`
+            : `<table class="values grid">
+    <thead><tr><th>Antibiotic</th><th>Sensitivity</th><th>MIC</th></tr></thead>
+    <tbody>
+      ${isolate.susceptibilities
+                .map((cell) => `<tr>
+        <td>${escape(cell.antibiotic)}</td>
+        <td><strong>${escape(SUSCEPTIBILITY_LETTER[cell.interpretation] ?? "")}</strong> — ${escape(SUSCEPTIBILITY_LABEL[cell.interpretation] ?? cell.interpretation)}</td>
+        <td class="num">${escape(cell.mic ?? "—")}</td>
+      </tr>`)
+                .join("\n")}
+    </tbody>
+  </table>`}
+  ${isolate.note === null ? "" : `<p class="note">${paragraphs(isolate.note)}</p>`}
+</div>`)
+            .join("\n");
+        return `${header}
+${isolates}
+${culture.note === null ? "" : `<p class="note">${paragraphs(culture.note)}</p>`}`;
+    }
+    narrative(narrative) {
+        const blocks = [
+            ["Gross description", narrative.grossDescription],
+            ["Microscopy", narrative.microscopy],
+            ["Impression", narrative.impression],
+            ["Note", narrative.note],
+        ];
+        return blocks
+            .filter(([, text]) => text !== null && text.trim() !== "")
+            .map(([heading, text]) => `<div class="prose"><h3>${escape(heading)}</h3>${paragraphs(text ?? "")}</div>`)
+            .join("\n");
+    }
+    signatures(signatories) {
+        if (signatories.length === 0)
+            return "";
+        return `<section class="signatures">
+  ${signatories
+            .map((signatory) => `<div class="signature">
+    ${signatory.signature === null
+            ? `<div class="rule"></div>`
+            : `<img src="${escape(signatory.signature)}" alt="" />`}
+    <p class="name">${escape(signatory.name)}</p>
+    ${signatory.designation === null ? "" : `<p>${escape(signatory.designation)}</p>`}
+    ${signatory.registrationNumber === null
+            ? ""
+            : `<p>Reg. ${escape(signatory.registrationNumber)}</p>`}
+  </div>`)
+            .join("\n")}
+</section>`;
+    }
+};
+ReportHtmlService = __decorate([
+    Injectable()
+], ReportHtmlService);
+export { ReportHtmlService };
+function field(label, value) {
+    return `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`;
+}
+export function paragraphs(text) {
+    return escape(text)
+        .split(/\n{2,}/)
+        .map((block) => `<p>${block.replace(/\n/g, "<br />")}</p>`)
+        .join("");
+}
+export function escape(value) {
+    return value
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+function trimDecimal(value) {
+    if (!value.includes("."))
+        return value;
+    return value.replace(/\.?0+$/, "");
+}
+function titleCase(value) {
+    return value.charAt(0) + value.slice(1).toLowerCase().replace(/_/g, " ");
+}
+function formatDateTime(value) {
+    const date = value.toISOString();
+    return `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)} ${date.slice(11, 16)}`;
+}
+const STYLES = `
+  @page { size: A4; margin: 14mm 12mm 16mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.45;
+    color: #16181d;
+  }
+  .watermark {
+    position: fixed;
+    top: 45%;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 42pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: rgba(22, 24, 29, 0.08);
+    transform: rotate(-24deg);
+    z-index: 0;
+  }
+  header, section, footer { position: relative; z-index: 1; }
+  .letterhead {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8mm;
+    padding-bottom: 3mm;
+    border-bottom: 0.6mm solid #16181d;
+  }
+  .letterhead h1 { margin: 0; font-size: 16pt; letter-spacing: 0.01em; }
+  .letterhead .mark { max-height: 24mm; max-width: 110mm; }
+  .letterhead .identity { text-align: right; font-size: 8.5pt; color: #4a4f5a; }
+  .letterhead .identity p { margin: 0 0 1mm; }
+  .letterhead .accreditation { font-weight: 600; color: #16181d; }
+  .parties {
+    display: flex;
+    justify-content: space-between;
+    gap: 10mm;
+    margin: 4mm 0 6mm;
+    padding-bottom: 3mm;
+    border-bottom: 0.2mm solid #c9ccd4;
+  }
+  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; }
+  .parties div { display: contents; }
+  .parties dt { margin: 0; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
+  .parties dd { margin: 0; font-weight: 600; }
+  .test { margin-bottom: 7mm; break-inside: auto; }
+  .test-head { display: flex; align-items: baseline; gap: 4mm; border-bottom: 0.2mm solid #c9ccd4; }
+  .test-head h2 { margin: 0 0 1.5mm; font-size: 11pt; }
+  .unverified {
+    font-size: 8pt;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #9a3412;
+  }
+  .method, .specimen { margin: 1mm 0; font-size: 8.5pt; color: #4a4f5a; }
+  table.values { width: 100%; border-collapse: collapse; margin-top: 2mm; }
+  table.values thead { display: table-header-group; }
+  table.values th {
+    text-align: left;
+    font-size: 8pt;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #6b7280;
+    border-bottom: 0.2mm solid #c9ccd4;
+    padding: 1.2mm 2mm 1.2mm 0;
+  }
+  table.values td { padding: 1.2mm 2mm 1.2mm 0; vertical-align: top; }
+  table.values tr { break-inside: avoid; }
+  table.values tbody tr + tr td { border-top: 0.15mm solid #e5e7eb; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .abnormal { font-weight: 700; }
+  .flag { font-size: 8pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .isolate { margin-top: 4mm; break-inside: avoid; }
+  .isolate h3 { margin: 0 0 1mm; font-size: 10pt; }
+  .prose { margin-top: 4mm; break-inside: avoid-page; }
+  .prose h3 {
+    margin: 0 0 1mm;
+    font-size: 8.5pt;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #6b7280;
+  }
+  .prose p { margin: 0 0 2mm; text-align: justify; }
+  .attribution {
+    margin: 2mm 0 0;
+    font-size: 8pt;
+    color: #4a4f5a;
+    border-top: 0.15mm solid #e5e7eb;
+    padding-top: 1mm;
+  }
+  .note { margin-top: 2mm; font-size: 8.5pt; color: #4a4f5a; }
+  .note p { margin: 0 0 1.5mm; }
+  .empty { color: #6b7280; font-style: italic; }
+  .signatures {
+    display: flex;
+    gap: 12mm;
+    margin-top: 12mm;
+    padding-top: 4mm;
+    break-inside: avoid;
+  }
+  .signature { flex: 1; break-inside: avoid; }
+  .signature img { max-height: 16mm; max-width: 50mm; display: block; margin-bottom: 1mm; }
+  .signature .rule { height: 16mm; border-bottom: 0.2mm solid #16181d; margin-bottom: 1mm; }
+  .signature p { margin: 0; font-size: 8.5pt; color: #4a4f5a; }
+  .signature .name { font-weight: 700; font-size: 9.5pt; color: #16181d; }
+  footer.note { margin-top: 8mm; padding-top: 3mm; border-top: 0.2mm solid #c9ccd4; }
+`;
+//# sourceMappingURL=report-html.service.js.map

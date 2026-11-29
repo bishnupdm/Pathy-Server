@@ -1,0 +1,88 @@
+import { ForbiddenException, Injectable } from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+
+import { ApiErrorCode } from "../common/http/api-error-code.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { MembershipRole } from "./entities/membership-role.entity.js";
+
+@Injectable()
+export class PermissionService {
+  constructor(
+    @InjectRepository(MembershipRole)
+    private readonly membershipRoles: Repository<MembershipRole>,
+  ) {}
+
+  /**
+   * The permission codes a membership currently holds.
+   *
+   * Read from the database on every request, never cached across requests and
+   * never carried in a token. An administrator removing a permission must
+   * take effect on the caller's next action, not when their token happens to
+   * expire (docs/MULTI_TENANCY.md §19, docs/PRD.md §12).
+   *
+   * The query is tenant-scoped at both ends: the membership is matched on
+   * `(id, tenant_id)`, so a membership row from another tenant cannot
+   * contribute permissions even if one were somehow referenced.
+   */
+  async permissionsFor(membershipId: string, tenantId: string): Promise<Set<string>> {
+    const rows: { code: string }[] = await this.membershipRoles
+      .createQueryBuilder("membershipRole")
+      .innerJoin(
+        "role_permissions",
+        "rolePermission",
+        "rolePermission.role_id = membershipRole.role_id",
+      )
+      .innerJoin("permissions", "permission", "permission.id = rolePermission.permission_id")
+      .where("membershipRole.membership_id = :membershipId", { membershipId })
+      .andWhere("membershipRole.tenant_id = :tenantId", { tenantId })
+      .select("permission.code", "code")
+      .distinct(true)
+      .getRawMany();
+
+    return new Set(rows.map((row) => row.code));
+  }
+
+  /** True only if every required code is held. */
+  has(context: TenantContext, ...required: readonly string[]): boolean {
+    return required.every((code) => context.permissions.has(code));
+  }
+
+  /**
+   * Refuse unless every required permission is held.
+   *
+   * Requiring *all* rather than *any* is the deliberate default: a route
+   * listing two permissions is asking for both, and the failure mode of the
+   * opposite convention is a route that grants more than its author meant.
+   */
+  assert(context: TenantContext, ...required: readonly string[]): void {
+    const missing = required.filter((code) => !context.permissions.has(code));
+    if (missing.length > 0) {
+      throw new ForbiddenException({
+        code: ApiErrorCode.FORBIDDEN,
+        message: `Missing required permission: ${missing.join(", ")}.`,
+      });
+    }
+  }
+
+  /**
+   * The full check from the Phase 5 completion criteria:
+   *
+   *   Tenant Membership + Branch Access + Permission
+   *
+   * Branch authorisation and permission are independent grants. Holding
+   * `result:enter` does not mean holding it *at every branch*, and being
+   * assigned to a branch does not imply any permission there — an action on
+   * branch-scoped data needs both (docs/MULTI_TENANCY.md §11).
+   */
+  assertInBranch(context: TenantContext, branchId: string, ...required: readonly string[]): void {
+    if (!context.authorizedBranchIds.includes(branchId)) {
+      throw new ForbiddenException({
+        code: ApiErrorCode.FORBIDDEN,
+        message: "You are not authorised to act in that branch.",
+      });
+    }
+
+    this.assert(context, ...required);
+  }
+}

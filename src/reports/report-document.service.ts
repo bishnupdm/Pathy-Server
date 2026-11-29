@@ -1,0 +1,483 @@
+import { Injectable } from "@nestjs/common";
+import { DataSource, In } from "typeorm";
+
+import { Branch } from "../branch/entities/branch.entity.js";
+import { FilesService } from "../files/files.service.js";
+import { ReportIdentityService } from "../files/report-identity.service.js";
+import { Order } from "../orders/entities/order.entity.js";
+import { OrderItem } from "../orders/entities/order-item.entity.js";
+import { MicroResult } from "../results/entities/micro-result.entity.js";
+import { NarrativeResult } from "../results/entities/narrative-result.entity.js";
+import { Result } from "../results/entities/result.entity.js";
+import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
+import { SampleItem } from "../samples/entities/sample-item.entity.js";
+import { Sample } from "../samples/entities/sample.entity.js";
+import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { Visit } from "../visits/entities/visit.entity.js";
+import type {
+  QuantitativeRow,
+  ReportAttribution,
+  ReportDocument,
+  ReportIdentityBlock,
+  ReportSection,
+  ReportSpecimen,
+} from "./report-document.js";
+
+/** Statuses a document prints. A draft is working state nobody has stated. */
+const STATED = ["SUBMITTED", "UNDER_VERIFICATION", "VERIFIED", "RELEASED"];
+const VERIFIED = ["VERIFIED", "RELEASED"];
+
+/** What a caller wants assembled. */
+export interface DocumentOptions {
+  /** The banner across every page, or null for none. */
+  watermark: string | null;
+  /**
+   * Print only what has been verified (docs/PHASES.md Phase 12.2 —
+   * "generation from verified results only").
+   *
+   * False for a preview, which shows submitted findings too: that is how a
+   * verifier sees what they are about to sign.
+   */
+  verifiedOnly?: boolean;
+  /** The report this rendering is, once there is one. */
+  report?: ReportIdentityBlock | null;
+}
+
+/**
+ * Assemble the document a report renders from
+ * (docs/PHASES.md Phase 12.1).
+ *
+ * ## What it prints
+ *
+ * Every **stated** finding on the order — submitted and beyond. A draft is
+ * working state nobody has put their name to, and a document that printed
+ * one would say the laboratory had reported something it has not.
+ *
+ * Phase 12.2 narrows this to verified results only, because that is what
+ * may be *released*. A 12.1 preview showing a submitted result is the
+ * point: it is how a verifier sees what they are about to sign.
+ *
+ * ## Everything is resolved before rendering
+ *
+ * Names, ages, ranges and images are all settled here, so the renderer gets
+ * a flat model and cannot ask the database a question mid-page. That is
+ * what makes a rendering reproducible from the model rather than from the
+ * moment it ran.
+ */
+@Injectable()
+export class ReportDocumentService {
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    private readonly identity: ReportIdentityService,
+    private readonly files: FilesService,
+    private readonly dataSource: DataSource,
+  ) {}
+
+  async forOrder(
+    context: TenantContext,
+    orderId: string,
+    options: DocumentOptions,
+  ): Promise<ReportDocument> {
+    const order = await this.repositories
+      .for(Order, context)
+      .findByIdOrFail(orderId, { relations: { patient: true } });
+
+    this.repositories.assertBranchAuthorized(context, order.branchId);
+
+    const [branch, visit, items] = await Promise.all([
+      this.repositories.for(Branch, context).findByIdOrFail(order.branchId),
+      this.repositories
+        .for(Visit, context)
+        .findOne({ where: { id: order.visitId }, relations: { doctor: true } }),
+      this.repositories.for(OrderItem, context).find({
+        where: { orderId },
+        relations: { test: true },
+      }),
+    ]);
+
+    // Package charge rows carry no test and nothing reports on them, and a
+    // withdrawn line is not part of what the laboratory is saying.
+    const live = items
+      .filter((item) => item.testId !== null && item.status !== "CANCELLED")
+      .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
+
+    const [sections, signatories, letterhead] = await Promise.all([
+      this.sectionsFor(context, live, order.branchId, options.verifiedOnly === true),
+      this.signatoriesFor(context, order.branchId),
+      branch.letterheadFileId === null
+        ? Promise.resolve(null)
+        : this.files.dataUri(context, branch.letterheadFileId),
+    ]);
+
+    return {
+      branch: {
+        // The entity accountable for the report, falling back to what staff
+        // call the place only when nobody has set the legal name.
+        name: branch.legalName ?? branch.name,
+        address: branch.address,
+        phone: branch.phone,
+        email: branch.email,
+        accreditationNumber: branch.accreditationNumber,
+        letterhead,
+        footer: branch.reportFooter,
+      },
+      patient: {
+        name: [order.patient.firstName, order.patient.lastName].filter(Boolean).join(" "),
+        code: order.patient.patientCode,
+        gender: order.patient.gender,
+        age: ageAt(order.patient.dateOfBirth, order.createdAt),
+        ageIsEstimated: order.patient.dobIsEstimated,
+      },
+      order: {
+        number: order.orderNumber,
+        placedAt: order.createdAt,
+        priority: order.priority,
+        referringDoctor: visit?.doctor?.name ?? null,
+      },
+      report: options.report ?? null,
+      sections,
+      signatories,
+      generatedAt: new Date(),
+      watermark: options.watermark,
+    };
+  }
+
+  // ------------------------------------------------------------- internals
+
+  /**
+   * One section per ordered test, in whichever discipline reported it.
+   *
+   * A line with nothing stated against it is left out rather than printed
+   * empty: a report listing a test with no result reads as a finding of
+   * "nothing", where the truth is that the work is not finished.
+   */
+  private async sectionsFor(
+    context: TenantContext,
+    items: readonly OrderItem[],
+    branchId: string,
+    verifiedOnly: boolean,
+  ): Promise<ReportSection[]> {
+    if (items.length === 0) return [];
+
+    const ids = items.map((item) => item.id);
+    // A generated report prints verified findings only — the phase's first
+    // rule. A preview widens that to everything stated, because it is how a
+    // verifier sees what they are about to sign.
+    const statuses = verifiedOnly ? VERIFIED : STATED;
+
+    const [quantitative, micro, narrative, specimens, attributions] = await Promise.all([
+      this.repositories.for(Result, context).find({
+        where: { orderItemId: In(ids), status: In(statuses) },
+        relations: { testParameter: true, referenceRange: true },
+      }),
+      this.repositories.for(MicroResult, context).find({
+        where: { orderItemId: In(ids), status: In(statuses) },
+        relations: { isolates: { organism: true, susceptibilities: { antibiotic: true } } },
+      }),
+      this.repositories
+        .for(NarrativeResult, context)
+        .find({ where: { orderItemId: In(ids), status: In(statuses) } }),
+      this.specimensFor(context, ids),
+      this.attributionsFor(context, ids, branchId),
+    ]);
+
+    const sections: ReportSection[] = [];
+
+    for (const item of items) {
+      const test = item.test;
+      if (!test) continue;
+
+      const attribution = attributions.get(item.id);
+
+      const base = {
+        testName: test.name,
+        testCode: test.code,
+        method: test.method,
+        departmentName: null,
+        specimen: specimens.get(item.id) ?? null,
+        verifiedBy: attribution?.who ?? null,
+        verifiedAt: attribution?.at ?? null,
+      };
+
+      if (test.resultType === "MICROBIOLOGY") {
+        const culture = micro.find((row) => row.orderItemId === item.id);
+        if (!culture) continue;
+
+        sections.push({
+          ...base,
+          kind: "MICROBIOLOGY",
+          verified: VERIFIED.includes(culture.status),
+          culture: {
+            result: culture.cultureResult,
+            colonyCount: culture.colonyCount,
+            note: culture.note,
+            isolates: [...(culture.isolates ?? [])]
+              .sort((left, right) => left.displayOrder - right.displayOrder)
+              .map((isolate) => ({
+                organism: isolate.organism?.name ?? "",
+                colonyCount: isolate.colonyCount,
+                note: isolate.note,
+                susceptibilities: [...(isolate.susceptibilities ?? [])]
+                  .sort(
+                    (left, right) =>
+                      (left.antibiotic?.displayOrder ?? 0) -
+                        (right.antibiotic?.displayOrder ?? 0) ||
+                      (left.antibiotic?.name ?? "").localeCompare(right.antibiotic?.name ?? ""),
+                  )
+                  .map((cell) => ({
+                    antibiotic: cell.antibiotic?.name ?? "",
+                    interpretation: cell.interpretation,
+                    mic: cell.mic,
+                  })),
+              })),
+          },
+        });
+        continue;
+      }
+
+      if (test.resultType === "NARRATIVE") {
+        const report = narrative.find((row) => row.orderItemId === item.id);
+        if (!report) continue;
+
+        sections.push({
+          ...base,
+          kind: "NARRATIVE",
+          verified: VERIFIED.includes(report.status),
+          narrative: {
+            grossDescription: report.grossDescription,
+            microscopy: report.microscopy,
+            impression: report.impression,
+            note: report.note,
+          },
+        });
+        continue;
+      }
+
+      const rows = quantitative
+        .filter((row) => row.orderItemId === item.id)
+        .sort(
+          (left, right) =>
+            (left.testParameter?.displayOrder ?? 0) - (right.testParameter?.displayOrder ?? 0) ||
+            (left.testParameter?.name ?? "").localeCompare(right.testParameter?.name ?? ""),
+        );
+
+      if (rows.length === 0) continue;
+
+      sections.push({
+        ...base,
+        kind: "QUANTITATIVE",
+        verified: rows.every((row) => VERIFIED.includes(row.status)),
+        rows: rows.map((row): QuantitativeRow => ({
+          parameter: row.testParameter?.name ?? "",
+          // The value as stored, never parsed to a number on the way
+          // (docs/DATABASE.md §2).
+          value: row.valueNumeric ?? row.valueText ?? "",
+          unit: row.unit,
+          referenceRange: formatRange(row.referenceRange),
+          flag: row.flag,
+        })),
+      });
+    }
+
+    return sections;
+  }
+
+  /**
+   * Who signed each line off, and when
+   * (docs/PHASES.md Phase 12.2 — "the verifier's attribution").
+   *
+   * Asked of `order_item_results`, the view across all three disciplines,
+   * so a culture and a lipid profile attribute the same way. The **latest**
+   * verification on a line wins: a panel is signed when its last parameter
+   * is, and that is the signature the document carries.
+   *
+   * The name is resolved through `report_signatories` for the branch, which
+   * is what that table's optional `user_id` is for — so what prints is the
+   * professional name, designation and registration the laboratory
+   * configured. Where no signatory links to the verifier, the user's own
+   * name stands in: an imperfectly attributed verified result is better
+   * than an unattributed one.
+   */
+  private async attributionsFor(
+    context: TenantContext,
+    orderItemIds: readonly string[],
+    branchId: string,
+  ): Promise<Map<string, { who: ReportAttribution; at: Date }>> {
+    // Raw because the question spans a view and the global `users` table,
+    // which no entity maps — the same shape the other cross-table reads in
+    // this system take, with the tenant named explicitly.
+    const rows = await this.dataSource.manager.query<
+      { order_item_id: string; verified_by: string; verified_at: Date; user_name: string }[]
+    >(
+      `
+          SELECT DISTINCT ON (r."order_item_id")
+                 r."order_item_id" AS order_item_id,
+                 r."verified_by"   AS verified_by,
+                 r."verified_at"   AS verified_at,
+                 u."name"          AS user_name
+            FROM "order_item_results" r
+            JOIN "users" u ON u."id" = r."verified_by"
+           WHERE r."tenant_id" = $1
+             AND r."order_item_id" = ANY(CAST($2 AS uuid[]))
+             AND r."verified_at" IS NOT NULL
+           ORDER BY r."order_item_id", r."verified_at" DESC
+        `,
+      [context.tenantId, [...orderItemIds]],
+    );
+
+    if (rows.length === 0) return new Map();
+
+    const signatories = await this.repositories.for(ReportSignatory, context).find({
+      where: { branchId, userId: In(rows.map((row) => row.verified_by)) },
+    });
+    const byUser = new Map(
+      signatories
+        .filter((row) => row.userId !== null)
+        .map((row) => [row.userId as string, row] as const),
+    );
+
+    return new Map(
+      rows.map((row) => {
+        const signatory = byUser.get(row.verified_by);
+
+        return [
+          row.order_item_id,
+          {
+            who: {
+              name: signatory?.name ?? row.user_name,
+              designation: signatory?.designation ?? null,
+              registrationNumber: signatory?.registrationNumber ?? null,
+            },
+            at: row.verified_at,
+          },
+        ];
+      }),
+    );
+  }
+
+  /**
+   * The specimen each line was run on.
+   *
+   * Reached through `sample_items`, the explicit specimen-to-test link, and
+   * never by joining `tests.sample_type_id` — which cannot say which tube a
+   * finding came from once a rejected sample has a replacement.
+   */
+  private async specimensFor(
+    context: TenantContext,
+    orderItemIds: readonly string[],
+  ): Promise<Map<string, ReportSpecimen>> {
+    const links = await this.repositories
+      .for(SampleItem, context)
+      .find({ where: { orderItemId: In([...orderItemIds]) } });
+
+    if (links.length === 0) return new Map();
+
+    const samples = await this.repositories
+      .for(Sample, context)
+      .find({ where: { id: In(links.map((link) => link.sampleId)) } });
+
+    const byId = new Map(samples.map((sample) => [sample.id, sample]));
+    const specimens = new Map<string, ReportSpecimen>();
+
+    for (const link of links) {
+      const sample = byId.get(link.sampleId);
+      if (!sample) continue;
+
+      // The live one. A rejected specimen keeps its links so a recollection
+      // stays answerable, but the report names the tube the finding came
+      // from — and a replacement supersedes it.
+      const current = specimens.get(link.orderItemId);
+      if (current !== undefined && sample.status === "REJECTED") continue;
+
+      specimens.set(link.orderItemId, {
+        barcode: sample.barcode,
+        collectedAt: sample.collectedAt,
+        receivedAt: sample.receivedAt,
+      });
+    }
+
+    return specimens;
+  }
+
+  private async signaturesFor(
+    context: TenantContext,
+    fileId: string | null,
+  ): Promise<string | null> {
+    return fileId === null ? null : this.files.dataUri(context, fileId);
+  }
+
+  private async signatoriesFor(context: TenantContext, branchId: string) {
+    const signatories = await this.identity.activeSignatories(context, branchId);
+
+    return Promise.all(
+      signatories.map(async (signatory) => ({
+        name: signatory.name,
+        designation: signatory.designation,
+        registrationNumber: signatory.registrationNumber,
+        signature: await this.signaturesFor(context, signatory.signatureFileId),
+      })),
+    );
+  }
+}
+
+/**
+ * The patient's age on the day the order was placed.
+ *
+ * Whole years above one, months below — which is how a paediatric report
+ * reads, and how a reference range was chosen in the first place
+ * (`ReferenceRangesService`). An unknown birth date prints an em dash
+ * rather than a guess.
+ */
+export function ageAt(dateOfBirth: string | null, on: Date): string {
+  if (dateOfBirth === null) return "—";
+
+  const born = new Date(`${dateOfBirth}T00:00:00.000Z`);
+  if (Number.isNaN(born.getTime())) return "—";
+
+  const months =
+    (on.getUTCFullYear() - born.getUTCFullYear()) * 12 +
+    (on.getUTCMonth() - born.getUTCMonth()) -
+    (on.getUTCDate() < born.getUTCDate() ? 1 : 0);
+
+  if (months < 0) return "—";
+  if (months < 12) return `${String(months)} m`;
+
+  return `${String(Math.floor(months / 12))} y`;
+}
+
+/**
+ * The reference range as a report prints it.
+ *
+ * A one-sided range is ordinary — a parameter may have an upper limit and
+ * no meaningful lower one — so a missing bound becomes `< x` or `> x`
+ * rather than a blank half. The same shape the entry screen shows, because
+ * a verifier comparing the two should not have to translate.
+ */
+export function formatRange(
+  range: { lowValue: string | null; highValue: string | null } | null,
+): string | null {
+  if (!range) return null;
+
+  const low = trimDecimal(range.lowValue);
+  const high = trimDecimal(range.highValue);
+
+  if (low && high) return `${low} – ${high}`;
+  if (high) return `< ${high}`;
+  if (low) return `> ${low}`;
+  return null;
+}
+
+/**
+ * `7.2000` as `7.2`, without touching a significant digit.
+ *
+ * String work, not arithmetic: `numeric(14,4)` pads every value to four
+ * decimal places, and parsing one to drop the padding would round it
+ * through a double (docs/DATABASE.md §2).
+ */
+function trimDecimal(value: string | null): string {
+  if (value === null || value === "") return "";
+  if (!value.includes(".")) return value;
+
+  return value.replace(/\.?0+$/, "");
+}

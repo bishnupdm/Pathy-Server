@@ -1,0 +1,159 @@
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, } from "@nestjs/common";
+import { withMeta } from "../common/http/api-response.js";
+import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
+import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
+import { BillingService } from "./billing.service.js";
+import { CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, } from "./dto/billing.dto.js";
+let InvoicesController = class InvoicesController {
+    billing;
+    constructor(billing) {
+        this.billing = billing;
+    }
+    async list(tenant, query) {
+        const { rows, meta } = await this.billing.listInvoices(tenant, query);
+        return withMeta(rows, meta);
+    }
+    findOne(tenant, id) {
+        return this.billing.findInvoice(tenant, id);
+    }
+    async payments(tenant, id, query) {
+        const invoice = await this.billing.findInvoice(tenant, id);
+        const { rows, meta } = await this.billing.listPayments(tenant, {
+            ...query,
+            invoiceId: invoice.id,
+        });
+        return withMeta(rows, meta);
+    }
+    create(tenant, dto) {
+        return this.billing.createInvoice(tenant, dto);
+    }
+    cancel(tenant, id) {
+        return this.billing.cancelInvoice(tenant, id);
+    }
+};
+__decorate([
+    RequirePermissions("billing:read"),
+    Get(),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, InvoiceQueryDto]),
+    __metadata("design:returntype", Promise)
+], InvoicesController.prototype, "list", null);
+__decorate([
+    RequirePermissions("billing:read"),
+    Get(":id"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "findOne", null);
+__decorate([
+    RequirePermissions("payment:read"),
+    Get(":id/payments"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __param(2, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, PaymentQueryDto]),
+    __metadata("design:returntype", Promise)
+], InvoicesController.prototype, "payments", null);
+__decorate([
+    RequirePermissions("billing:create"),
+    Post(),
+    __param(0, CurrentTenant()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, CreateInvoiceDto]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "create", null);
+__decorate([
+    RequirePermissions("billing:create"),
+    Post(":id/cancel"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "cancel", null);
+InvoicesController = __decorate([
+    Controller({ path: "invoices", version: "1" }),
+    __metadata("design:paramtypes", [BillingService])
+], InvoicesController);
+export { InvoicesController };
+let PaymentsController = class PaymentsController {
+    billing;
+    constructor(billing) {
+        this.billing = billing;
+    }
+    async list(tenant, query) {
+        const { rows, meta } = await this.billing.listPayments(tenant, query);
+        return withMeta(rows, meta);
+    }
+    findOne(tenant, id) {
+        return this.billing.findPayment(tenant, id);
+    }
+    create(tenant, dto) {
+        return this.billing.recordPayment(tenant, dto);
+    }
+    void(tenant, id) {
+        return this.billing.voidPayment(tenant, id);
+    }
+};
+__decorate([
+    RequirePermissions("payment:read"),
+    Get(),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, PaymentQueryDto]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "list", null);
+__decorate([
+    RequirePermissions("payment:read"),
+    Get(":id"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "findOne", null);
+__decorate([
+    RequirePermissions("payment:create"),
+    Post(),
+    __param(0, CurrentTenant()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, CreatePaymentDto]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "create", null);
+__decorate([
+    RequirePermissions("payment:refund"),
+    Post(":id/void"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "void", null);
+PaymentsController = __decorate([
+    Controller({ path: "payments", version: "1" }),
+    __metadata("design:paramtypes", [BillingService])
+], PaymentsController);
+export { PaymentsController };
+//# sourceMappingURL=billing.controller.js.map

@@ -1,0 +1,279 @@
+import { Injectable, Logger, UnauthorizedException } from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { IsNull, LessThan, Repository } from "typeorm";
+
+import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { TenantContextService } from "../tenant/tenant-context.service.js";
+import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { User } from "../users/entities/user.entity.js";
+import { Session } from "./entities/session.entity.js";
+import { PasswordService } from "./password.service.js";
+import { TokenService } from "./token.service.js";
+import type { AuthenticatedUser } from "./types/authenticated-user.js";
+
+export interface SignInContext {
+  readonly userAgent: string | null;
+  readonly ipAddress: string | null;
+}
+
+/** Everything a request needs to know about its caller and their tenancy. */
+export interface ResolvedRequestContext {
+  readonly user: AuthenticatedUser;
+  readonly tenantContext: TenantContext | null;
+}
+
+export interface AuthTokens {
+  readonly accessToken: string;
+  readonly expiresIn: number;
+  readonly expiresAt: Date;
+  readonly refreshToken: string;
+  readonly refreshExpiresAt: Date;
+}
+
+@Injectable()
+export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
+  constructor(
+    @InjectRepository(User) private readonly users: Repository<User>,
+    @InjectRepository(Session) private readonly sessions: Repository<Session>,
+    private readonly passwords: PasswordService,
+    private readonly tokens: TokenService,
+    private readonly tenantContexts: TenantContextService,
+  ) {}
+
+  /**
+   * Exchange credentials for a session.
+   *
+   * Every failure — unknown address, wrong password, disabled account —
+   * returns the same message after the same amount of work, so the response
+   * reveals nothing about which accounts exist (docs/PRD.md §21).
+   */
+  async login(email: string, password: string, context: SignInContext): Promise<AuthTokens> {
+    const user = await this.users.findOne({
+      where: { email: email.trim().toLowerCase() },
+    });
+
+    if (!user) {
+      await this.passwords.burnTime(password);
+      throw this.invalidCredentials();
+    }
+
+    const passwordMatches = await this.passwords.verify(password, user.passwordHash);
+    if (!passwordMatches) {
+      this.logger.warn(`Failed login for user ${user.id}`);
+      throw this.invalidCredentials();
+    }
+
+    // Checked only after the password, so a wrong password and a disabled
+    // account are indistinguishable to someone guessing.
+    if (user.status !== "ACTIVE") {
+      this.logger.warn(`Login refused for ${user.status.toLowerCase()} user ${user.id}`);
+      throw this.invalidCredentials();
+    }
+
+    // Transparently upgrade a hash made under weaker parameters. This is the
+    // only moment the plaintext is available to do it.
+    if (this.passwords.needsRehash(user.passwordHash)) {
+      user.passwordHash = await this.passwords.hash(password);
+      await this.users.save(user);
+      this.logger.log(`Upgraded password hash parameters for user ${user.id}`);
+    }
+
+    // A user belonging to exactly one laboratory starts work in it. With
+    // none or several the session begins without a tenant, and the client
+    // chooses — picking for them would silently decide whose data they are
+    // about to open.
+    const sole = await this.tenantContexts.soleMembership(user.id);
+
+    return this.startSession(user, context, sole?.membershipId ?? null);
+  }
+
+  /**
+   * Bind a session to a laboratory the user belongs to.
+   *
+   * The submitted `tenantId` is a request to select, not authority: it is
+   * resolved against the user's memberships and refused if there is no active
+   * one (docs/MULTI_TENANCY.md §7).
+   *
+   * The session is rotated rather than edited, so any access token already in
+   * flight for the previous context stops working immediately. Without that
+   * there would be a window in which a token issued while working in one
+   * laboratory kept operating in another.
+   */
+  async selectTenant(
+    userId: string,
+    sessionId: string,
+    tenantId: string,
+    context: SignInContext,
+  ): Promise<AuthTokens> {
+    const membership = await this.tenantContexts.membershipForTenant(userId, tenantId);
+
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user || user.status !== "ACTIVE") throw this.invalidSession();
+
+    const issued = await this.startSession(user, context, membership.id);
+
+    await this.sessions.update(
+      { id: sessionId, revokedAt: IsNull() },
+      { revokedAt: new Date(), replacedById: await this.sessionIdFor(issued.refreshToken) },
+    );
+
+    return issued;
+  }
+
+  /**
+   * Rotate a refresh token.
+   *
+   * Each refresh mints a new session row and closes the old one. Presenting a
+   * token that was already rotated means two parties hold it, which can only
+   * happen if it was captured — so the entire chain for that user is revoked
+   * rather than merely refusing the request.
+   */
+  async refresh(refreshToken: string, context: SignInContext): Promise<AuthTokens> {
+    const tokenHash = this.tokens.hashRefreshToken(refreshToken);
+    const session = await this.sessions.findOne({ where: { tokenHash } });
+
+    if (!session) throw this.invalidSession();
+
+    if (!session.isUsable()) {
+      if (session.replacedById !== null) {
+        this.logger.error(
+          `Refresh token reuse detected for user ${session.userId}; revoking all sessions`,
+        );
+        await this.revokeAllForUser(session.userId);
+      }
+      throw this.invalidSession();
+    }
+
+    const user = await this.users.findOne({ where: { id: session.userId } });
+    if (!user || user.status !== "ACTIVE") {
+      await this.revokeAllForUser(session.userId);
+      throw this.invalidSession();
+    }
+
+    // Carry the active tenant across the rotation: refreshing a token is not
+    // a reason to make the user choose their laboratory again.
+    const issued = await this.startSession(user, context, session.membershipId);
+
+    session.revokedAt = new Date();
+    session.replacedById = await this.sessionIdFor(issued.refreshToken);
+    await this.sessions.save(session);
+
+    return issued;
+  }
+
+  /**
+   * End a session.
+   *
+   * Idempotent: logging out with a token that is already gone is a success,
+   * not an error. The client's intent — no longer being signed in — holds
+   * either way.
+   */
+  async logout(refreshToken: string | null): Promise<void> {
+    if (!refreshToken) return;
+
+    const tokenHash = this.tokens.hashRefreshToken(refreshToken);
+    await this.sessions.update({ tokenHash, revokedAt: IsNull() }, { revokedAt: new Date() });
+  }
+
+  /**
+   * Resolve the caller behind a verified access token.
+   *
+   * The token's signature proves it was issued; this check proves the session
+   * behind it still stands. Without it a revoked session would keep working
+   * until its access token expired.
+   */
+  async resolveAuthenticatedUser(
+    userId: string,
+    sessionId: string,
+  ): Promise<ResolvedRequestContext | null> {
+    const session = await this.sessions.findOne({ where: { id: sessionId, userId } });
+    if (!session?.isUsable()) return null;
+
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user || user.status !== "ACTIVE") return null;
+
+    // Resolved here, where the session row is already loaded: one round trip,
+    // and no dependence on the order Nest happens to run two global guards.
+    //
+    // Re-read every request rather than trusted from login, because a
+    // membership can be revoked and a tenant suspended while a session is
+    // open (docs/MULTI_TENANCY.md §19, §28).
+    const tenantContext = session.membershipId
+      ? await this.tenantContexts.resolve(session.membershipId, user.id)
+      : null;
+
+    return {
+      user: { userId: user.id, email: user.email, sessionId },
+      tenantContext,
+    };
+  }
+
+  /** Housekeeping for expired rows. Scheduled properly in a later phase. */
+  async purgeExpiredSessions(): Promise<number> {
+    const result = await this.sessions.delete({ expiresAt: LessThan(new Date()) });
+    return result.affected ?? 0;
+  }
+
+  private async startSession(
+    user: User,
+    context: SignInContext,
+    membershipId: string | null,
+  ): Promise<AuthTokens> {
+    const refresh = this.tokens.createRefreshToken();
+
+    const session = await this.sessions.save(
+      this.sessions.create({
+        userId: user.id,
+        membershipId,
+        tokenHash: refresh.tokenHash,
+        expiresAt: refresh.expiresAt,
+        revokedAt: null,
+        replacedById: null,
+        userAgent: context.userAgent?.slice(0, 400) ?? null,
+        ipAddress: context.ipAddress,
+      }),
+    );
+
+    const access = await this.tokens.issueAccessToken({
+      sub: user.id,
+      sid: session.id,
+      email: user.email,
+    });
+
+    return {
+      accessToken: access.token,
+      expiresIn: access.expiresIn,
+      expiresAt: access.expiresAt,
+      refreshToken: refresh.token,
+      refreshExpiresAt: refresh.expiresAt,
+    };
+  }
+
+  private async sessionIdFor(refreshToken: string): Promise<string | null> {
+    const session = await this.sessions.findOne({
+      where: { tokenHash: this.tokens.hashRefreshToken(refreshToken) },
+      select: { id: true },
+    });
+    return session?.id ?? null;
+  }
+
+  private async revokeAllForUser(userId: string): Promise<void> {
+    await this.sessions.update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+  }
+
+  private invalidCredentials(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: ApiErrorCode.UNAUTHENTICATED,
+      message: "Invalid email or password.",
+    });
+  }
+
+  private invalidSession(): UnauthorizedException {
+    return new UnauthorizedException({
+      code: ApiErrorCode.UNAUTHENTICATED,
+      message: "Session is no longer valid. Sign in again.",
+    });
+  }
+}

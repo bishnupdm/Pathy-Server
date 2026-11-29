@@ -1,0 +1,45 @@
+import { Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { TypeOrmModule } from "@nestjs/typeorm";
+
+import { APP_CONFIG_KEY } from "../config/configuration.js";
+import { ENTITIES } from "./entities/index.js";
+import type { AppEnvironment } from "../config/configuration.js";
+
+/**
+ * PostgreSQL connection.
+ *
+ * Entities are registered from one explicit list (`./entities/index.ts`)
+ * rather than a filesystem glob, and migrations are applied deliberately —
+ * `migrationsRun` is false so a deployment never silently alters the schema
+ * on boot (docs/DATABASE.md §45).
+ *
+ * `synchronize` is permanently false: every schema change must be a
+ * reviewed migration (docs/DATABASE.md §2, §45).
+ */
+@Module({
+  imports: [
+    TypeOrmModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const { database } = configService.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
+
+        return {
+          type: "postgres" as const,
+          host: database.host,
+          port: database.port,
+          username: database.username,
+          password: database.password,
+          database: database.name,
+          ssl: database.ssl ? { rejectUnauthorized: database.sslRejectUnauthorized } : false,
+          synchronize: false,
+          migrationsRun: false,
+          logging: database.logging,
+          entities: [...ENTITIES],
+          migrations: [`${import.meta.dirname}/migrations/*{.ts,.js}`],
+        };
+      },
+    }),
+  ],
+})
+export class DatabaseModule {}

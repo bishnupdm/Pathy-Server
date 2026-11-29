@@ -1,0 +1,139 @@
+import { IsDateString, IsIn, IsOptional, IsUUID, Matches, MaxLength } from "class-validator";
+
+import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
+import {
+  INVOICE_STATUSES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+} from "../../database/entities/status.js";
+import type {
+  InvoiceStatus,
+  PaymentMethod,
+  PaymentStatus,
+} from "../../database/entities/status.js";
+
+/**
+ * A decimal amount, as a string.
+ *
+ * Money crosses this boundary as text and stays text all the way to
+ * PostgreSQL's NUMERIC, because a JSON number is a double and a double
+ * cannot hold 0.1 (docs/DATABASE.md §2). Validating the *shape* here means
+ * nothing has to parse it to know it is safe to pass on — and in particular,
+ * nothing on the way in ever converts it to `number`.
+ *
+ * The same pattern as `orders/dto/order.dto.ts`, repeated rather than shared
+ * so neither module's contract can be loosened by an edit aimed at the other.
+ */
+const AMOUNT_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
+const AMOUNT_MESSAGE = "must be a non-negative amount with at most two decimal places";
+
+/** A positive amount — the shape a payment must take. */
+const POSITIVE_AMOUNT_PATTERN = /^(?!0+(\.0{1,2})?$)\d{1,10}(\.\d{1,2})?$/;
+
+export class CreateInvoiceDto {
+  /**
+   * The client may mint the invoice's UUID, as it may an order's.
+   *
+   * Invoice *creation* is not an offline operation — settlement is
+   * server-authoritative (docs/PRD.md §15) — but a client-minted id still
+   * makes the request idempotent: a retry after a timeout returns the
+   * invoice that was already issued rather than issuing a second one.
+   */
+  @IsOptional() @IsUUID("4") id?: string;
+
+  /**
+   * The order being billed.
+   *
+   * The branch, the subtotal and the order's own line discounts are taken
+   * **from the order**, not from the request, exactly as an order takes its
+   * patient and branch from its visit. There is no mismatched pair for a
+   * caller to send, and no way to bill an amount the order does not say.
+   */
+  @IsUUID("4") orderId!: string;
+
+  /**
+   * A reduction allowed at the counter, **on top of** the discounts already
+   * on the order's lines.
+   *
+   * Never a percentage: a percentage has to be multiplied out somewhere, and
+   * the only place that can be done without a rounding decision is in front
+   * of the person making it. The addition itself happens in PostgreSQL.
+   */
+  @IsOptional()
+  @Matches(AMOUNT_PATTERN, { message: `additionalDiscount ${AMOUNT_MESSAGE}` })
+  additionalDiscount?: string;
+
+  /**
+   * Tax, as an absolute amount.
+   *
+   * "Taxes if applicable" (docs/PHASES.md §15) — diagnostic services are
+   * largely exempt in the jurisdiction this is built for, so there is no tax
+   * engine here, only a field for the cases where something is charged.
+   */
+  @IsOptional()
+  @Matches(AMOUNT_PATTERN, { message: `tax ${AMOUNT_MESSAGE}` })
+  tax?: string;
+}
+
+export class CreatePaymentDto {
+  /** Client-minted id, for the same idempotency reason as an invoice's. */
+  @IsOptional() @IsUUID("4") id?: string;
+
+  /** The invoice being settled. Its branch and tenant are inherited from it. */
+  @IsUUID("4") invoiceId!: string;
+
+  /**
+   * How much was received.
+   *
+   * Strictly positive, and the database refuses anything that would take the
+   * invoice past its total — which is what makes two simultaneous payments
+   * safe (see the Billing migration).
+   */
+  @Matches(POSITIVE_AMOUNT_PATTERN, {
+    message: "amount must be a positive value with at most two decimal places",
+  })
+  amount!: string;
+
+  @IsIn(PAYMENT_METHODS) method!: PaymentMethod;
+
+  /** A UPI reference, a card approval code, a cheque number (docs/DESIGN.md §38). */
+  @IsOptional() @MaxLength(100) reference?: string;
+
+  /**
+   * When the money changed hands, if not now.
+   *
+   * Accepted because a receipt is sometimes written up after the fact; the
+   * server still stamps `created_at` itself, so the two can be compared.
+   */
+  @IsOptional() @IsDateString({ strict: true }) paidAt?: string;
+}
+
+export class InvoiceQueryDto extends PaginationQueryDto {
+  @IsOptional() @IsUUID("4") orderId?: string;
+  @IsOptional() @IsUUID("4") patientId?: string;
+
+  /**
+   * Narrows to one branch. Omitting it lists every branch this membership
+   * may act in — which is not the same as every branch in the laboratory.
+   */
+  @IsOptional() @IsUUID("4") branchId?: string;
+
+  @IsOptional()
+  @IsIn([...INVOICE_STATUSES, "ALL", "OUTSTANDING"])
+  status?: InvoiceStatus | "ALL" | "OUTSTANDING";
+
+  /** Inclusive calendar-date bounds on when the invoice was raised. */
+  @IsOptional() @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @IsDateString({ strict: true }) to?: string;
+}
+
+export class PaymentQueryDto extends PaginationQueryDto {
+  @IsOptional() @IsUUID("4") invoiceId?: string;
+  @IsOptional() @IsUUID("4") branchId?: string;
+  @IsOptional() @IsIn(PAYMENT_METHODS) method?: PaymentMethod;
+  @IsOptional() @IsIn([...PAYMENT_STATUSES, "ALL"]) status?: PaymentStatus | "ALL";
+
+  /** Inclusive calendar-date bounds on when the money changed hands. */
+  @IsOptional() @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @IsDateString({ strict: true }) to?: string;
+}

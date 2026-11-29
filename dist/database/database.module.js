@@ -1,0 +1,41 @@
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+import { Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { TypeOrmModule } from "@nestjs/typeorm";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
+import { ENTITIES } from "./entities/index.js";
+let DatabaseModule = class DatabaseModule {
+};
+DatabaseModule = __decorate([
+    Module({
+        imports: [
+            TypeOrmModule.forRootAsync({
+                inject: [ConfigService],
+                useFactory: (configService) => {
+                    const { database } = configService.getOrThrow(APP_CONFIG_KEY);
+                    return {
+                        type: "postgres",
+                        host: database.host,
+                        port: database.port,
+                        username: database.username,
+                        password: database.password,
+                        database: database.name,
+                        ssl: database.ssl ? { rejectUnauthorized: database.sslRejectUnauthorized } : false,
+                        synchronize: false,
+                        migrationsRun: false,
+                        logging: database.logging,
+                        entities: [...ENTITIES],
+                        migrations: [`${import.meta.dirname}/migrations/*{.ts,.js}`],
+                    };
+                },
+            }),
+        ],
+    })
+], DatabaseModule);
+export { DatabaseModule };
+//# sourceMappingURL=database.module.js.map
