@@ -55,6 +55,35 @@ export interface AppEnvironment {
     readonly refreshTokenTtlDays: number;
   };
   /**
+   * What this deployment is entitled to run.
+   *
+   * Separate from permissions on purpose. A permission is about the caller
+   * — the same request from an administrator succeeds — and is resolved per
+   * request against the tenancy. A feature is about the *installation*: no
+   * role grants it, and every caller is refused identically. Merging the
+   * two would make a paywall look like a misconfigured role.
+   *
+   * Every flag defaults to **on**, because the phase gates in
+   * docs/PHASES.md assert against a deployment that has everything and must
+   * keep passing. A deployment that cannot host a feature switches it off;
+   * nothing is switched off by omission.
+   */
+  readonly features: {
+    /**
+     * Report rendering, release, delivery and report identity.
+     *
+     * One flag rather than three: a release needs a stored PDF
+     * (`report_versions.file_id` is NOT NULL), a delivery needs a released
+     * version to attach, and a letterhead is only ever seen on a rendered
+     * report. Gating them separately would allow states where a letterhead
+     * can be uploaded but never printed.
+     *
+     * Off where there is no persistent filesystem and no room for a
+     * Chromium — a serverless host, typically.
+     */
+    readonly reports: boolean;
+  };
+  /**
    * Where uploaded and generated files live (docs/PHASES.md Phase 12.1).
    *
    * The provider is named in configuration rather than chosen in code, so
@@ -136,6 +165,20 @@ export interface AppEnvironment {
   };
   readonly database: DatabaseConnection & {
     readonly logging: boolean;
+    /**
+     * Largest number of PostgreSQL connections **this process** opens.
+     *
+     * The driver's own default is per-process, which is the wrong unit on a
+     * host that runs many short-lived copies of the application: ten
+     * connections each across fifty concurrent serverless invocations is
+     * five hundred, and a pooler will start refusing long before that. A
+     * long-running container wants the opposite — enough connections to
+     * serve its own concurrency without reopening them.
+     *
+     * Defaults to the driver's 10, so an existing deployment is unchanged.
+     * A serverless host sets it to 1 or 2.
+     */
+    readonly poolMax: number;
     /**
      * The same database, reached without the connection pooler.
      *
@@ -426,6 +469,11 @@ function readDatabase(
   nodeEnv: NodeEnvironment,
 ): AppEnvironment["database"] {
   const logging = readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development");
+  // The driver's own default, so nothing changes for a deployment that does
+  // not set it. Capped well below any managed provider's connection limit:
+  // a number above that fails at the pooler, where the message names
+  // neither this setting nor the process that exhausted it.
+  const poolMax = readPositiveInt(source, "DATABASE_POOL_MAX", issues, 10, 100);
   // A URL that states no `sslmode` is assumed to be remote, because every
   // database this reaches now is. Set DATABASE_SSL=false for a plaintext
   // server on the loopback — a failed TLS handshake is a loud, one-line fix,
@@ -459,7 +507,7 @@ function readDatabase(
   const url = source[key]?.trim() ?? "";
   if (!url) {
     issues.push(`${key} is required`);
-    return { ...unusable, logging, direct: unusable };
+    return { ...unusable, logging, poolMax, direct: unusable };
   }
 
   const pooled = parseConnectionUrl(url, key, issues, ssl, sslRejectUnauthorized);
@@ -473,7 +521,7 @@ function readDatabase(
     ? parseConnectionUrl(unpooled, unpooledKey, issues, ssl, sslRejectUnauthorized)
     : pooled && withoutPooler(pooled);
 
-  return { ...(pooled ?? unusable), logging, direct: direct ?? unusable };
+  return { ...(pooled ?? unusable), logging, poolMax, direct: direct ?? unusable };
 }
 
 export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): AppEnvironment {
@@ -533,6 +581,12 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
         templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
         templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
       },
+    },
+    features: {
+      // On unless a deployment says otherwise: the Phase 12 report gate
+      // (`test/report-lifecycle.spec.ts`) runs against a build that has
+      // reports, and a default of off would silently disarm it.
+      reports: readBoolean(source, "FEATURE_REPORTS", issues, true),
     },
     storage: {
       provider: readStorageProvider(source, issues),

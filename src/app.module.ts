@@ -8,6 +8,7 @@ import { MembersModule } from "./members/members.module.js";
 import { DashboardModule } from "./dashboard/dashboard.module.js";
 import { appConfigModule } from "./config/configuration.js";
 import { DatabaseModule } from "./database/database.module.js";
+import { FeaturesModule } from "./common/features/features.module.js";
 import { FilesModule } from "./files/files.module.js";
 import { MasterDataModule } from "./master-data/master-data.module.js";
 import { NumberingModule } from "./numbering/numbering.module.js";
@@ -26,6 +27,11 @@ import { VisitsModule } from "./visits/visits.module.js";
  * Configuration, the database connection and the cross-cutting HTTP layer
  * (correlation ids, logging, validation, response and error envelopes,
  * health). No business logic lives here.
+ *
+ * `FeaturesModule` is global and sits before the business modules: it answers
+ * what this *deployment* is entitled to run, which `RequestContextGuard`
+ * consults last and any controller may declare with `@RequiresFeature`. It is
+ * not a permission — no role grants a feature (see `common/features/feature.ts`).
  *
  * `AuthModule` and `TenantModule` each bind a global guard, so every route is
  * default-deny twice over: it requires a valid session, and it requires an
@@ -66,6 +72,7 @@ import { VisitsModule } from "./visits/visits.module.js";
     appConfigModule,
     DatabaseModule,
     CommonModule,
+    FeaturesModule,
     RolesModule,
     TenantModule,
     AuthModule,

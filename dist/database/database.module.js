@@ -29,6 +29,7 @@ DatabaseModule = __decorate([
                         synchronize: false,
                         migrationsRun: false,
                         logging: database.logging,
+                        poolSize: database.poolMax,
                         entities: [...ENTITIES],
                         migrations: [`${import.meta.dirname}/migrations/*{.ts,.js}`],
                     };

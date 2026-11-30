@@ -6,6 +6,7 @@ import { DataSource } from "typeorm";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import type { AppEnvironment } from "../../config/configuration.js";
 import type { DeliveryChannel } from "../../database/entities/status.js";
+import { FeaturesService } from "../../common/features/features.service.js";
 import { FilesService } from "../../files/files.service.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
 import type { TenantContext } from "../../tenant/types/tenant-context.js";
@@ -126,11 +127,22 @@ export class DeliveryWorkerService implements OnModuleInit, OnModuleDestroy {
     private readonly files: FilesService,
     config: ConfigService,
     private readonly dataSource: DataSource,
+    private readonly features: FeaturesService,
   ) {
     this.config = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).delivery;
   }
 
   onModuleInit(): void {
+    // A deployment without reports has nothing to deliver: no report can be
+    // released, so no delivery can be created. Deriving this rather than
+    // leaving it to `DELIVERY_WORKER_ENABLED` means a host that switched
+    // reports off cannot also be left polling an always-empty queue every
+    // five seconds because somebody set one variable and not the other.
+    if (!this.features.isEnabled("reports")) {
+      this.logger.log("Delivery worker not started: the reports feature is disabled.");
+      return;
+    }
+
     if (!this.config.workerEnabled) {
       this.logger.log("Delivery worker disabled by configuration.");
       return;

@@ -14,6 +14,7 @@ import {
 import type { Request, Response } from "express";
 
 import { Public } from "../../auth/decorators/public.decorator.js";
+import { RequiresFeature } from "../../common/features/require-feature.decorator.js";
 import { withMeta } from "../../common/http/api-response.js";
 import { RequirePermissions } from "../../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../../tenant/decorators/tenant.decorators.js";
@@ -69,6 +70,7 @@ export class ReportDeliveryController {
    * creates — unlike release, which states something about one that exists.
    */
   @RequirePermissions("report:deliver")
+  @RequiresFeature("reports")
   @Post(":id/deliveries")
   create(
     @CurrentTenant() tenant: TenantContext,
@@ -108,6 +110,7 @@ export class DeliveriesController {
    * than silently lost": the list above is the visibility, this is the retry.
    */
   @RequirePermissions("report:deliver")
+  @RequiresFeature("reports")
   @Post(":id/retry")
   @HttpCode(HttpStatus.OK)
   retry(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
@@ -130,6 +133,12 @@ export class DeliveriesController {
 
 /**
  * The link a patient follows (docs/API.md §21).
+ *
+ * Deliberately **not** `@RequiresFeature`. Every refusal here is 404 with one
+ * message, so an anonymous caller cannot tell a real token from a guess; a
+ * 402 would be a distinguishable fourth answer and would announce that this
+ * deployment has reports at all. With the feature off no delivery exists, so
+ * every token is unknown and the existing 404 is already the right one.
  *
  * The only `@Public()` route in this system outside sign-in, and the only one
  * that hands a medical record to somebody with no session. Everything that

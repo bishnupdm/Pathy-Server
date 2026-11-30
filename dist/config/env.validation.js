@@ -173,6 +173,7 @@ function withoutPooler(connection) {
 }
 function readDatabase(source, issues, nodeEnv) {
     const logging = readBoolean(source, "DATABASE_LOGGING", issues, nodeEnv === "development");
+    const poolMax = readPositiveInt(source, "DATABASE_POOL_MAX", issues, 10, 100);
     const ssl = readBoolean(source, "DATABASE_SSL", issues, true);
     const sslRejectUnauthorized = readBoolean(source, "DATABASE_SSL_REJECT_UNAUTHORIZED", issues, true);
     const unusable = {
@@ -188,7 +189,7 @@ function readDatabase(source, issues, nodeEnv) {
     const url = source[key]?.trim() ?? "";
     if (!url) {
         issues.push(`${key} is required`);
-        return { ...unusable, logging, direct: unusable };
+        return { ...unusable, logging, poolMax, direct: unusable };
     }
     const pooled = parseConnectionUrl(url, key, issues, ssl, sslRejectUnauthorized);
     const unpooledKey = `${key}_UNPOOLED`;
@@ -196,7 +197,7 @@ function readDatabase(source, issues, nodeEnv) {
     const direct = unpooled
         ? parseConnectionUrl(unpooled, unpooledKey, issues, ssl, sslRejectUnauthorized)
         : pooled && withoutPooler(pooled);
-    return { ...(pooled ?? unusable), logging, direct: direct ?? unusable };
+    return { ...(pooled ?? unusable), logging, poolMax, direct: direct ?? unusable };
 }
 export function validateEnvironment(source = process.env) {
     const issues = [];
@@ -235,6 +236,9 @@ export function validateEnvironment(source = process.env) {
                 templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
                 templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
             },
+        },
+        features: {
+            reports: readBoolean(source, "FEATURE_REPORTS", issues, true),
         },
         storage: {
             provider: readStorageProvider(source, issues),

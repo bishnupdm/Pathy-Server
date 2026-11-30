@@ -12,6 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Res, UploadedFile, UseInterceptors, } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -86,6 +87,7 @@ __decorate([
 ], ReportIdentityController.prototype, "find", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Put(":id/report-identity"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -96,6 +98,7 @@ __decorate([
 ], ReportIdentityController.prototype, "update", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Post(":id/report-identity/letterhead"),
     HttpCode(HttpStatus.OK),
     UseInterceptors(FileInterceptor("file", { limits: { fileSize: MAX_IMAGE_BYTES } })),
@@ -108,6 +111,7 @@ __decorate([
 ], ReportIdentityController.prototype, "setLetterhead", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Delete(":id/report-identity/letterhead"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
@@ -137,6 +141,7 @@ __decorate([
 ], ReportIdentityController.prototype, "listSignatories", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Post(":id/signatories"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -147,6 +152,7 @@ __decorate([
 ], ReportIdentityController.prototype, "addSignatory", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Put(":id/signatories/:signatoryId"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -158,6 +164,7 @@ __decorate([
 ], ReportIdentityController.prototype, "updateSignatory", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Delete(":id/signatories/:signatoryId"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
@@ -169,6 +176,7 @@ __decorate([
 ], ReportIdentityController.prototype, "retireSignatory", null);
 __decorate([
     RequirePermissions("branch:manage"),
+    RequiresFeature("reports"),
     Post(":id/signatories/:signatoryId/signature"),
     HttpCode(HttpStatus.OK),
     UseInterceptors(FileInterceptor("file", { limits: { fileSize: MAX_IMAGE_BYTES } })),

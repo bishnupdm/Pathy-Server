@@ -17,6 +17,7 @@ import {
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Response } from "express";
 
+import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -82,6 +83,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Put(":id/report-identity")
   update(
     @CurrentTenant() tenant: TenantContext,
@@ -92,6 +94,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Post(":id/report-identity/letterhead")
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FileInterceptor("file", { limits: { fileSize: MAX_IMAGE_BYTES } }))
@@ -104,6 +107,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Delete(":id/report-identity/letterhead")
   @HttpCode(HttpStatus.OK)
   clearLetterhead(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
@@ -145,6 +149,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Post(":id/signatories")
   addSignatory(
     @CurrentTenant() tenant: TenantContext,
@@ -155,6 +160,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Put(":id/signatories/:signatoryId")
   updateSignatory(
     @CurrentTenant() tenant: TenantContext,
@@ -167,6 +173,7 @@ export class ReportIdentityController {
 
   /** Retires rather than deletes — a released report names its signatory. */
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Delete(":id/signatories/:signatoryId")
   @HttpCode(HttpStatus.OK)
   retireSignatory(
@@ -178,6 +185,7 @@ export class ReportIdentityController {
   }
 
   @RequirePermissions("branch:manage")
+  @RequiresFeature("reports")
   @Post(":id/signatories/:signatoryId/signature")
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FileInterceptor("file", { limits: { fileSize: MAX_IMAGE_BYTES } }))

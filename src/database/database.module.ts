@@ -17,6 +17,11 @@ import type { AppEnvironment } from "../config/configuration.js";
  * `synchronize` is permanently false: every schema change must be a
  * reviewed migration (docs/DATABASE.md §2, §45).
  *
+ * `poolSize` is this process's share of the database's connection budget.
+ * The driver's default is sized for one long-running process; a host that
+ * runs many short-lived ones has to be told, because the failure arrives as
+ * the pooler refusing a connection rather than as anything naming a pool.
+ *
  * This is the application's query traffic, so it uses the pooled connection
  * when the environment supplies one — `database.direct` is for the migration
  * CLI (see `data-source.ts`). Nothing here depends on session state: there
@@ -42,6 +47,11 @@ import type { AppEnvironment } from "../config/configuration.js";
           synchronize: false,
           migrationsRun: false,
           logging: database.logging,
+          // Per process, not per deployment. A serverless host runs many
+          // copies of this application at once, each opening its own pool,
+          // so the driver's default of ten multiplies into a pooler refusing
+          // connections under load — see `DATABASE_POOL_MAX`.
+          poolSize: database.poolMax,
           entities: [...ENTITIES],
           migrations: [`${import.meta.dirname}/migrations/*{.ts,.js}`],
         };

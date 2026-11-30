@@ -26,6 +26,16 @@ export const ApiErrorCode = {
   INTERNAL_ERROR: "INTERNAL_ERROR",
   /** A dependency (database, storage) is unavailable. Retryable. */
   SERVICE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
+  /**
+   * The operation is sound but this deployment is not entitled to it.
+   *
+   * Distinct from `FORBIDDEN`, which is about the caller: the same request
+   * from an administrator would be refused identically, and no change to a
+   * role fixes it. Terminal for the client — retrying never helps — but it
+   * is not an error in the request, which is why it carries its own code
+   * rather than reusing a 4xx the offline client treats as a bad payload.
+   */
+  FEATURE_NOT_ENABLED: "FEATURE_NOT_ENABLED",
 } as const;
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode];
@@ -44,6 +54,8 @@ export function errorCodeForStatus(status: number): ApiErrorCode {
       return ApiErrorCode.FORBIDDEN;
     case 404:
       return ApiErrorCode.NOT_FOUND;
+    case 402:
+      return ApiErrorCode.FEATURE_NOT_ENABLED;
     case 409:
       return ApiErrorCode.CONFLICT;
     case 429:

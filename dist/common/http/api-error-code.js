@@ -7,6 +7,7 @@ export const ApiErrorCode = {
     RATE_LIMITED: "RATE_LIMITED",
     INTERNAL_ERROR: "INTERNAL_ERROR",
     SERVICE_UNAVAILABLE: "SERVICE_UNAVAILABLE",
+    FEATURE_NOT_ENABLED: "FEATURE_NOT_ENABLED",
 };
 export function errorCodeForStatus(status) {
     switch (status) {
@@ -18,6 +19,8 @@ export function errorCodeForStatus(status) {
             return ApiErrorCode.FORBIDDEN;
         case 404:
             return ApiErrorCode.NOT_FOUND;
+        case 402:
+            return ApiErrorCode.FEATURE_NOT_ENABLED;
         case 409:
             return ApiErrorCode.CONFLICT;
         case 429:

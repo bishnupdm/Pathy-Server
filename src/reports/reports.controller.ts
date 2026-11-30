@@ -12,6 +12,7 @@ import {
 } from "@nestjs/common";
 import type { Response } from "express";
 
+import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -43,6 +44,7 @@ export class ReportsController {
    * assembling.
    */
   @RequirePermissions("report:read")
+  @RequiresFeature("reports")
   @Get(":id/report/preview")
   preview(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
     return this.reports.preview(tenant, id);
@@ -61,6 +63,7 @@ export class ReportsController {
   // document changes as results are entered and verified, and a stale
   // preview is a verifier signing off what they saw an hour ago.
   @RequirePermissions("report:read")
+  @RequiresFeature("reports")
   @Get(":id/report/preview.pdf")
   async previewPdf(
     @CurrentTenant() tenant: TenantContext,
@@ -117,6 +120,7 @@ export class ReportLifecycleController {
    * has gone to the patient rather than creating a resource.
    */
   @RequirePermissions("report:release")
+  @RequiresFeature("reports")
   @Post(":id/release")
   @HttpCode(HttpStatus.OK)
   release(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
@@ -125,6 +129,7 @@ export class ReportLifecycleController {
 
   /** Supersede a released version with a new one carrying a reason. */
   @RequirePermissions("report:generate")
+  @RequiresFeature("reports")
   @Post(":id/amend")
   @HttpCode(HttpStatus.OK)
   amend(
@@ -197,6 +202,7 @@ export class OrderReportController {
    * caller branch on which it got.
    */
   @RequirePermissions("report:generate")
+  @RequiresFeature("reports")
   @Post(":id/report")
   @HttpCode(HttpStatus.OK)
   generate(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {

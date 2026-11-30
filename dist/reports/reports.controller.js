@@ -11,6 +11,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, } from "@nestjs/common";
+import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -38,6 +39,7 @@ let ReportsController = class ReportsController {
 };
 __decorate([
     RequirePermissions("report:read"),
+    RequiresFeature("reports"),
     Get(":id/report/preview"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -47,6 +49,7 @@ __decorate([
 ], ReportsController.prototype, "preview", null);
 __decorate([
     RequirePermissions("report:read"),
+    RequiresFeature("reports"),
     Get(":id/report/preview.pdf"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -109,6 +112,7 @@ __decorate([
 ], ReportLifecycleController.prototype, "detail", null);
 __decorate([
     RequirePermissions("report:release"),
+    RequiresFeature("reports"),
     Post(":id/release"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
@@ -119,6 +123,7 @@ __decorate([
 ], ReportLifecycleController.prototype, "release", null);
 __decorate([
     RequirePermissions("report:generate"),
+    RequiresFeature("reports"),
     Post(":id/amend"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
@@ -167,6 +172,7 @@ __decorate([
 ], OrderReportController.prototype, "forOrder", null);
 __decorate([
     RequirePermissions("report:generate"),
+    RequiresFeature("reports"),
     Post(":id/report"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),

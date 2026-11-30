@@ -1,45 +1,29 @@
 import "reflect-metadata";
 
-import { Logger, VersioningType } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
+import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
-import cookieParser from "cookie-parser";
 
 import { AppModule } from "./app.module.js";
-import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
-import { APP_CONFIG_KEY } from "./config/configuration.js";
-import type { AppEnvironment } from "./config/configuration.js";
+import { configureApp } from "./bootstrap.js";
 
-/** Log levels enabled at or above the configured verbosity. */
-const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"] as const;
-
+/**
+ * The long-running entry point: a container, a VM, a development machine.
+ *
+ * Everything about *how the API behaves* lives in `configureApp`, shared
+ * with `vercel.ts`. What is here is only what a process that owns a port
+ * does and a serverless invocation must not: bind the port, and install
+ * signal handlers.
+ */
 async function bootstrap(): Promise<void> {
   // Buffer early logs so configuration failures are reported through the
   // configured logger rather than being written before it exists.
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
-  const config = app.get(ConfigService).getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
+  const config = configureApp(app);
 
-  app.useLogger(LOG_LEVEL_ORDER.slice(0, LOG_LEVEL_ORDER.indexOf(config.logLevel) + 1));
-
-  // Business routes are versioned from the first one: /api/v1/...
-  // `/health` opts out via VERSION_NEUTRAL and the exclusion below, so
-  // probes keep one stable URL across API versions.
-  app.setGlobalPrefix("api", { exclude: ["health"] });
-  app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
-
-  // The refresh token travels as an httpOnly cookie, so it must be parsed
-  // before any handler reads it.
-  app.use(cookieParser());
-
-  app.enableCors({
-    origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
-    credentials: true,
-    // Without this the browser cannot read the correlation id, which makes
-    // a failed request much harder to report.
-    exposedHeaders: [REQUEST_ID_HEADER],
-  });
-
-  // Close PostgreSQL connections cleanly on SIGTERM/SIGINT.
+  // Close PostgreSQL connections cleanly on SIGTERM/SIGINT. Owned by this
+  // entry point alone: a serverless invocation does not own the process, so
+  // registering signal handlers per request there would leak a listener on
+  // every cold start.
   app.enableShutdownHooks();
 
   await app.listen(config.port);
