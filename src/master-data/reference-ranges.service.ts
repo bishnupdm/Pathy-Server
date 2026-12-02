@@ -78,18 +78,25 @@ export class ReferenceRangesService {
    *
    * Both writes happen in one transaction; a superseded range with no
    * replacement would leave the parameter with no interpretation at all.
+   *
+   * `manager` joins a transaction already in progress instead of opening
+   * one. A bulk import publishes every range inside the single transaction
+   * that writes the catalogue, and work on a different connection would
+   * commit independently of it — the same reason `resolveForParameters`
+   * takes one.
    */
   async supersede(
     context: TenantContext,
     parameterId: string,
     dto: CreateReferenceRangeDto,
+    manager?: EntityManager,
   ): Promise<ReferenceRange> {
     const gender = dto.gender ?? "ANY";
     const ageUnit = dto.ageUnit ?? "YEAR";
     const ageMin = dto.ageMin ?? null;
     const ageMax = dto.ageMax ?? null;
 
-    return this.dataSource.transaction(async (manager) => {
+    const publish = async (manager: EntityManager): Promise<ReferenceRange> => {
       const repository = manager.getRepository(ReferenceRange);
       const now = new Date();
 
@@ -129,7 +136,9 @@ export class ReferenceRangesService {
           version: (current?.version ?? 0) + 1,
         }),
       );
-    });
+    };
+
+    return manager ? publish(manager) : this.dataSource.transaction(publish);
   }
 
   /**

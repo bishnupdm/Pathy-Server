@@ -1,6 +1,6 @@
 import { VersioningType } from "@nestjs/common";
-import type { INestApplication } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import cookieParser from "cookie-parser";
 
 import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
@@ -9,6 +9,24 @@ import type { AppEnvironment } from "./config/configuration.js";
 
 /** Log levels enabled at or above the configured verbosity. */
 const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"] as const;
+
+/**
+ * The largest JSON body the API accepts.
+ *
+ * Express defaults to 100 KB, which is ample for every request that carries
+ * a record and far too small for the one that carries a file: a test
+ * catalogue submitted to `POST /tests/import` is a whole spreadsheet of
+ * text. Stated here rather than left as a framework default so the bound is
+ * auditable, and kept finite because an unbounded body is a
+ * denial-of-service surface in the same way an unbounded page size is
+ * (`docs/API.md` §12).
+ *
+ * `ImportTestsDto` caps the import's own `content` well inside this, so an
+ * oversized catalogue is refused by validation — with a message naming the
+ * limit — rather than by the body parser, which answers 413 outside the
+ * error envelope.
+ */
+const JSON_BODY_LIMIT = "2mb";
 
 /**
  * Everything that must be true of the application before it serves a
@@ -26,10 +44,12 @@ const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"] as const;
  * Returns the validated environment so the caller can read what it needs
  * without resolving `ConfigService` a second time.
  */
-export function configureApp(app: INestApplication): AppEnvironment {
+export function configureApp(app: NestExpressApplication): AppEnvironment {
   const config = app.get(ConfigService).getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
 
   app.useLogger(LOG_LEVEL_ORDER.slice(0, LOG_LEVEL_ORDER.indexOf(config.logLevel) + 1));
+
+  app.useBodyParser("json", { limit: JSON_BODY_LIMIT });
 
   // Business routes are versioned from the first one: /api/v1/...
   // `/health` opts out via VERSION_NEUTRAL and the exclusion below, so

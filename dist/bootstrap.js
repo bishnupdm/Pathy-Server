@@ -4,9 +4,11 @@ import cookieParser from "cookie-parser";
 import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
 import { APP_CONFIG_KEY } from "./config/configuration.js";
 const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"];
+const JSON_BODY_LIMIT = "2mb";
 export function configureApp(app) {
     const config = app.get(ConfigService).getOrThrow(APP_CONFIG_KEY);
     app.useLogger(LOG_LEVEL_ORDER.slice(0, LOG_LEVEL_ORDER.indexOf(config.logLevel) + 1));
+    app.useBodyParser("json", { limit: JSON_BODY_LIMIT });
     app.setGlobalPrefix("api", { exclude: ["health"] });
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
     app.use(cookieParser());

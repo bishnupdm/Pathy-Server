@@ -38,12 +38,12 @@ let ReferenceRangesService = class ReferenceRangesService {
             builder.andWhere("range.effectiveTo IS NULL");
         return builder.getMany();
     }
-    async supersede(context, parameterId, dto) {
+    async supersede(context, parameterId, dto, manager) {
         const gender = dto.gender ?? "ANY";
         const ageUnit = dto.ageUnit ?? "YEAR";
         const ageMin = dto.ageMin ?? null;
         const ageMax = dto.ageMax ?? null;
-        return this.dataSource.transaction(async (manager) => {
+        const publish = async (manager) => {
             const repository = manager.getRepository(ReferenceRange);
             const now = new Date();
             const current = await repository.findOne({
@@ -76,7 +76,8 @@ let ReferenceRangesService = class ReferenceRangesService {
                 effectiveTo: null,
                 version: (current?.version ?? 0) + 1,
             }));
-        });
+        };
+        return manager ? publish(manager) : this.dataSource.transaction(publish);
     }
     async resolveForParameters(context, parameterIds, subject, at, manager) {
         if (parameterIds.length === 0)

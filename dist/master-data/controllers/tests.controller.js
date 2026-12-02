@@ -16,15 +16,19 @@ import { RequirePermissions } from "../../roles/decorators/require-permissions.d
 import { CurrentTenant } from "../../tenant/decorators/tenant.decorators.js";
 import { CatalogueService } from "../catalogue.service.js";
 import { CatalogueQueryDto, SetStatusDto } from "../dto/catalogue.dto.js";
+import { ImportTestsDto } from "../dto/test-import.dto.js";
 import { CreateTestDto, UpdateTestDto } from "../dto/test.dto.js";
 import { Test } from "../entities/test.entity.js";
+import { TestImportService } from "../test-import.service.js";
 import { TestsService } from "../tests.service.js";
 let TestsController = class TestsController {
     catalogue;
     tests;
-    constructor(catalogue, tests) {
+    imports;
+    constructor(catalogue, tests, imports) {
         this.catalogue = catalogue;
         this.tests = tests;
+        this.imports = imports;
     }
     async list(tenant, query) {
         const { rows, meta } = await this.catalogue.list(Test, tenant, query);
@@ -35,6 +39,9 @@ let TestsController = class TestsController {
     }
     create(tenant, dto) {
         return this.tests.create(tenant, dto);
+    }
+    importTests(tenant, dto) {
+        return this.imports.importTests(tenant, dto);
     }
     update(tenant, id, dto) {
         return this.tests.update(tenant, id, dto);
@@ -76,6 +83,16 @@ __decorate([
 ], TestsController.prototype, "create", null);
 __decorate([
     RequirePermissions("masterdata:manage"),
+    Post("import"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentTenant()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, ImportTestsDto]),
+    __metadata("design:returntype", void 0)
+], TestsController.prototype, "importTests", null);
+__decorate([
+    RequirePermissions("masterdata:manage"),
     Patch(":id"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -107,7 +124,8 @@ __decorate([
 TestsController = __decorate([
     Controller({ path: "tests", version: "1" }),
     __metadata("design:paramtypes", [CatalogueService,
-        TestsService])
+        TestsService,
+        TestImportService])
 ], TestsController);
 export { TestsController };
 //# sourceMappingURL=tests.controller.js.map

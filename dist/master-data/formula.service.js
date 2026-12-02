@@ -34,10 +34,13 @@ let FormulaService = class FormulaService {
         return { tokens, references };
     }
     async validateForTest(context, testId, formula, options = {}) {
-        const { tokens, references } = this.parse(formula);
         const siblings = await this.repositories
             .for(TestParameter, context)
             .find({ where: { testId } });
+        return this.validateAgainst(siblings, formula, options);
+    }
+    validateAgainst(siblings, formula, options = {}) {
+        const { tokens, references } = this.parse(formula);
         const byCode = new Map(siblings.map((parameter) => [parameter.code, parameter]));
         if (options.code !== undefined && references.includes(options.code)) {
             throw this.invalid(`"${options.code}" cannot be calculated from itself.`);
@@ -57,7 +60,7 @@ let FormulaService = class FormulaService {
         this.assertNoCycle(siblings, references, options);
         return normalise(tokens);
     }
-    async resolveParameterFormula(context, testId, patch, current) {
+    async resolveParameterFormula(context, testId, patch, current, siblings) {
         const isCalculated = patch.isCalculated ?? current?.isCalculated ?? false;
         const formula = patch.formula ?? current?.formula ?? undefined;
         if (!isCalculated) {
@@ -69,12 +72,12 @@ let FormulaService = class FormulaService {
         if (formula === undefined || formula.trim() === "") {
             throw this.invalid("A calculated parameter needs a formula.");
         }
+        const options = { parameterId: current?.id, code: patch.code ?? current?.code };
         return {
             isCalculated: true,
-            formula: await this.validateForTest(context, testId, formula, {
-                parameterId: current?.id,
-                code: patch.code ?? current?.code,
-            }),
+            formula: siblings
+                ? this.validateAgainst(siblings, formula, options)
+                : await this.validateForTest(context, testId, formula, options),
         };
     }
     async assertNotDependedOn(context, parameter, change) {
@@ -134,7 +137,8 @@ let FormulaService = class FormulaService {
             const parameter = byCode.get(code);
             if (!parameter)
                 continue;
-            if (parameter.id === options.parameterId || parameter.code === options.code) {
+            if ((options.parameterId !== undefined && parameter.id === options.parameterId) ||
+                (options.code !== undefined && parameter.code === options.code)) {
                 throw this.invalid(`This formula depends on itself through "${code}". A calculated parameter cannot be part of a cycle.`);
             }
             if (parameter.isCalculated && parameter.formula) {

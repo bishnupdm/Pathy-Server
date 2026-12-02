@@ -20,8 +20,10 @@ import type { TenantContext } from "../../tenant/types/tenant-context.js";
 import { CatalogueService } from "../catalogue.service.js";
 import { CatalogueQueryDto, SetStatusDto } from "../dto/catalogue.dto.js";
 
+import { ImportTestsDto } from "../dto/test-import.dto.js";
 import { CreateTestDto, UpdateTestDto } from "../dto/test.dto.js";
 import { Test } from "../entities/test.entity.js";
+import { TestImportService } from "../test-import.service.js";
 import { TestsService } from "../tests.service.js";
 
 /**
@@ -36,6 +38,7 @@ export class TestsController {
   constructor(
     private readonly catalogue: CatalogueService,
     private readonly tests: TestsService,
+    private readonly imports: TestImportService,
   ) {}
 
   @RequirePermissions("masterdata:read")
@@ -56,6 +59,27 @@ export class TestsController {
   @Post()
   create(@CurrentTenant() tenant: TenantContext, @Body() dto: CreateTestDto) {
     return this.tests.create(tenant, dto);
+  }
+
+  /**
+   * Create many tests, with their parameters and first reference ranges,
+   * from CSV or JSON (`docs/API.md` §12.1).
+   *
+   * **Always 200, never 201**, and `applied` in the body says whether
+   * anything was written. A dry run creates nothing, and an apply that found
+   * a bad row creates nothing either — answering 201 for either would be a
+   * lie, and answering 400 would force the report into an error envelope
+   * whose `details` is a flat `string[]`, losing the line numbers that make
+   * the report worth reading.
+   *
+   * No new permission code: this writes exactly what `POST /tests` and
+   * `POST /tests/:id/parameters` write, so it needs exactly what they need.
+   */
+  @RequirePermissions("masterdata:manage")
+  @Post("import")
+  @HttpCode(HttpStatus.OK)
+  importTests(@CurrentTenant() tenant: TenantContext, @Body() dto: ImportTestsDto) {
+    return this.imports.importTests(tenant, dto);
   }
 
   @RequirePermissions("masterdata:manage")

@@ -6,6 +6,7 @@ import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { sqlStateOf } from "../common/db/sql-state.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
+import type { ParameterDataType } from "../database/entities/status.js";
 import { TestParameter } from "./entities/test-parameter.entity.js";
 
 /**
@@ -46,6 +47,25 @@ import { TestParameter } from "./entities/test-parameter.entity.js";
  * division truncates, so an inlined `1/2` is `0` where a bound
  * `CAST($1 AS numeric) / CAST($2 AS numeric)` is `0.5`.
  */
+
+/**
+ * What a formula is checked against: the other parameters of its own test.
+ *
+ * Structural rather than `TestParameter`, because they do not always exist
+ * as rows yet. A bulk import validates a formula against the parameters in
+ * the submitted file, inside the transaction that is still writing them, and
+ * a DB read there would see none of them (`docs/API.md` §12).
+ *
+ * `id` is therefore optional, and every comparison against it has to be
+ * guarded — two absent ids are not the same parameter.
+ */
+export interface FormulaSibling {
+  id?: string;
+  code: string;
+  dataType: ParameterDataType;
+  isCalculated: boolean;
+  formula: string | null;
+}
 
 /** What a parsed formula is made of. Nothing else is representable. */
 type Token =
@@ -113,11 +133,30 @@ export class FormulaService {
     formula: string,
     options: { parameterId?: string; code?: string } = {},
   ): Promise<string> {
-    const { tokens, references } = this.parse(formula);
-
     const siblings = await this.repositories
       .for(TestParameter, context)
       .find({ where: { testId } });
+
+    return this.validateAgainst(siblings, formula, options);
+  }
+
+  /**
+   * The same check, against a given set of parameters rather than a stored
+   * test.
+   *
+   * This is where the rules actually live; `validateForTest` is it plus the
+   * read that loads the test's own parameters. Split out so a bulk import can
+   * apply exactly these rules to parameters that are still only rows in a
+   * file — the alternative being a second, drifting copy of them, which is
+   * what `docs/PHASES.md` Phase 11.1 forbids for the evaluator and the same
+   * argument covers the validator.
+   */
+  validateAgainst(
+    siblings: readonly FormulaSibling[],
+    formula: string,
+    options: { parameterId?: string; code?: string } = {},
+  ): string {
+    const { tokens, references } = this.parse(formula);
 
     const byCode = new Map(siblings.map((parameter) => [parameter.code, parameter]));
 
@@ -163,12 +202,17 @@ export class FormulaService {
    * constraint name nobody can act on.
    *
    * `current` is the stored row on an update, absent on a create.
+   *
+   * `siblings` overrides where the formula's references are resolved from.
+   * An import passes the parameters in its own file, because the test it is
+   * writing has none stored yet.
    */
   async resolveParameterFormula(
     context: TenantContext,
     testId: string,
     patch: { isCalculated?: boolean; formula?: string; code?: string },
     current?: TestParameter,
+    siblings?: readonly FormulaSibling[],
   ): Promise<{ isCalculated: boolean; formula: string | null }> {
     const isCalculated = patch.isCalculated ?? current?.isCalculated ?? false;
     const formula = patch.formula ?? current?.formula ?? undefined;
@@ -187,12 +231,13 @@ export class FormulaService {
       throw this.invalid("A calculated parameter needs a formula.");
     }
 
+    const options = { parameterId: current?.id, code: patch.code ?? current?.code };
+
     return {
       isCalculated: true,
-      formula: await this.validateForTest(context, testId, formula, {
-        parameterId: current?.id,
-        code: patch.code ?? current?.code,
-      }),
+      formula: siblings
+        ? this.validateAgainst(siblings, formula, options)
+        : await this.validateForTest(context, testId, formula, options),
     };
   }
 
@@ -297,7 +342,7 @@ export class FormulaService {
    * the request rather than from the row that may not exist yet.
    */
   private assertNoCycle(
-    siblings: readonly TestParameter[],
+    siblings: readonly FormulaSibling[],
     references: readonly string[],
     options: { parameterId?: string; code?: string },
   ): void {
@@ -313,7 +358,13 @@ export class FormulaService {
       const parameter = byCode.get(code);
       if (!parameter) continue;
 
-      if (parameter.id === options.parameterId || parameter.code === options.code) {
+      // Both comparisons are guarded: an imported parameter has no id yet,
+      // and `undefined === undefined` would read as "this is the same
+      // parameter" for every one of them.
+      if (
+        (options.parameterId !== undefined && parameter.id === options.parameterId) ||
+        (options.code !== undefined && parameter.code === options.code)
+      ) {
         throw this.invalid(
           `This formula depends on itself through "${code}". A calculated parameter cannot be part of a cycle.`,
         );

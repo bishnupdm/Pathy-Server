@@ -2,6 +2,7 @@ import "reflect-metadata";
 
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 
 import { AppModule } from "./app.module.js";
 import { configureApp } from "./bootstrap.js";
@@ -17,7 +18,7 @@ import { configureApp } from "./bootstrap.js";
 async function bootstrap(): Promise<void> {
   // Buffer early logs so configuration failures are reported through the
   // configured logger rather than being written before it exists.
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
   const config = configureApp(app);
 
   // Close PostgreSQL connections cleanly on SIGTERM/SIGINT. Owned by this

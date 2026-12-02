@@ -15,6 +15,7 @@ import { TestsController } from "./controllers/tests.controller.js";
 import { FormulaService } from "./formula.service.js";
 import { PackagesService } from "./packages.service.js";
 import { ReferenceRangesService } from "./reference-ranges.service.js";
+import { TestImportService } from "./test-import.service.js";
 import { TestsService } from "./tests.service.js";
 
 /**
@@ -48,6 +49,7 @@ import { TestsService } from "./tests.service.js";
   providers: [
     CatalogueService,
     TestsService,
+    TestImportService,
     ReferenceRangesService,
     PackagesService,
     FormulaService,
