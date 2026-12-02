@@ -766,6 +766,81 @@ describe("samples", () => {
       expect(found[0]?.id).toBe(samples[0]?.id);
     });
 
+    /**
+     * What `from`/`to` actually bound, and what they cannot.
+     *
+     * The collection screen used to default this range to today, which hid
+     * a tube ordered yesterday evening and drawn this morning. These cases
+     * pin the semantics the fix relies on: the filter is the day the
+     * specimen was **planned** — `samples.created_at`, stamped inside the
+     * transaction that wrote the order — and there is no column saying when
+     * a specimen is *due*, so "outstanding" cannot be a date question.
+     */
+    it("bounds the dates on the day the specimen was planned, not on today", async () => {
+      const order = await placeOrder([cbc.id]);
+      const planned = (await samplesOf(order.id))[0];
+
+      // Back-date the planning by a day. `created_at` is set by the insert,
+      // so a test cannot ask for one — and this is the whole of what the
+      // screen's old default was filtering on.
+      await dataSource.query(
+        `UPDATE "samples" SET "created_at" = now() - interval '1 day' WHERE "id" = $1`,
+        [planned?.id],
+      );
+
+      const outstanding = await request(httpServer(app))
+        .get("/api/v1/samples")
+        .query({ status: "OUTSTANDING" })
+        .set(auth(token))
+        .expect(200);
+      expect(dataOf<SampleRow[]>(outstanding).map((row) => row.id)).toContain(planned?.id);
+
+      const today = new Date().toISOString().slice(0, 10);
+      const fromToday = await request(httpServer(app))
+        .get("/api/v1/samples")
+        .query({ status: "OUTSTANDING", from: today, to: today })
+        .set(auth(token))
+        .expect(200);
+      // Still outstanding, still waiting to be drawn — and absent. This is
+      // the row the collection room could not see.
+      expect(dataOf<SampleRow[]>(fromToday)).toHaveLength(0);
+
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const fromYesterday = await request(httpServer(app))
+        .get("/api/v1/samples")
+        .query({ status: "OUTSTANDING", from: yesterday, to: yesterday })
+        .set(auth(token))
+        .expect(200);
+      expect(dataOf<SampleRow[]>(fromYesterday).map((row) => row.id)).toContain(planned?.id);
+    });
+
+    it("counts the same specimens the dashboard does, which bounds no date", async () => {
+      // `DashboardService.samplesSection` counts every PENDING and
+      // COLLECTED specimen on a live order with no date bound, and the tile
+      // links to this list. Unbounded, the two agree.
+      const order = await placeOrder([cbc.id, lipid.id]);
+      const planned = await samplesOf(order.id);
+      await collected(planned[0]?.id ?? "");
+      await dataSource.query(`UPDATE "samples" SET "created_at" = now() - interval '2 days'`);
+
+      const outstanding = await request(httpServer(app))
+        .get("/api/v1/samples")
+        .query({ status: "OUTSTANDING" })
+        .set(auth(token))
+        .expect(200);
+
+      expect(dataOf<SampleRow[]>(outstanding)).toHaveLength(2);
+
+      const dashboard = await request(httpServer(app))
+        .get("/api/v1/dashboard")
+        .set(auth(token))
+        .expect(200);
+      const samples = dataOf<{
+        samples: { awaitingCollection: number; awaitingReception: number };
+      }>(dashboard).samples;
+      expect(samples.awaitingCollection + samples.awaitingReception).toBe(2);
+    });
+
     it("is empty for a member with no branch access", async () => {
       await placeOrder([cbc.id]);
 
