@@ -9,7 +9,7 @@ import {
   Min,
   MinLength,
 } from "class-validator";
-import { Transform } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 
 import { GRAM_STAINS, TEST_TEMPLATE_KINDS } from "../../database/entities/status.js";
 import type { GramStain, TestTemplateKind } from "../../database/entities/status.js";
@@ -76,7 +76,7 @@ export class CreateAntibioticDto {
   @IsOptional() @IsString() @MaxLength(100) @Transform(trim) antibioticClass?: string;
 
   @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
-  @IsOptional() @IsInt() @Min(0) displayOrder?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) displayOrder?: number;
   @IsOptional() @IsIn(["ACTIVE", "INACTIVE"]) status?: "ACTIVE" | "INACTIVE";
 }
 
@@ -93,7 +93,7 @@ export class UpdateAntibioticDto {
 
   @IsOptional() @IsString() @MaxLength(100) @Transform(trim) antibioticClass?: string;
   @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
-  @IsOptional() @IsInt() @Min(0) displayOrder?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) displayOrder?: number;
   @IsOptional() @IsIn(["ACTIVE", "INACTIVE"]) status?: "ACTIVE" | "INACTIVE";
 }
 

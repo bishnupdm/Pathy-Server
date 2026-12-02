@@ -11,7 +11,7 @@ import {
   Min,
   MinLength,
 } from "class-validator";
-import { Transform } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 
 import { RESULT_TYPES } from "../../database/entities/status.js";
 import type { ResultType } from "../../database/entities/status.js";
@@ -61,6 +61,7 @@ export class CreateTestDto {
 
   /** Expected turnaround in minutes. */
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   @Min(1)
   turnaroundTime?: number;
@@ -101,7 +102,7 @@ export class UpdateTestDto {
   @IsOptional() @IsUUID() sampleTypeId?: string;
   @IsOptional() @IsUUID() containerId?: string;
   @IsOptional() @IsNumberString({}, { message: "price must be a decimal amount" }) price?: string;
-  @IsOptional() @IsInt() @Min(1) turnaroundTime?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) turnaroundTime?: number;
   @IsOptional() @IsIn(RESULT_TYPES) resultType?: ResultType;
   @IsOptional() @IsString() @MaxLength(200) @Transform(trim) method?: string;
   @IsOptional() @IsIn(["ACTIVE", "INACTIVE"]) status?: "ACTIVE" | "INACTIVE";

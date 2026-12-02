@@ -8,7 +8,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength, } from "class-validator";
-import { Transform } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import { GRAM_STAINS, TEST_TEMPLATE_KINDS } from "../../database/entities/status.js";
 import { CODE_MESSAGE, CODE_PATTERN, trim, upper } from "./catalogue.dto.js";
 export class CreateOrganismDto {
@@ -130,6 +130,7 @@ __decorate([
 ], CreateAntibioticDto.prototype, "description", void 0);
 __decorate([
     IsOptional(),
+    Type(() => Number),
     IsInt(),
     Min(0),
     __metadata("design:type", Number)
@@ -180,6 +181,7 @@ __decorate([
 ], UpdateAntibioticDto.prototype, "description", void 0);
 __decorate([
     IsOptional(),
+    Type(() => Number),
     IsInt(),
     Min(0),
     __metadata("design:type", Number)
