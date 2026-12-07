@@ -15,6 +15,7 @@ import { ConfigService } from "@nestjs/config";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
 import { CurrentTenant, TenantOptional } from "../tenant/decorators/tenant.decorators.js";
+import { RolesService } from "../roles/roles.service.js";
 import { AuthService } from "./auth.service.js";
 import { CurrentUser } from "./decorators/current-user.decorator.js";
 import { Public } from "./decorators/public.decorator.js";
@@ -24,11 +25,13 @@ const REFRESH_COOKIE = "labman_refresh";
 let AuthController = class AuthController {
     authService;
     tenantContexts;
+    rolesService;
     auth;
     isProduction;
-    constructor(authService, tenantContexts, configService) {
+    constructor(authService, tenantContexts, rolesService, configService) {
         this.authService = authService;
         this.tenantContexts = tenantContexts;
+        this.rolesService = rolesService;
         const config = configService.getOrThrow(APP_CONFIG_KEY);
         this.auth = config.auth;
         this.isProduction = config.nodeEnv === "production";
@@ -47,7 +50,14 @@ let AuthController = class AuthController {
         return { signedOut: true };
     }
     async me(user, tenant) {
-        const branches = tenant ? await this.tenantContexts.authorizedBranches(tenant) : [];
+        const [branches, roles] = tenant
+            ? await Promise.all([
+                this.tenantContexts.authorizedBranches(tenant),
+                tenant.membershipId
+                    ? this.rolesService.namesForMembership(tenant, tenant.membershipId)
+                    : Promise.resolve([]),
+            ])
+            : [[], []];
         return {
             userId: user?.userId,
             email: user?.email,
@@ -58,6 +68,7 @@ let AuthController = class AuthController {
                     membershipId: tenant.membershipId,
                     authorizedBranchIds: tenant.authorizedBranchIds,
                     branches,
+                    roles,
                     permissions: [...tenant.permissions].sort(),
                 }
                 : null,
@@ -171,6 +182,7 @@ AuthController = __decorate([
     Controller({ path: "auth", version: "1" }),
     __metadata("design:paramtypes", [AuthService,
         TenantContextService,
+        RolesService,
         ConfigService])
 ], AuthController);
 export { AuthController };

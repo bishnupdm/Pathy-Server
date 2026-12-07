@@ -136,6 +136,7 @@ let ResultLifecycleService = class ResultLifecycleService {
             resultType,
             sample,
             linkedSampleCount: samples.length,
+            anySampleReceived: samples.some((candidate) => candidate.receivedAt !== null),
             drawnAt: sample?.collectedAt ?? orderItem.order.createdAt,
         };
     }
@@ -170,16 +171,20 @@ let ResultLifecycleService = class ResultLifecycleService {
         throw new ConflictException({ code: ApiErrorCode.CONFLICT, message: reason });
     }
     assertVerifiable(sheet) {
-        if (sheet.linkedSampleCount > 0)
-            return;
         if (sheet.orderItem.test?.requiresSpecimen === false)
+            return;
+        if (sheet.anySampleReceived)
             return;
         throw new ConflictException({
             code: ApiErrorCode.CONFLICT,
-            message: "No specimen was ever planned for this test, so there is nothing these results " +
-                "can have been measured from. They cannot be verified. Set a specimen type on the " +
-                "test under Master data → Tests, have the specimen planned, drawn and received, " +
-                "and report the result against it.",
+            message: sheet.linkedSampleCount === 0
+                ? "No specimen was ever planned for this test, so there is nothing these results " +
+                    "can have been measured from. They cannot be verified. Set a specimen type on " +
+                    "the test under Master data → Tests, then have the specimen planned, drawn and " +
+                    "received, and report the result against it."
+                : "No specimen for this test has ever reached the laboratory, so there is nothing " +
+                    "these results can have been measured from. They cannot be verified until the " +
+                    "specimen has been collected and received.",
         });
     }
     assertAmendable(sheet) {

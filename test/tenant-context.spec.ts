@@ -6,6 +6,8 @@ import { VersioningType } from "@nestjs/common";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { MembershipRole } from "../src/roles/entities/membership-role.entity.js";
+import { Role } from "../src/roles/entities/role.entity.js";
 import { TenantMembership } from "../src/tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../src/tenant/entities/tenant.entity.js";
 import {
@@ -75,6 +77,50 @@ describe("tenant context over HTTP", () => {
 
     expect(me.activeTenant?.tenantId).toBe(alpha.tenant.id);
     expect(me.activeTenant?.authorizedBranchIds).toEqual([alpha.branch.id]);
+  });
+
+  it("names the membership's role, read-only access alongside branches and permissions", async () => {
+    const token = await login(alpha);
+
+    const me = dataOf<MeResponse>(
+      await request(httpServer(app))
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200),
+    );
+
+    // `seedTenant` assigns exactly the one role it creates.
+    expect(me.activeTenant?.roles).toEqual([{ id: alpha.role.id, name: alpha.role.name }]);
+  });
+
+  it("lists every role a membership holds, alphabetically, never another tenant's", async () => {
+    const second = await dataSource.getRepository(Role).save({
+      tenantId: alpha.tenant.id,
+      name: "Verifier",
+      description: null,
+    });
+    await dataSource.getRepository(MembershipRole).save({
+      tenantId: alpha.tenant.id,
+      membershipId: alpha.membership.id,
+      roleId: second.id,
+    });
+
+    const token = await login(alpha);
+
+    const me = dataOf<MeResponse>(
+      await request(httpServer(app))
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200),
+    );
+
+    // "ALPHA Role" sorts before "Verifier" — alphabetical, not insertion
+    // order. Beta's own seeded role never appears: the join is scoped on
+    // both the membership and the tenant, not on the membership alone.
+    expect(me.activeTenant?.roles).toEqual([
+      { id: alpha.role.id, name: alpha.role.name },
+      { id: second.id, name: "Verifier" },
+    ]);
   });
 
   it("does not choose for a user who belongs to several laboratories", async () => {

@@ -302,6 +302,7 @@ export interface MeResponse {
     tenantCode: string;
     membershipId: string;
     authorizedBranchIds: string[];
+    roles: { id: string; name: string }[];
     permissions: string[];
   } | null;
 }

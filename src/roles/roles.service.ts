@@ -23,6 +23,12 @@ export interface RoleView {
   permissions: string[];
 }
 
+/** A role, named, with no permission list — what `/auth/me` shows the caller. */
+export interface RoleNameView {
+  readonly id: string;
+  readonly name: string;
+}
+
 @Injectable()
 export class RolesService {
   constructor(
@@ -129,6 +135,43 @@ export class RolesService {
 
     // role_permissions cascades from roles (Phase 2 migration).
     await this.roles.delete({ id: role.id, tenantId: context.tenantId });
+  }
+
+  /**
+   * This membership's role names — what `GET /auth/me` shows the signed-in
+   * caller about their own access.
+   *
+   * Deliberately narrower than `MembersService`'s view of a member: no
+   * permission list, no email, no branches — those already travel on
+   * `/auth/me` by their own names (`permissions`, `branches`), and a role's
+   * permission set is `role:read`-gated for a reason that has nothing to do
+   * with a caller reading their own role's **name**. No permission code
+   * guards this method, matching `/auth/me` itself: the resource is the
+   * caller's own membership, the same carve-out that lets anyone read their
+   * own session without `user:read` or `role:read`.
+   *
+   * Takes `membershipId` rather than reading it off `context`, because
+   * `TenantContext.membershipId` is nullable (the worker and the public
+   * report-delivery link use `systemContext`, which holds none) — the
+   * caller resolves which membership, this just answers for it, scoped to
+   * `context.tenantId` on both legs of the join so a row from another
+   * tenant could not contribute even if one were somehow referenced.
+   */
+  async namesForMembership(context: TenantContext, membershipId: string): Promise<RoleNameView[]> {
+    const rows: { id: string; name: string }[] = await this.membershipRoles
+      .createQueryBuilder("membershipRole")
+      .innerJoin(
+        "roles",
+        "role",
+        "role.id = membershipRole.role_id AND role.tenant_id = membershipRole.tenant_id",
+      )
+      .where("membershipRole.membership_id = :membershipId", { membershipId })
+      .andWhere("membershipRole.tenant_id = :tenantId", { tenantId: context.tenantId })
+      .select(["role.id AS id", "role.name AS name"])
+      .orderBy("role.name", "ASC")
+      .getRawMany();
+
+    return rows;
   }
 
   /**

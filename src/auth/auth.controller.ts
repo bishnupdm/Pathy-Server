@@ -7,6 +7,7 @@ import type { AppEnvironment } from "../config/configuration.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
 import { CurrentTenant, TenantOptional } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
+import { RolesService } from "../roles/roles.service.js";
 import { AuthService } from "./auth.service.js";
 import type { AuthTokens, SignInContext } from "./auth.service.js";
 import { CurrentUser } from "./decorators/current-user.decorator.js";
@@ -36,6 +37,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly tenantContexts: TenantContextService,
+    private readonly rolesService: RolesService,
     configService: ConfigService,
   ) {
     const config = configService.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
@@ -86,12 +88,16 @@ export class AuthController {
   }
 
   /**
-   * The authenticated caller's identity.
+   * The authenticated caller's identity, and — once a laboratory is chosen —
+   * their access inside it.
    *
-   * Identity only — no tenant memberships, no roles, no permissions. Which
-   * laboratories this user may enter is Phase 4's question, and answering it
-   * here would hand the client a tenant list before any tenant authorisation
-   * exists (docs/PHASES.md §9).
+   * `roles` is named, read-only access, exactly like `permissions` and
+   * `branches` beside it: it answers "what am I called here", never "what
+   * may I do" — that question is `permissions`', and the client must keep
+   * asking it rather than branching on a role's name
+   * (`docs/UI_IMPLEMENTATION_PLAN.md` §O.2). No permission code guards any
+   * of the three: the resource is the caller's own membership, the same
+   * carve-out that lets this route itself run with none.
    */
   @TenantOptional()
   @Get("me")
@@ -103,7 +109,19 @@ export class AuthController {
     // authorisation needs, and what `TenantContext` therefore carries; a
     // person choosing where a visit takes place needs the name
     // (docs/DESIGN.md §63).
-    const branches = tenant ? await this.tenantContexts.authorizedBranches(tenant) : [];
+    //
+    // `membershipId` is nullable on `TenantContext` only for `systemContext`
+    // — the delivery worker and the public report link, neither of which
+    // reaches this request-scoped route — so a real session with a tenant
+    // always has one. The `?? []` is defensive rather than reachable.
+    const [branches, roles] = tenant
+      ? await Promise.all([
+          this.tenantContexts.authorizedBranches(tenant),
+          tenant.membershipId
+            ? this.rolesService.namesForMembership(tenant, tenant.membershipId)
+            : Promise.resolve([]),
+        ])
+      : [[], []];
 
     return {
       userId: user?.userId,
@@ -117,6 +135,11 @@ export class AuthController {
             membershipId: tenant.membershipId,
             authorizedBranchIds: tenant.authorizedBranchIds,
             branches,
+            // The roles granting the permissions below, named for display
+            // only (docs/UI_IMPLEMENTATION_PLAN.md §O.1). A membership can
+            // hold more than one; order is alphabetical, same as `roles`'s
+            // own list screen.
+            roles,
             // For rendering only — which buttons to show. The server checks
             // permissions again on every request regardless of what the
             // client believes, and Phase 13 will cache this snapshot for

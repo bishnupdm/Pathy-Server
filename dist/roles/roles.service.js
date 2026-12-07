@@ -89,6 +89,17 @@ let RolesService = class RolesService {
         }
         await this.roles.delete({ id: role.id, tenantId: context.tenantId });
     }
+    async namesForMembership(context, membershipId) {
+        const rows = await this.membershipRoles
+            .createQueryBuilder("membershipRole")
+            .innerJoin("roles", "role", "role.id = membershipRole.role_id AND role.tenant_id = membershipRole.tenant_id")
+            .where("membershipRole.membership_id = :membershipId", { membershipId })
+            .andWhere("membershipRole.tenant_id = :tenantId", { tenantId: context.tenantId })
+            .select(["role.id AS id", "role.name AS name"])
+            .orderBy("role.name", "ASC")
+            .getRawMany();
+        return rows;
+    }
     async setMembershipRoles(context, membershipId, roleIds) {
         await this.validateMembershipRoles(context, membershipId, roleIds);
         await this.dataSource.transaction(async (manager) => {
