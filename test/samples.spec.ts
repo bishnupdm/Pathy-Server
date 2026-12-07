@@ -116,12 +116,21 @@ describe("samples", () => {
       status: "ACTIVE" as const,
     });
 
+  /**
+   * A test in the catalogue.
+   *
+   * `requiresSpecimen` defaults to true, matching the column's own default.
+   * A test that genuinely needs no tube has to **say so** — passing a null
+   * sample type is no longer a way of implying it, which is the whole of
+   * what the `requires_specimen` migration changed.
+   */
   const seedTest = async (
     fixture: TenantFixture,
     name: string,
     code: string,
     sampleTypeId: string | null,
     containerId: string | null = null,
+    requiresSpecimen = true,
   ) =>
     dataSource.getRepository(LabTest).save({
       tenantId: fixture.tenant.id,
@@ -129,6 +138,7 @@ describe("samples", () => {
       name,
       code,
       price: "100.00",
+      requiresSpecimen,
       sampleTypeId,
       containerId,
       status: "ACTIVE" as const,
@@ -251,11 +261,70 @@ describe("samples", () => {
       expect(sample?.containerId).toBe(redTop.id);
     });
 
-    it("skips a test that needs no specimen", async () => {
-      const consult = await seedTest(alpha, "Consultation", "CONS", null);
+    it("skips a test configured as needing no specimen", async () => {
+      // Declared, not inferred: `requires_specimen = false`.
+      const consult = await seedTest(alpha, "Consultation", "CONS", null, null, false);
       const order = await placeOrder([consult.id]);
 
       expect(await samplesOf(order.id)).toHaveLength(0);
+    });
+
+    it("refuses an order whose test needs a specimen and names none", async () => {
+      // The hole this closes. Before `requires_specimen`, this planned no
+      // sample and said nothing: nothing was drawn, nothing was received,
+      // and a result could still be entered.
+      const cpk = await seedTest(alpha, "CPK", "CPK", null);
+
+      const refused = await request(httpServer(app))
+        .post("/api/v1/orders")
+        .set(auth(token))
+        .send({ visitId, items: [{ testId: cpk.id }] })
+        .expect(409);
+
+      expect((refused.body as { error: { message: string } }).error.message).toContain("CPK");
+      expect((refused.body as { error: { message: string } }).error.message).toContain(
+        "specimen type",
+      );
+    });
+
+    it("names every unconfigured test in one refusal", async () => {
+      const cpk = await seedTest(alpha, "CPK", "CPK", null);
+      const aptt = await seedTest(alpha, "APTT", "APTT", null);
+
+      const refused = await request(httpServer(app))
+        .post("/api/v1/orders")
+        .set(auth(token))
+        .send({ visitId, items: [{ testId: cpk.id }, { testId: aptt.id }, { testId: cbc.id }] })
+        .expect(409);
+
+      const { message } = (refused.body as { error: { message: string } }).error;
+      // Both of them, from one attempt — the import's rule applied here.
+      expect(message).toContain("APTT");
+      expect(message).toContain("CPK");
+      // And not the configured one.
+      expect(message).not.toContain("Complete Blood Count");
+    });
+
+    it("writes no order at all when one of its tests is unconfigured", async () => {
+      const cpk = await seedTest(alpha, "CPK", "CPK", null);
+
+      await request(httpServer(app))
+        .post("/api/v1/orders")
+        .set(auth(token))
+        .send({ visitId, items: [{ testId: cbc.id }, { testId: cpk.id }] })
+        .expect(409);
+
+      // No partial plan, and no partial order: the refusal happens inside
+      // the transaction that would have written both.
+      const orders = (
+        await request(httpServer(app))
+          .get("/api/v1/orders")
+          .query({ visitId })
+          .set(auth(token))
+          .expect(200)
+      ).body as { data: unknown[] };
+
+      expect(orders.data).toHaveLength(0);
     });
 
     it("inherits the branch from the order rather than accepting one", async () => {

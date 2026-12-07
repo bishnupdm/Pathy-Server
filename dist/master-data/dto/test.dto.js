@@ -10,12 +10,13 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 import { IsBoolean, IsIn, IsInt, IsNumberString, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength, } from "class-validator";
 import { Transform, Type } from "class-transformer";
 import { RESULT_TYPES } from "../../database/entities/status.js";
-import { CODE_MESSAGE, CODE_PATTERN, trim, upper } from "./catalogue.dto.js";
+import { CODE_MESSAGE, CODE_PATTERN, bool, trim, upper } from "./catalogue.dto.js";
 export class CreateTestDto {
     name;
     code;
     description;
     departmentId;
+    requiresSpecimen;
     sampleTypeId;
     containerId;
     price;
@@ -51,6 +52,12 @@ __decorate([
     IsUUID(),
     __metadata("design:type", String)
 ], CreateTestDto.prototype, "departmentId", void 0);
+__decorate([
+    IsOptional(),
+    IsBoolean(),
+    Transform(bool),
+    __metadata("design:type", Boolean)
+], CreateTestDto.prototype, "requiresSpecimen", void 0);
 __decorate([
     IsOptional(),
     IsUUID(),
@@ -95,6 +102,7 @@ export class UpdateTestDto {
     code;
     description;
     departmentId;
+    requiresSpecimen;
     sampleTypeId;
     containerId;
     price;
@@ -132,6 +140,12 @@ __decorate([
     IsUUID(),
     __metadata("design:type", String)
 ], UpdateTestDto.prototype, "departmentId", void 0);
+__decorate([
+    IsOptional(),
+    IsBoolean(),
+    Transform(bool),
+    __metadata("design:type", Boolean)
+], UpdateTestDto.prototype, "requiresSpecimen", void 0);
 __decorate([
     IsOptional(),
     IsUUID(),

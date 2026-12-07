@@ -10,6 +10,10 @@ import type { SampleEventType, SampleStatus } from "../database/entities/status.
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
+import {
+  assertSpecimenConfigured,
+  needsSpecimenConfiguration,
+} from "../master-data/specimen-configuration.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { SampleEvent } from "./entities/sample-event.entity.js";
@@ -118,7 +122,24 @@ export class SamplesService {
     // the container is taken from the first test that names one.
     const groups = new Map<string, { containerId: string | null; itemIds: string[] }>();
 
+    // Defence in depth. `OrdersService.resolveLines` refuses an order whose
+    // tests are not configured, so reaching here with one means something
+    // wrote order lines without going through it. Planning a partial set of
+    // tubes would be the worst available outcome: the order looks planned,
+    // the missing test is never drawn, and nothing downstream can tell.
+    assertSpecimenConfigured(
+      unplanned
+        .map((line) => line.test)
+        .filter((test): test is NonNullable<typeof test> => Boolean(test))
+        .filter((test) => needsSpecimenConfiguration(test)),
+    );
+
     for (const line of unplanned) {
+      // Guaranteed by the two filters above: the query returns only lines
+      // whose test requires a specimen, and `assertSpecimenConfigured` has
+      // already refused every one of those that names no type. The guard
+      // stays because it is what makes that reasoning checkable by the
+      // compiler rather than only by reading two other places.
       const sampleTypeId = line.test?.sampleTypeId;
       if (!sampleTypeId) continue;
 
@@ -192,15 +213,22 @@ export class SamplesService {
     context: TenantContext,
     orderId: string,
   ): Promise<OrderItem[]> {
-    return this.repositories
-      .inTransaction(OrderItem, context, manager)
-      .createQueryBuilder("item")
-      .innerJoinAndSelect("item.test", "test")
-      .andWhere("item.orderId = :orderId", { orderId })
-      .andWhere("item.status <> 'CANCELLED'")
-      .andWhere("test.sampleTypeId IS NOT NULL")
-      .andWhere(
-        `NOT EXISTS (
+    return (
+      this.repositories
+        .inTransaction(OrderItem, context, manager)
+        .createQueryBuilder("item")
+        .innerJoinAndSelect("item.test", "test")
+        .andWhere("item.orderId = :orderId", { orderId })
+        .andWhere("item.status <> 'CANCELLED'")
+        // Lines whose test needs a tube. **Not** `sampleTypeId IS NOT NULL`,
+        // which is what this used to say and was the silent skip itself: an
+        // unconfigured test was filtered out here, before any code could
+        // notice it, so `planForOrder` could not have refused it even had it
+        // wanted to. Now the unconfigured lines come back and
+        // `assertSpecimenConfigured` is what decides.
+        .andWhere("test.requiresSpecimen = true")
+        .andWhere(
+          `NOT EXISTS (
            SELECT 1
              FROM "sample_items" link
              JOIN "samples" s
@@ -209,9 +237,10 @@ export class SamplesService {
               AND link."tenant_id" = item."tenant_id"
               AND s."status" <> 'REJECTED'
          )`,
-      )
-      .orderBy("item.createdAt", "ASC")
-      .getMany();
+        )
+        .orderBy("item.createdAt", "ASC")
+        .getMany()
+    );
   }
 
   /** Insert one sample, its links and its opening event. */

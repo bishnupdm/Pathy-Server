@@ -6,6 +6,7 @@ import request from "supertest";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
 import {
   createTestingApp,
@@ -94,10 +95,33 @@ describe("billing", () => {
 
   const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
 
+  /** One specimen type per laboratory, seeded in `beforeEach`. */
+  const sampleTypes = new Map<string, string>();
+
+  const seedSampleType = async (fixture: TenantFixture) => {
+    const row = await dataSource.getRepository(SampleType).save({
+      tenantId: fixture.tenant.id,
+      name: "Serum",
+      code: "SERUM",
+      status: "ACTIVE" as const,
+    });
+    sampleTypes.set(fixture.tenant.id, row.id);
+  };
+
+  /**
+   * A test in the catalogue, at a known price.
+   *
+   * It names a specimen type because an orderable test has to: one that
+   * needs a specimen and names none is refused at order placement
+   * (`docs/DATABASE.md` §11.1), and every case here bills an order. This
+   * spec is Phase 9's money gate — the specimen is scaffolding, not its
+   * subject.
+   */
   const seedTest = async (fixture: TenantFixture, name: string, code: string, price: string) =>
     dataSource.getRepository(LabTest).save({
       tenantId: fixture.tenant.id,
       departmentId: fixture.department.id,
+      sampleTypeId: sampleTypes.get(fixture.tenant.id) ?? null,
       name,
       code,
       price,
@@ -172,6 +196,10 @@ describe("billing", () => {
     beta = await seedTenant(dataSource, passwords, "BETA");
     token = await login(alpha);
     betaToken = await login(beta);
+
+    sampleTypes.clear();
+    await seedSampleType(alpha);
+    await seedSampleType(beta);
 
     cbc = await seedTest(alpha, "Complete Blood Count", "CBC", "300.00");
     lipid = await seedTest(alpha, "Lipid Profile", "LIPID", "500.00");

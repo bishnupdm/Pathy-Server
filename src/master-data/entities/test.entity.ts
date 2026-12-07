@@ -65,6 +65,34 @@ export class Test extends BaseEntity {
   @Column({ name: "method", type: "varchar", length: 200, nullable: true })
   method!: string | null;
 
+  /**
+   * Whether reporting this test needs a specimen from the patient.
+   *
+   * ## Why this is a column and not `sample_type_id IS NULL`
+   *
+   * It used to be. `SamplesService.planForOrder` skipped any test whose
+   * sample type was unset, so one null carried two unrelated meanings — "no
+   * tube is needed for this" and "nobody has configured this yet" — and the
+   * second is indistinguishable from the first at every point downstream.
+   * The consequence was not cosmetic: an unconfigured test planned no
+   * specimen, so nothing was drawn, nothing was received, and
+   * `ResultLifecycleService.blockedReason` returned null because there were
+   * no linked samples to be waiting on. A result could be entered against a
+   * patient from whom nothing was ever taken.
+   *
+   * So the laboratory says which it means. `true` with no `sample_type_id`
+   * is a **misconfiguration**, refused when the order is placed and named in
+   * the refusal; `false` is a deliberate statement that this test needs no
+   * tube.
+   *
+   * It defaults to `true` because that is what a diagnostic test is. A
+   * migration cannot know which of an existing catalogue's tests genuinely
+   * need no specimen, and guessing `false` would assert the one thing
+   * nobody has established — see the migration's own note.
+   */
+  @Column({ name: "requires_specimen", type: "boolean", default: true })
+  requiresSpecimen!: boolean;
+
   @Column({ name: "sample_type_id", type: "uuid", nullable: true })
   sampleTypeId!: string | null;
 

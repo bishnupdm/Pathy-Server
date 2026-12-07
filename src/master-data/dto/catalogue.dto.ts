@@ -8,6 +8,24 @@ const upper = ({ value }: { value: unknown }) =>
   typeof value === "string" ? value.trim().toUpperCase() : value;
 
 /**
+ * A yes-or-no that may arrive as a boolean or as its own spelling.
+ *
+ * JSON clients send `true`. An HTML form cannot: every value a `<form>`
+ * produces is a string, and `CatalogueScreen` posts the whole form as
+ * strings — so `"true"` has to mean what `true` means. `Boolean("false")`
+ * is `true`, which is exactly the trap this avoids being written inline
+ * somewhere.
+ *
+ * Anything else is passed through untouched so `@IsBoolean()` reports it,
+ * rather than being coerced into a value nobody sent.
+ */
+const bool = ({ value }: { value: unknown }) => {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return value;
+};
+
+/**
  * Codes are normalised to upper case and restricted to a safe alphabet.
  *
  * Uniqueness is `(tenant_id, code)` in the database, which is case-sensitive.
@@ -74,7 +92,7 @@ export class SetStatusDto {
   status!: "ACTIVE" | "INACTIVE";
 }
 
-export { CODE_PATTERN, CODE_MESSAGE, trim, upper };
+export { CODE_PATTERN, CODE_MESSAGE, bool, trim, upper };
 
 /**
  * List parameters for the master-data resources.

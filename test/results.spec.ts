@@ -10,6 +10,7 @@ import { ReferenceRange } from "../src/master-data/entities/reference-range.enti
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { TestParameter } from "../src/master-data/entities/test-parameter.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
+import { OrderItem } from "../src/orders/entities/order-item.entity.js";
 import {
   createTestingApp,
   dataOf,
@@ -345,6 +346,96 @@ describe("results", () => {
       expect(rowFor(sheet, ratio).parameter.isCalculated).toBe(true);
       expect(sheet.enterable).toBe(true);
       expect(sheet.sample?.status).toBe("RECEIVED");
+    });
+
+    /**
+     * The hole `requires_specimen` closed, asserted from the result end.
+     *
+     * A test that needs a specimen and names no type plans no specimen at
+     * all — so there is no linked sample to be waiting on, and
+     * `blockedReason` used to return null for exactly that reason. The sheet
+     * opened, a value could be stated, verified and released, and nothing
+     * anywhere had taken a specimen from the patient.
+     *
+     * The order itself is now refused, so reaching this state requires
+     * writing the order line directly — which is what makes this a test of
+     * the lifecycle rather than of the order API.
+     */
+    it("refuses entry for a test whose required specimen was never planned", async () => {
+      const unconfigured = await dataSource.getRepository(LabTest).save({
+        tenantId: alpha.tenant.id,
+        departmentId: alpha.department.id,
+        name: "Creatine Kinase",
+        code: "CPK",
+        price: "300.00",
+        // Needs a specimen, names none. `OrdersService` refuses it; this
+        // row is written straight to the table to reach the state anyway.
+        requiresSpecimen: true,
+        sampleTypeId: null,
+        resultType: "QUANTITATIVE" as const,
+        status: "ACTIVE" as const,
+        version: 1,
+      });
+      const ck = await seedParameter(unconfigured, "CK", "CK", 1);
+
+      const order = await orderAndReceive([liver.id]);
+      const line = await dataSource.getRepository(OrderItem).save({
+        tenantId: alpha.tenant.id,
+        orderId: order.id,
+        testId: unconfigured.id,
+        price: "300.00",
+        discount: "0",
+        status: "PENDING" as const,
+      });
+
+      const sheet = dataOf<Sheet>(await sheetOf(line.id));
+
+      // Not enterable, and it says which configuration is missing rather
+      // than claiming a specimen is on its way.
+      expect(sheet.enterable).toBe(false);
+      expect(sheet.blockedReason).toMatch(/does not say which/i);
+      expect(sheet.sample).toBeNull();
+
+      // And the write is refused, not merely the screen. A real parameter id,
+      // so the refusal comes from the lifecycle rather than from the DTO
+      // rejecting a malformed uuid with a 400.
+      const refused = await save(line.id, [{ testParameterId: ck.id, value: "120" }], token, 409);
+      expect(errorOf(refused).code).toBe("CONFLICT");
+    });
+
+    it("still opens for a test configured as needing no specimen", async () => {
+      // The legitimate non-specimen workflow, preserved: a declared
+      // specimen-free test has no tube to wait for and is enterable.
+      const consult = await dataSource.getRepository(LabTest).save({
+        tenantId: alpha.tenant.id,
+        departmentId: alpha.department.id,
+        name: "Clinical Review",
+        code: "REVIEW",
+        price: "500.00",
+        requiresSpecimen: false,
+        sampleTypeId: null,
+        resultType: "QUANTITATIVE" as const,
+        status: "ACTIVE" as const,
+        version: 1,
+      });
+      const score = await seedParameter(consult, "Score", "SCORE", 1);
+
+      const order = dataOf<OrderRow>(
+        await request(httpServer(app))
+          .post("/api/v1/orders")
+          .set(auth(token))
+          .send({ visitId, items: [{ testId: consult.id }] })
+          .expect(201),
+      );
+
+      const sheet = dataOf<Sheet>(await sheetOf(lineFor(order, consult)));
+
+      expect(sheet.enterable).toBe(true);
+      expect(sheet.blockedReason).toBeNull();
+      expect(sheet.sample).toBeNull();
+
+      // And a value can actually be stated against it.
+      await save(lineFor(order, consult), [{ testParameterId: score.id, value: "7" }], token, 200);
     });
 
     /**

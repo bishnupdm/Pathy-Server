@@ -19,6 +19,7 @@ let Test = class Test extends BaseEntity {
     description;
     resultType;
     method;
+    requiresSpecimen;
     sampleTypeId;
     containerId;
     price;
@@ -59,6 +60,10 @@ __decorate([
     Column({ name: "method", type: "varchar", length: 200, nullable: true }),
     __metadata("design:type", Object)
 ], Test.prototype, "method", void 0);
+__decorate([
+    Column({ name: "requires_specimen", type: "boolean", default: true }),
+    __metadata("design:type", Boolean)
+], Test.prototype, "requiresSpecimen", void 0);
 __decorate([
     Column({ name: "sample_type_id", type: "uuid", nullable: true }),
     __metadata("design:type", Object)

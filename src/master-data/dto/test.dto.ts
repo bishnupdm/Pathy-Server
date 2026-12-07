@@ -15,7 +15,7 @@ import { Transform, Type } from "class-transformer";
 
 import { RESULT_TYPES } from "../../database/entities/status.js";
 import type { ResultType } from "../../database/entities/status.js";
-import { CODE_MESSAGE, CODE_PATTERN, trim, upper } from "./catalogue.dto.js";
+import { CODE_MESSAGE, CODE_PATTERN, bool, trim, upper } from "./catalogue.dto.js";
 
 export class CreateTestDto {
   @IsString()
@@ -40,6 +40,19 @@ export class CreateTestDto {
   @IsOptional()
   @IsUUID()
   departmentId?: string;
+
+  /**
+   * Whether this test needs a specimen. Defaults to `true` in the database.
+   *
+   * Sent explicitly as `false` for a test that genuinely needs no tube. Left
+   * off, a new test requires one — and is then refused at order placement
+   * until `sampleTypeId` names which, rather than quietly planning nothing
+   * (see the `requires_specimen` migration).
+   */
+  @IsOptional()
+  @IsBoolean()
+  @Transform(bool)
+  requiresSpecimen?: boolean;
 
   @IsOptional()
   @IsUUID()
@@ -99,6 +112,7 @@ export class UpdateTestDto {
 
   @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
   @IsOptional() @IsUUID() departmentId?: string;
+  @IsOptional() @IsBoolean() @Transform(bool) requiresSpecimen?: boolean;
   @IsOptional() @IsUUID() sampleTypeId?: string;
   @IsOptional() @IsUUID() containerId?: string;
   @IsOptional() @IsNumberString({}, { message: "price must be a decimal amount" }) price?: string;

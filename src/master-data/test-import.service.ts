@@ -77,6 +77,25 @@ export interface ImportReport {
   counts: { tests: number; parameters: number; options: number; referenceRanges: number };
   tests: { code: string; name: string; parameters: number; referenceRanges: number }[];
   issues: ImportIssue[];
+  /**
+   * Things the operator has to act on that do not stop the file being
+   * written — currently one: a test imported with no specimen type.
+   *
+   * ## Why that is a warning and not an issue
+   *
+   * Such a test **cannot be ordered**: `OrdersService.resolveLines` refuses
+   * an order containing it, the entry sheet refuses to open, and the
+   * catalogue lists it as "Not configured". So the unsafe outcome is already
+   * impossible, and refusing the import would buy no safety — it would only
+   * force a laboratory to decide every specimen type before it can load a
+   * price list, which is a legitimate order of work to do it in.
+   *
+   * It is reported rather than passed over because the import's standard is
+   * that one attempt tells you everything about the file, and "these forty
+   * tests cannot be ordered yet" is the most useful thing this response can
+   * say.
+   */
+  warnings: ImportIssue[];
 }
 
 // --------------------------------------------------------------- source model
@@ -130,6 +149,8 @@ interface SourceTest {
   code?: string;
   description?: string;
   departmentCode?: string;
+  /** "true"/"false" and the usual yes/no, 1/0 spellings; absent means true. */
+  requiresSpecimen?: string;
   sampleTypeCode?: string;
   containerCode?: string;
   price?: string;
@@ -159,6 +180,7 @@ interface PlannedTest {
   code: string;
   description: string | null;
   departmentId: string | null;
+  requiresSpecimen: boolean;
   sampleTypeId: string | null;
   containerId: string | null;
   price: string | null;
@@ -195,6 +217,9 @@ const CSV_COLUMNS: Readonly<Record<string, string>> = {
   tat: "turnaroundTime",
   departmentcode: "departmentCode",
   department: "departmentCode",
+  requiresspecimen: "requiresSpecimen",
+  needsspecimen: "requiresSpecimen",
+  specimenrequired: "requiresSpecimen",
   sampletypecode: "sampleTypeCode",
   sampletype: "sampleTypeCode",
   containercode: "containerCode",
@@ -224,6 +249,7 @@ const TEST_FIELDS = [
   "name",
   "description",
   "departmentCode",
+  "requiresSpecimen",
   "sampleTypeCode",
   "containerCode",
   "price",
@@ -247,6 +273,7 @@ const JSON_TEST_KEYS = new Set([
   "code",
   "description",
   "departmentCode",
+  "requiresSpecimen",
   "sampleTypeCode",
   "containerCode",
   "price",
@@ -303,6 +330,7 @@ export class TestImportService {
 
   async importTests(context: TenantContext, dto: ImportTestsDto): Promise<ImportReport> {
     const issues: ImportIssue[] = [];
+    const warnings: ImportIssue[] = [];
     const dryRun = dto.dryRun ?? false;
 
     const source =
@@ -314,7 +342,7 @@ export class TestImportService {
 
     // Planned even when issues have already been found: an operator fixing a
     // file wants every problem in it, not the first one.
-    const planned = await this.plan(context, source, issues);
+    const planned = await this.plan(context, source, issues, warnings);
 
     const report: ImportReport = {
       dryRun,
@@ -343,6 +371,7 @@ export class TestImportService {
         ),
       })),
       issues,
+      warnings,
     };
 
     if (issues.length > 0 || dryRun) return report;
@@ -364,6 +393,7 @@ export class TestImportService {
     context: TenantContext,
     source: readonly SourceTest[],
     issues: ImportIssue[],
+    warnings: ImportIssue[],
   ): Promise<PlannedTest[]> {
     const [departments, sampleTypes, containers, taken] = await Promise.all([
       this.resolveCodes(context, Department, source, "departmentCode"),
@@ -379,6 +409,9 @@ export class TestImportService {
       const at = test.code ?? `test ${String(index + 1)}`;
       const add = (message: string, line = test.line): void => {
         issues.push({ line, at, message });
+      };
+      const warn = (message: string, line = test.line): void => {
+        warnings.push({ line, at, message });
       };
 
       const name = text(test.name, { max: 200 });
@@ -452,6 +485,30 @@ export class TestImportService {
       const sampleTypeId = this.reference(test.sampleTypeCode, sampleTypes, "sample type", add);
       const containerId = this.reference(test.containerCode, containers, "container", add);
 
+      const requiresSpecimen = boolean(test.requiresSpecimen);
+      if (test.requiresSpecimen !== undefined && requiresSpecimen === undefined) {
+        add(
+          `"${test.requiresSpecimen}" is not a yes or no. Use true or false for whether this ` +
+            "test needs a specimen.",
+        );
+      }
+
+      // **A warning, not an issue** — the reasoning is on `ImportReport.warnings`.
+      // In short: such a test cannot be ordered, so nothing unsafe follows
+      // from writing it, and refusing the file would force every specimen
+      // type to be decided before a price list can be loaded.
+      //
+      // Saying `requiresSpecimen=false` is how a file declares a test that
+      // genuinely needs no tube — a statement somebody made, which is the
+      // whole distinction this column carries.
+      if ((requiresSpecimen ?? true) && sampleTypeId === null) {
+        warn(
+          "No specimen type, so this test cannot be ordered until one is set. Add a " +
+            "sampleType column naming one, or set requiresSpecimen to false if the test " +
+            "genuinely needs no specimen.",
+        );
+      }
+
       const parameters = this.planParameters(test, at, issues);
 
       // A test that failed any of its own checks is still planned, so the
@@ -462,6 +519,7 @@ export class TestImportService {
         code: code ?? "",
         description: description ?? null,
         departmentId,
+        requiresSpecimen: requiresSpecimen ?? true,
         sampleTypeId,
         containerId,
         price: price ?? null,
@@ -867,6 +925,7 @@ export class TestImportService {
             code: test.code,
             description: test.description,
             departmentId: test.departmentId,
+            requiresSpecimen: test.requiresSpecimen,
             sampleTypeId: test.sampleTypeId,
             containerId: test.containerId,
             // Money as the string it arrived as. Nothing here parses it:
@@ -1208,6 +1267,7 @@ function readJsonTest(entry: unknown, index: number, issues: ImportIssue[]): Sou
     name: scalar("name"),
     description: scalar("description"),
     departmentCode: scalar("departmentCode")?.toUpperCase(),
+    requiresSpecimen: scalar("requiresSpecimen"),
     sampleTypeCode: scalar("sampleTypeCode")?.toUpperCase(),
     containerCode: scalar("containerCode")?.toUpperCase(),
     price: scalar("price"),
@@ -1347,7 +1407,13 @@ function jsonScalar(
     if (!text.includes("e") && !text.includes("E")) return text;
   }
 
-  issues.push({ line: null, at, message: `${key} must be text or a number.` });
+  // A JSON file writes a yes-or-no as a boolean, not as the string "false".
+  // Carried through as text because every cell in this parser is text by the
+  // time it is validated — the CSV path has no other option — and one
+  // representation means one validator.
+  if (typeof value === "boolean") return String(value);
+
+  issues.push({ line: null, at, message: `${key} must be text, a number or true/false.` });
   return undefined;
 }
 
@@ -1392,6 +1458,26 @@ function integer(value: string | undefined, limits: { min: number }): number | u
   if (!Number.isSafeInteger(parsed) || parsed < limits.min) return undefined;
 
   return parsed;
+}
+
+/**
+ * A yes-or-no cell, or `undefined` when it is neither.
+ *
+ * Generous about spelling because a spreadsheet produces all of these from
+ * the same intent: a checkbox exports as TRUE, a hand-typed column says
+ * "yes", and a numeric one says 1. Undefined means the column was absent,
+ * which the caller reads as its own default rather than as false — the
+ * difference between "nobody said" and "somebody said no" is the whole
+ * point of the column this feeds.
+ */
+function boolean(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+
+  const normalised = value.trim().toLowerCase();
+  if (["true", "yes", "y", "1"].includes(normalised)) return true;
+  if (["false", "no", "n", "0"].includes(normalised)) return false;
+
+  return undefined;
 }
 
 function oneOf<T extends string>(

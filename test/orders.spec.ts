@@ -8,6 +8,7 @@ import cookieParser from "cookie-parser";
 import { PasswordService } from "../src/auth/password.service.js";
 import { PackageTest } from "../src/master-data/entities/package-test.entity.js";
 import { Package } from "../src/master-data/entities/package.entity.js";
+import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
 import {
   createTestingApp,
@@ -93,7 +94,16 @@ describe("orders", () => {
 
   const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
 
-  /** A test in the catalogue, at a known price. */
+  /**
+   * A test in the catalogue, at a known price.
+   *
+   * It names a specimen type because an orderable test has to: a test that
+   * needs a specimen and names none is refused at order placement
+   * (`docs/DATABASE.md` §11.1), and every case in this file places orders.
+   * This spec is about money and the order lifecycle, so the specimen is
+   * fixture scaffolding rather than its subject — `samples.spec.ts` owns the
+   * planning rules.
+   */
   const seedTest = async (fixture: TenantFixture, name: string, code: string, price: string) =>
     dataSource.getRepository(LabTest).save({
       tenantId: fixture.tenant.id,
@@ -101,9 +111,24 @@ describe("orders", () => {
       name,
       code,
       price,
+      sampleTypeId: sampleTypeOf(fixture),
       status: "ACTIVE" as const,
       version: 1,
     });
+
+  /** One specimen type per laboratory, seeded in `beforeEach`. */
+  const sampleTypes = new Map<string, string>();
+  const sampleTypeOf = (fixture: TenantFixture) => sampleTypes.get(fixture.tenant.id) ?? null;
+
+  const seedSampleType = async (fixture: TenantFixture) => {
+    const row = await dataSource.getRepository(SampleType).save({
+      tenantId: fixture.tenant.id,
+      name: "Serum",
+      code: "SERUM",
+      status: "ACTIVE" as const,
+    });
+    sampleTypes.set(fixture.tenant.id, row.id);
+  };
 
   /** A package at a known price, containing the given tests. */
   const seedPackage = async (
@@ -156,6 +181,10 @@ describe("orders", () => {
     beta = await seedTenant(dataSource, passwords, "BETA");
     token = await login(alpha);
     betaToken = await login(beta);
+
+    sampleTypes.clear();
+    await seedSampleType(alpha);
+    await seedSampleType(beta);
 
     cbc = await seedTest(alpha, "Complete Blood Count", "CBC", "300.00");
     lipid = await seedTest(alpha, "Lipid Profile", "LIPID", "500.00");

@@ -16,6 +16,7 @@ interface Report {
   counts: { tests: number; parameters: number; options: number; referenceRanges: number };
   tests: { code: string; name: string; parameters: number; referenceRanges: number }[];
   issues: { line: number | null; at: string | null; message: string }[];
+  warnings: { line: number | null; at: string | null; message: string }[];
 }
 
 interface StoredTest {
@@ -25,6 +26,8 @@ interface StoredTest {
   price: string;
   turnaround_time: number | null;
   department_id: string | null;
+  requires_specimen: boolean;
+  sample_type_id: string | null;
   result_type: string;
   status: string;
 }
@@ -173,6 +176,55 @@ describe("test catalogue import", () => {
       expect(ranges.map((range) => range.gender)).toEqual(["FEMALE", "MALE"]);
       expect(ranges.every((range) => range.version === 1)).toBe(true);
       expect(ranges.every((range) => range.effective_to === null)).toBe(true);
+    });
+
+    it("warns about a test it imported with no specimen type, without refusing the file", async () => {
+      // The decision recorded on `ImportReport.warnings`: such a test cannot
+      // be ordered, so writing it is safe, and refusing would force every
+      // specimen type to be settled before a price list can be loaded.
+      const report = await importing({ format: "CSV", content: CATALOGUE });
+
+      expect(report.applied).toBe(true);
+      expect(report.issues).toEqual([]);
+      expect(report.warnings).toHaveLength(1);
+      expect(report.warnings[0]?.at).toBe("CBC");
+      expect(report.warnings[0]?.message).toContain("cannot be ordered until one is set");
+
+      // Written, and written as needing a specimen — so ordering it is
+      // refused rather than planning nothing.
+      const [test] = await storedTests();
+      expect(test?.requires_specimen).toBe(true);
+      expect(test?.sample_type_id).toBeNull();
+    });
+
+    it("warns about nothing when the file declares a test needs no specimen", async () => {
+      const content = [
+        "testName,testCode,requiresSpecimen,parameterName,parameterCode,gender,lowValue,highValue",
+        "Clinical Review,REVIEW,false,Score,SCORE,ANY,1,10",
+      ].join("\n");
+
+      const report = await importing({ format: "CSV", content });
+
+      expect(report.applied).toBe(true);
+      expect(report.issues).toEqual([]);
+      expect(report.warnings).toEqual([]);
+
+      const [test] = await storedTests();
+      expect(test?.requires_specimen).toBe(false);
+    });
+
+    it("refuses a requiresSpecimen cell that is neither yes nor no", async () => {
+      const content = [
+        "testName,testCode,requiresSpecimen,parameterName,parameterCode,gender,lowValue,highValue",
+        "Odd Test,ODD,maybe,Score,SCORE,ANY,1,10",
+      ].join("\n");
+
+      const report = await importing({ format: "CSV", content });
+
+      expect(report.applied).toBe(false);
+      expect(report.issues).toHaveLength(1);
+      expect(report.issues[0]?.line).toBe(2);
+      expect(report.issues[0]?.message).toContain("not a yes or no");
     });
 
     it("a dry run reports what would happen and writes nothing", async () => {

@@ -45,9 +45,12 @@ const NOT_DONE = `NOT (
 )`;
 const HAS_WORK = `(
   "sample"."id" IS NOT NULL
-  OR NOT EXISTS (
-    SELECT 1 FROM "sample_items" si
-    WHERE si."order_item_id" = "item"."id" AND si."tenant_id" = "item"."tenant_id"
+  OR (
+    "test"."requires_specimen" = false
+    AND NOT EXISTS (
+      SELECT 1 FROM "sample_items" si
+      WHERE si."order_item_id" = "item"."id" AND si."tenant_id" = "item"."tenant_id"
+    )
   )
   OR EXISTS (
     SELECT 1 FROM "order_item_results" r

@@ -146,8 +146,15 @@ let ResultLifecycleService = class ResultLifecycleService {
         if (sheet.orderItem.status === "CANCELLED") {
             return "This test has been withdrawn from the order.";
         }
-        if (sheet.linkedSampleCount === 0)
-            return null;
+        if (sheet.linkedSampleCount === 0) {
+            if (sheet.orderItem.test?.requiresSpecimen === false) {
+                return null;
+            }
+            return ("No specimen has been planned for this test, because the test does not say which " +
+                "specimen type it needs. Set one under Master data → Tests, or mark the test as " +
+                "needing no specimen. Results cannot be entered until a specimen has been drawn " +
+                "and received.");
+        }
         if (sheet.sample === null || sheet.sample.status === "REJECTED") {
             return "The specimen for this test was rejected. A replacement has to be drawn and received before results can be entered.";
         }

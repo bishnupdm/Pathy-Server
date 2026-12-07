@@ -12,6 +12,13 @@ import { Transform } from "class-transformer";
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
 const trim = ({ value }) => (typeof value === "string" ? value.trim() : value);
 const upper = ({ value }) => typeof value === "string" ? value.trim().toUpperCase() : value;
+const bool = ({ value }) => {
+    if (value === "true")
+        return true;
+    if (value === "false")
+        return false;
+    return value;
+};
 const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]*$/;
 const CODE_MESSAGE = "code must start with a letter or digit and contain only A-Z, 0-9, _ or -";
 export class CreateCatalogueItemDto {
@@ -89,7 +96,7 @@ __decorate([
     IsIn(["ACTIVE", "INACTIVE"]),
     __metadata("design:type", String)
 ], SetStatusDto.prototype, "status", void 0);
-export { CODE_PATTERN, CODE_MESSAGE, trim, upper };
+export { CODE_PATTERN, CODE_MESSAGE, bool, trim, upper };
 export class CatalogueQueryDto extends PaginationQueryDto {
     status;
 }

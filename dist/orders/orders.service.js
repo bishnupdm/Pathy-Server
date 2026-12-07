@@ -16,6 +16,7 @@ import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { PackageTest } from "../master-data/entities/package-test.entity.js";
 import { Package } from "../master-data/entities/package.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
+import { assertSpecimenConfigured, needsSpecimenConfiguration, } from "../master-data/specimen-configuration.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { SamplesService } from "../samples/samples.service.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
@@ -176,6 +177,7 @@ let OrdersService = class OrdersService {
         const packages = this.repositories.inTransaction(Package, context, manager);
         const resolved = [];
         const seen = new Set(alreadyOrdered);
+        const unconfigured = [];
         for (const line of lines) {
             const hasTest = line.testId !== undefined;
             const hasPackage = line.packageId !== undefined;
@@ -189,6 +191,8 @@ let OrdersService = class OrdersService {
                 const test = await tests.findByIdOrFail(line.testId);
                 this.assertOrderable(test.status, "test", test.name);
                 this.claim(seen, test.id, test.name);
+                if (needsSpecimenConfiguration(test))
+                    unconfigured.push(test);
                 resolved.push({
                     testId: test.id,
                     packageId: null,
@@ -214,9 +218,12 @@ let OrdersService = class OrdersService {
             });
             for (const test of contents) {
                 this.claim(seen, test.id, test.name, bundle.name);
+                if (needsSpecimenConfiguration(test))
+                    unconfigured.push(test);
                 resolved.push({ testId: test.id, packageId: bundle.id, price: "0", discount: "0" });
             }
         }
+        assertSpecimenConfigured(unconfigured);
         return resolved;
     }
     async packageContents(context, manager, packageId) {

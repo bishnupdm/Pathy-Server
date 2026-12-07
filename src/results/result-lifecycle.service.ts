@@ -276,9 +276,24 @@ export class ResultLifecycleService {
       return "This test has been withdrawn from the order.";
     }
 
-    // A test with no specimen at all needs none: `planForOrder` skips a test
-    // whose sample type is unset, which is a configuration choice.
-    if (sheet.linkedSampleCount === 0) return null;
+    // No specimen is linked to this line. Two very different reasons, and
+    // conflating them is what §R.2's investigation turned up: this used to
+    // return null for both, so a test nobody had configured opened for entry
+    // as though it needed no tube — and a value could be stated, verified
+    // and released for a patient from whom nothing was ever taken.
+    if (sheet.linkedSampleCount === 0) {
+      if (sheet.orderItem.test?.requiresSpecimen === false) {
+        // Configured as needing none. `planForOrder` skipped it on purpose.
+        return null;
+      }
+
+      return (
+        "No specimen has been planned for this test, because the test does not say which " +
+        "specimen type it needs. Set one under Master data → Tests, or mark the test as " +
+        "needing no specimen. Results cannot be entered until a specimen has been drawn " +
+        "and received."
+      );
+    }
 
     if (sheet.sample === null || sheet.sample.status === "REJECTED") {
       return "The specimen for this test was rejected. A replacement has to be drawn and received before results can be entered.";

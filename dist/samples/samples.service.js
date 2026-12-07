@@ -15,6 +15,7 @@ import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
+import { assertSpecimenConfigured, needsSpecimenConfiguration, } from "../master-data/specimen-configuration.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { SampleEvent } from "./entities/sample-event.entity.js";
 import { SampleItem } from "./entities/sample-item.entity.js";
@@ -58,6 +59,10 @@ let SamplesService = class SamplesService {
         if (unplanned.length === 0)
             return;
         const groups = new Map();
+        assertSpecimenConfigured(unplanned
+            .map((line) => line.test)
+            .filter((test) => Boolean(test))
+            .filter((test) => needsSpecimenConfiguration(test)));
         for (const line of unplanned) {
             const sampleTypeId = line.test?.sampleTypeId;
             if (!sampleTypeId)
@@ -98,13 +103,13 @@ let SamplesService = class SamplesService {
         }
     }
     async unplannedLines(manager, context, orderId) {
-        return this.repositories
+        return (this.repositories
             .inTransaction(OrderItem, context, manager)
             .createQueryBuilder("item")
             .innerJoinAndSelect("item.test", "test")
             .andWhere("item.orderId = :orderId", { orderId })
             .andWhere("item.status <> 'CANCELLED'")
-            .andWhere("test.sampleTypeId IS NOT NULL")
+            .andWhere("test.requiresSpecimen = true")
             .andWhere(`NOT EXISTS (
            SELECT 1
              FROM "sample_items" link
@@ -115,7 +120,7 @@ let SamplesService = class SamplesService {
               AND s."status" <> 'REJECTED'
          )`)
             .orderBy("item.createdAt", "ASC")
-            .getMany();
+            .getMany());
     }
     async createSample(manager, context, spec) {
         const barcode = await this.numbering.next(manager, NumberScope.SAMPLE, context.tenantId);

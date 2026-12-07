@@ -91,8 +91,12 @@ const NOT_DONE = `NOT (
  * read back the other way round:
  *
  * - a **received specimen** is in the building;
- * - the test **needs no specimen** at all, which `SamplesService` records
- *   by planning none for a test whose sample type is unset;
+ * - the test **needs no specimen** at all, which the test itself now says
+ *   through `requires_specimen = false`. It used to be inferred from the
+ *   absence of a planned specimen, which was the same conflation found
+ *   everywhere else: a test nobody had configured also has no planned
+ *   specimen, and it was therefore listed as work the laboratory could do —
+ *   for a patient from whom nothing had been drawn;
  * - somebody has **already reported on it**, which puts it in the
  *   laboratory's hands whatever became of the tube afterwards. Without
  *   this last clause a submitted panel would vanish from the verification
@@ -101,9 +105,12 @@ const NOT_DONE = `NOT (
  */
 const HAS_WORK = `(
   "sample"."id" IS NOT NULL
-  OR NOT EXISTS (
-    SELECT 1 FROM "sample_items" si
-    WHERE si."order_item_id" = "item"."id" AND si."tenant_id" = "item"."tenant_id"
+  OR (
+    "test"."requires_specimen" = false
+    AND NOT EXISTS (
+      SELECT 1 FROM "sample_items" si
+      WHERE si."order_item_id" = "item"."id" AND si."tenant_id" = "item"."tenant_id"
+    )
   )
   OR EXISTS (
     SELECT 1 FROM "order_item_results" r
