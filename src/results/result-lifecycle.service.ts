@@ -172,6 +172,15 @@ export interface SheetContext {
   resultType: ResultType;
   sample: Sample | null;
   linkedSampleCount: number;
+  /**
+   * Whether any specimen linked to this line ever reached the laboratory.
+   *
+   * `received_at` and not the current status: a tube rejected *after* it was
+   * received keeps the timestamp, and a result correctly measured from it
+   * must still be signable. What this distinguishes is a line nothing was
+   * ever received for — see `assertVerifiable`.
+   */
+  anySampleReceived: boolean;
   /** When the specimen was taken — what a patient's age is computed at. */
   drawnAt: Date;
 }
@@ -261,6 +270,7 @@ export class ResultLifecycleService {
       resultType,
       sample,
       linkedSampleCount: samples.length,
+      anySampleReceived: samples.some((candidate) => candidate.receivedAt !== null),
       // A test needing no specimen has no draw date, so the order stands in.
       drawnAt: sample?.collectedAt ?? orderItem.order.createdAt,
     };
@@ -311,6 +321,63 @@ export class ResultLifecycleService {
     if (reason === null) return;
 
     throw new ConflictException({ code: ApiErrorCode.CONFLICT, message: reason });
+  }
+
+  /**
+   * Whether this sheet may be signed off.
+   *
+   * ## Why verification needs its own guard, and a narrower one
+   *
+   * `assertEnterable` closes the entry screen, which stops a *new* result
+   * being stated for a patient from whom nothing was taken. It does nothing
+   * for a result that is already past entry — and rows like that exist. The
+   * catalogue this was found in had every test unconfigured, so the planner's
+   * old silent skip planned no tubes at all for three orders, and three
+   * values were entered against them and submitted. Entry is shut now;
+   * those three sat one click from `VERIFIED` and from there a released
+   * report, because `verify` asked nothing about the specimen.
+   *
+   * ## It asks whether a specimen ever reached the laboratory
+   *
+   * Deliberately **not** `blockedReason`, and deliberately not the current
+   * status either. By verification time a sheet can legitimately have a
+   * specimen that has since been rejected — a tube can be refused after its
+   * result was submitted — and withholding the signature then would strand a
+   * finding correctly made from a specimen the laboratory did hold. The same
+   * reasoning keeps `assertAmendable` quiet about specimens altogether.
+   *
+   * So the question is `received_at`, which a rejection does not clear: did
+   * any specimen for this line ever arrive? Every result entered through the
+   * entry screen has one, because `blockedReason` refuses entry until a
+   * linked sample is `RECEIVED`. A result with none reached its value by
+   * some other route, and there is nothing it can have been measured from.
+   *
+   * ## Why "a tube is now planned" is not enough
+   *
+   * It was, in the first draft of this, and that was wrong in a way worth
+   * recording. Re-planning the historical orders (`scripts/plan-specimens`)
+   * gives those stranded results a `PENDING` tube — so a guard counting
+   * linked samples would be satisfied by the repair itself, and the three
+   * values entered against nothing would become signable because somebody
+   * fixed the catalogue. Reception is the thing that cannot be conjured by
+   * a backfill.
+   */
+  assertVerifiable(sheet: SheetContext): void {
+    if (sheet.orderItem.test?.requiresSpecimen === false) return;
+    if (sheet.anySampleReceived) return;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message:
+        sheet.linkedSampleCount === 0
+          ? "No specimen was ever planned for this test, so there is nothing these results " +
+            "can have been measured from. They cannot be verified. Set a specimen type on " +
+            "the test under Master data → Tests, then have the specimen planned, drawn and " +
+            "received, and report the result against it."
+          : "No specimen for this test has ever reached the laboratory, so there is nothing " +
+            "these results can have been measured from. They cannot be verified until the " +
+            "specimen has been collected and received.",
+    });
   }
 
   /**
@@ -409,6 +476,9 @@ export class ResultLifecycleService {
   async verify(context: TenantContext, orderItemId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const sheet = await this.loadSheet(context, orderItemId, null, manager);
+      // Before anything is signed: a result with no specimen behind it at
+      // all is not a finding, whatever state it reached.
+      this.assertVerifiable(sheet);
       const spec = DISCIPLINES[sheet.resultType];
 
       const awaiting = await manager.query<{ id: string; entered_by: string | null }[]>(

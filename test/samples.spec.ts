@@ -261,6 +261,114 @@ describe("samples", () => {
       expect(sample?.containerId).toBe(redTop.id);
     });
 
+    /**
+     * Two tests can agree on the specimen type and still need separate
+     * tubes, and the planner used to merge them.
+     *
+     * This is the defect behind the grouping rule in
+     * `master-data/specimen-configuration.ts`. Keyed on the sample type
+     * alone, a citrate coagulation test and an EDTA haematology test — both
+     * "whole blood" — were planned into one tube carrying whichever
+     * container the first of them happened to name. One of the two tests
+     * then cannot be run, and nothing downstream says so: the sample has a
+     * barcode, gets collected, gets received, and the entry sheet opens.
+     */
+    describe("the container is half of what decides the tube", () => {
+      it("plans a tube each for two tests sharing a type and naming different containers", async () => {
+        const lavender = await seedContainer(alpha, "Lavender top", "LAV");
+        const citrate = await seedContainer(alpha, "Blue top", "BLUE");
+
+        const hb = await seedTest(alpha, "Haemoglobin", "HB", edta.id, lavender.id);
+        const pt = await seedTest(alpha, "Prothrombin Time", "PT", edta.id, citrate.id);
+
+        const order = await placeOrder([hb.id, pt.id]);
+        const samples = await samplesOf(order.id);
+
+        expect(samples).toHaveLength(2);
+        expect(samples.every((sample) => sample.sampleTypeId === edta.id)).toBe(true);
+        expect(new Set(samples.map((sample) => sample.containerId))).toEqual(
+          new Set([lavender.id, citrate.id]),
+        );
+        // One test each, so neither tube claims to carry the other's.
+        expect(samples.every((sample) => sample.items?.length === 1)).toBe(true);
+      });
+
+      it("lets a test naming no container join the one its type does name", async () => {
+        // A null container is "unspecified", not "a different tube". Keying
+        // strictly on the pair would over-draw in the ordinary case, where
+        // only some of a laboratory's tests have had a container set.
+        const lavender = await seedContainer(alpha, "Lavender top", "LAV");
+        const hb = await seedTest(alpha, "Haemoglobin", "HB", edta.id, lavender.id);
+
+        const order = await placeOrder([cbc.id, hb.id]);
+        const samples = await samplesOf(order.id);
+
+        expect(samples).toHaveLength(1);
+        expect(samples[0]?.containerId).toBe(lavender.id);
+        expect(samples[0]?.items).toHaveLength(2);
+      });
+
+      it("gives an unspecified test its own tube when its type names two containers", async () => {
+        // Nothing can decide which of the two tubes an unspecified test
+        // belongs in, so it is drawn separately and the laboratory can see
+        // that it needs configuring.
+        const lavender = await seedContainer(alpha, "Lavender top", "LAV");
+        const citrate = await seedContainer(alpha, "Blue top", "BLUE");
+
+        const hb = await seedTest(alpha, "Haemoglobin", "HB", edta.id, lavender.id);
+        const pt = await seedTest(alpha, "Prothrombin Time", "PT", edta.id, citrate.id);
+
+        const order = await placeOrder([hb.id, pt.id, cbc.id]);
+        const samples = await samplesOf(order.id);
+
+        expect(samples).toHaveLength(3);
+        expect(samples.filter((sample) => sample.containerId === null)).toHaveLength(1);
+      });
+
+      it("does not hang a line needing a different container off a pending tube", async () => {
+        // A pending tube already has a barcode, and its label carries the
+        // container — so the planner must not quietly rewrite it, and must
+        // not attach a line the tube cannot serve. Over-drawing is the safe
+        // failure: a redundant tube can be rejected, two mixed tests cannot
+        // be un-mixed.
+        const lavender = await seedContainer(alpha, "Lavender top", "LAV");
+        const citrate = await seedContainer(alpha, "Blue top", "BLUE");
+
+        const hb = await seedTest(alpha, "Haemoglobin", "HB", edta.id, lavender.id);
+        const pt = await seedTest(alpha, "Prothrombin Time", "PT", edta.id, citrate.id);
+
+        const order = await placeOrder([hb.id]);
+        const first = await samplesOf(order.id);
+        expect(first).toHaveLength(1);
+        expect(first[0]?.containerId).toBe(lavender.id);
+
+        await request(httpServer(app))
+          .post(`/api/v1/orders/${order.id}/items`)
+          .set(auth(token))
+          .send({ items: [{ testId: pt.id }] })
+          .expect(201);
+
+        const samples = await samplesOf(order.id);
+        expect(samples).toHaveLength(2);
+        // And the original tube was not relabelled.
+        const original = samples.find((sample) => sample.id === first[0]?.id);
+        expect(original?.containerId).toBe(lavender.id);
+        expect(original?.items).toHaveLength(1);
+      });
+
+      it("still shares one tube when both the type and the container agree", async () => {
+        const lavender = await seedContainer(alpha, "Lavender top", "LAV");
+        const hb = await seedTest(alpha, "Haemoglobin", "HB", edta.id, lavender.id);
+        const plt = await seedTest(alpha, "Platelet Count", "PLT", edta.id, lavender.id);
+
+        const order = await placeOrder([hb.id, plt.id]);
+        const samples = await samplesOf(order.id);
+
+        expect(samples).toHaveLength(1);
+        expect(samples[0]?.items).toHaveLength(2);
+      });
+    });
+
     it("skips a test configured as needing no specimen", async () => {
       // Declared, not inferred: `requires_specimen = false`.
       const consult = await seedTest(alpha, "Consultation", "CONS", null, null, false);

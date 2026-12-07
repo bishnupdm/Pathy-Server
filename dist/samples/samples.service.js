@@ -15,7 +15,7 @@ import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
-import { assertSpecimenConfigured, needsSpecimenConfiguration, } from "../master-data/specimen-configuration.js";
+import { assertSpecimenConfigured, groupForCollection, needsSpecimenConfiguration, } from "../master-data/specimen-configuration.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { SampleEvent } from "./entities/sample-event.entity.js";
 import { SampleItem } from "./entities/sample-item.entity.js";
@@ -58,40 +58,30 @@ let SamplesService = class SamplesService {
         const unplanned = await this.unplannedLines(manager, context, orderId);
         if (unplanned.length === 0)
             return;
-        const groups = new Map();
         assertSpecimenConfigured(unplanned
             .map((line) => line.test)
             .filter((test) => Boolean(test))
             .filter((test) => needsSpecimenConfiguration(test)));
-        for (const line of unplanned) {
-            const sampleTypeId = line.test?.sampleTypeId;
-            if (!sampleTypeId)
-                continue;
-            const group = groups.get(sampleTypeId);
-            if (group) {
-                group.containerId ??= line.test?.containerId ?? null;
-                group.itemIds.push(line.id);
-                continue;
-            }
-            groups.set(sampleTypeId, {
-                containerId: line.test?.containerId ?? null,
-                itemIds: [line.id],
-            });
-        }
+        const groups = groupForCollection(unplanned.map((line) => ({
+            itemId: line.id,
+            sampleTypeId: line.test?.sampleTypeId ?? null,
+            containerId: line.test?.containerId ?? null,
+        })));
         const pending = await this.repositories
             .inTransaction(Sample, context, manager)
             .find({ where: { orderId, status: "PENDING" } });
-        for (const [sampleTypeId, group] of groups) {
-            const existing = pending.find((sample) => sample.sampleTypeId === sampleTypeId);
+        for (const group of groups) {
+            const itemIds = group.members.map((member) => member.itemId);
+            const existing = pending.find((sample) => sample.sampleTypeId === group.sampleTypeId && sample.containerId === group.containerId);
             if (existing) {
-                await this.linkItems(manager, context, existing.id, group.itemIds);
+                await this.linkItems(manager, context, existing.id, itemIds);
                 continue;
             }
             await this.createSample(manager, context, {
                 order,
-                sampleTypeId,
+                sampleTypeId: group.sampleTypeId,
                 containerId: group.containerId,
-                orderItemIds: group.itemIds,
+                orderItemIds: itemIds,
                 replacesSampleId: null,
             });
         }

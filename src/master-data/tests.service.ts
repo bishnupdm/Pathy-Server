@@ -4,6 +4,7 @@ import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { CatalogueService } from "./catalogue.service.js";
+import { assertSpecimenStated } from "./specimen-configuration.js";
 import { Container } from "./entities/container.entity.js";
 import { Department } from "./entities/department.entity.js";
 import { ReferenceRange } from "./entities/reference-range.entity.js";
@@ -12,6 +13,28 @@ import { TestParameterOption } from "./entities/test-parameter-option.entity.js"
 import { TestParameter } from "./entities/test-parameter.entity.js";
 import { Test } from "./entities/test.entity.js";
 import type { CreateTestDto, UpdateTestDto } from "./dto/test.dto.js";
+
+/**
+ * Whether this body says anything at all about the test's specimen.
+ *
+ * The three fields are one statement: `requires_specimen` and
+ * `sample_type_id` only mean anything together (see
+ * `needsSpecimenConfiguration`), and a container belongs to a specimen
+ * type. So a request touching any of them is taken to be configuring the
+ * specimen and is held to stating it completely — while one touching none
+ * of them is about other fields and is not.
+ */
+function statesSpecimen(dto: {
+  requiresSpecimen?: boolean;
+  sampleTypeId?: string | null;
+  containerId?: string | null;
+}): boolean {
+  return (
+    dto.requiresSpecimen !== undefined ||
+    dto.sampleTypeId !== undefined ||
+    dto.containerId !== undefined
+  );
+}
 
 @Injectable()
 export class TestsService {
@@ -22,11 +45,50 @@ export class TestsService {
 
   async create(context: TenantContext, dto: CreateTestDto): Promise<Test> {
     await this.assertReferencesOwned(context, dto);
+
+    if (statesSpecimen(dto)) {
+      assertSpecimenStated({
+        name: dto.name,
+        // The column's own default, so a body that names a container and a
+        // `requiresSpecimen` it leaves out is read the way the database
+        // would read it.
+        requiresSpecimen: dto.requiresSpecimen ?? true,
+        sampleTypeId: dto.sampleTypeId ?? null,
+      });
+    }
+
     return this.catalogue.create(Test, context, { ...dto });
   }
 
+  /**
+   * Update, refusing a patch that would leave the specimen pair unorderable.
+   *
+   * The check is against the **resulting** row, not the body: a patch
+   * clearing `sampleTypeId` on a test that still requires a specimen is the
+   * same misconfiguration as creating one, and a patch setting
+   * `requiresSpecimen` to true on a test that names no type is too.
+   *
+   * It only runs when the body says something about the specimen
+   * (`statesSpecimen`). A patch that does not — repricing a test, correcting
+   * its name — is left alone even on a row that is already unconfigured,
+   * because refusing it would make the broken rows the `requires_specimen`
+   * migration created uneditable.
+   */
   async update(context: TenantContext, id: string, dto: UpdateTestDto): Promise<Test> {
     await this.assertReferencesOwned(context, dto);
+
+    if (statesSpecimen(dto)) {
+      const stored = await this.repositories.for(Test, context).findByIdOrFail(id);
+
+      assertSpecimenStated({
+        name: dto.name ?? stored.name,
+        requiresSpecimen: dto.requiresSpecimen ?? stored.requiresSpecimen,
+        // `undefined` is "not mentioned" and keeps the stored value; `null`
+        // is "clear it" and is the only way the drawer can unset one.
+        sampleTypeId: dto.sampleTypeId === undefined ? stored.sampleTypeId : dto.sampleTypeId,
+      });
+    }
+
     return this.catalogue.update(Test, context, id, { ...dto });
   }
 
@@ -85,7 +147,11 @@ export class TestsService {
    */
   private async assertReferencesOwned(
     context: TenantContext,
-    dto: { departmentId?: string; sampleTypeId?: string; containerId?: string },
+    dto: {
+      departmentId?: string | null;
+      sampleTypeId?: string | null;
+      containerId?: string | null;
+    },
   ): Promise<void> {
     if (dto.departmentId) {
       await this.repositories.for(Department, context).assertOwns(dto.departmentId);

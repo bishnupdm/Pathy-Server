@@ -11,6 +11,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { CatalogueService } from "./catalogue.service.js";
+import { assertSpecimenStated } from "./specimen-configuration.js";
 import { Container } from "./entities/container.entity.js";
 import { Department } from "./entities/department.entity.js";
 import { ReferenceRange } from "./entities/reference-range.entity.js";
@@ -18,6 +19,11 @@ import { SampleType } from "./entities/sample-type.entity.js";
 import { TestParameterOption } from "./entities/test-parameter-option.entity.js";
 import { TestParameter } from "./entities/test-parameter.entity.js";
 import { Test } from "./entities/test.entity.js";
+function statesSpecimen(dto) {
+    return (dto.requiresSpecimen !== undefined ||
+        dto.sampleTypeId !== undefined ||
+        dto.containerId !== undefined);
+}
 let TestsService = class TestsService {
     catalogue;
     repositories;
@@ -27,10 +33,25 @@ let TestsService = class TestsService {
     }
     async create(context, dto) {
         await this.assertReferencesOwned(context, dto);
+        if (statesSpecimen(dto)) {
+            assertSpecimenStated({
+                name: dto.name,
+                requiresSpecimen: dto.requiresSpecimen ?? true,
+                sampleTypeId: dto.sampleTypeId ?? null,
+            });
+        }
         return this.catalogue.create(Test, context, { ...dto });
     }
     async update(context, id, dto) {
         await this.assertReferencesOwned(context, dto);
+        if (statesSpecimen(dto)) {
+            const stored = await this.repositories.for(Test, context).findByIdOrFail(id);
+            assertSpecimenStated({
+                name: dto.name ?? stored.name,
+                requiresSpecimen: dto.requiresSpecimen ?? stored.requiresSpecimen,
+                sampleTypeId: dto.sampleTypeId === undefined ? stored.sampleTypeId : dto.sampleTypeId,
+            });
+        }
         return this.catalogue.update(Test, context, id, { ...dto });
     }
     async detail(context, testId) {

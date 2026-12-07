@@ -12,6 +12,7 @@ import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import {
   assertSpecimenConfigured,
+  groupForCollection,
   needsSpecimenConfiguration,
 } from "../master-data/specimen-configuration.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
@@ -88,14 +89,20 @@ export class SamplesService {
    *
    * ## How the grouping works
    *
-   * One sample per distinct `tests.sample_type_id` across the order's live
-   * test lines. Two tests drawn into the same tube share one sample; two
-   * needing different tubes get one each. The container comes from the first
-   * test that names one, because a sample type and its container travel
-   * together in the master data.
+   * `groupForCollection` decides, and it is the only thing that does — the
+   * browser's specimen preview mirrors that function so the two agree. One
+   * sample per distinct **`(sample_type_id, container_id)`** across the
+   * order's live test lines, with a null container joining the named one
+   * when its sample type asks for exactly one. The rule and the reasoning
+   * are in `master-data/specimen-configuration.ts`; what matters here is
+   * that it is the pair and not the sample type alone, because two tests
+   * agreeing on "whole blood" and disagreeing on the tube cannot share a
+   * draw.
    *
-   * A test with no sample type needs no specimen and is skipped rather than
-   * refused — that is a configuration choice, not an error.
+   * A test with no sample type is not grouped. Whether that is a configured
+   * "needs no specimen" or a misconfiguration is settled before this point:
+   * `unplannedLines` returns only lines whose test requires a specimen, and
+   * `assertSpecimenConfigured` refuses every one of those naming no type.
    *
    * ## Why it is safe to call twice
    *
@@ -118,10 +125,6 @@ export class SamplesService {
     const unplanned = await this.unplannedLines(manager, context, orderId);
     if (unplanned.length === 0) return;
 
-    // Group by sample type, preserving the order the lines came back in so
-    // the container is taken from the first test that names one.
-    const groups = new Map<string, { containerId: string | null; itemIds: string[] }>();
-
     // Defence in depth. `OrdersService.resolveLines` refuses an order whose
     // tests are not configured, so reaching here with one means something
     // wrote order lines without going through it. Planning a partial set of
@@ -134,27 +137,17 @@ export class SamplesService {
         .filter((test) => needsSpecimenConfiguration(test)),
     );
 
-    for (const line of unplanned) {
-      // Guaranteed by the two filters above: the query returns only lines
-      // whose test requires a specimen, and `assertSpecimenConfigured` has
-      // already refused every one of those that names no type. The guard
-      // stays because it is what makes that reasoning checkable by the
-      // compiler rather than only by reading two other places.
-      const sampleTypeId = line.test?.sampleTypeId;
-      if (!sampleTypeId) continue;
-
-      const group = groups.get(sampleTypeId);
-      if (group) {
-        group.containerId ??= line.test?.containerId ?? null;
-        group.itemIds.push(line.id);
-        continue;
-      }
-
-      groups.set(sampleTypeId, {
+    // One group per tube. The shape handed in is the line's own specimen
+    // columns, read from its test; a line whose test is somehow absent
+    // carries a null sample type and is therefore not grouped, which the
+    // two filters above have already established cannot happen.
+    const groups = groupForCollection(
+      unplanned.map((line) => ({
+        itemId: line.id,
+        sampleTypeId: line.test?.sampleTypeId ?? null,
         containerId: line.test?.containerId ?? null,
-        itemIds: [line.id],
-      });
-    }
+      })),
+    );
 
     // A tube that has not been drawn yet can still take another test, so a
     // newly-ordered test joins the pending sample of its type rather than
@@ -167,19 +160,31 @@ export class SamplesService {
       .inTransaction(Sample, context, manager)
       .find({ where: { orderId, status: "PENDING" } });
 
-    for (const [sampleTypeId, group] of groups) {
-      const existing = pending.find((sample) => sample.sampleTypeId === sampleTypeId);
+    for (const group of groups) {
+      const itemIds = group.members.map((member) => member.itemId);
+
+      // Matched on **both** columns, never the sample type alone. A pending
+      // tube has a barcode and may already have had its label printed, and
+      // that label carries the container — so a line needing a different
+      // one cannot be hung off it, and the planner cannot quietly rewrite
+      // the container of a tube that already exists. Over-drawing is the
+      // safe failure here: a redundant tube can be rejected, whereas two
+      // incompatible tests in one tube cannot be un-mixed.
+      const existing = pending.find(
+        (sample) =>
+          sample.sampleTypeId === group.sampleTypeId && sample.containerId === group.containerId,
+      );
 
       if (existing) {
-        await this.linkItems(manager, context, existing.id, group.itemIds);
+        await this.linkItems(manager, context, existing.id, itemIds);
         continue;
       }
 
       await this.createSample(manager, context, {
         order,
-        sampleTypeId,
+        sampleTypeId: group.sampleTypeId,
         containerId: group.containerId,
-        orderItemIds: group.itemIds,
+        orderItemIds: itemIds,
         replacesSampleId: null,
       });
     }

@@ -214,6 +214,297 @@ describe("master data", () => {
     });
   });
 
+  /**
+   * A test's specimen configuration — the three fields the test-master
+   * drawer writes, and the rule that keeps the pair orderable.
+   *
+   * These exist because the drawer offering the fields is only half of it.
+   * The catalogue this was found in had all eighty of its tests at
+   * `requires_specimen = true` with no `sample_type_id`, which is the state
+   * that cannot be ordered — so what matters is both that the fields
+   * persist and that a save cannot leave the pair in that state.
+   */
+  describe("a test's specimen configuration", () => {
+    /** The two masters a test points at, plus a second container. */
+    const masters = async () => {
+      const make = async (resource: string, name: string, code: string) =>
+        dataOf<Record_>(
+          await request(httpServer(app))
+            .post(`/api/v1/${resource}`)
+            .set(auth(token))
+            .send({ name, code })
+            .expect(201),
+        );
+
+      return {
+        edta: await make("sample-types", "EDTA Whole Blood", "EDTA"),
+        serum: await make("sample-types", "Serum", "SER"),
+        lavender: await make("containers", "Lavender-top", "LAV"),
+        citrate: await make("containers", "Blue-top", "BLUE"),
+      };
+    };
+
+    interface TestRow extends Record_ {
+      departmentId: string | null;
+      requiresSpecimen: boolean;
+      sampleTypeId: string | null;
+      containerId: string | null;
+    }
+
+    it("stores the department, specimen type and container it was created with", async () => {
+      const { edta, lavender } = await masters();
+
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({
+            name: "Complete Blood Count",
+            code: "CBC",
+            departmentId: alpha.department.id,
+            requiresSpecimen: true,
+            sampleTypeId: edta.id,
+            containerId: lavender.id,
+          })
+          .expect(201),
+      );
+
+      expect(created.departmentId).toBe(alpha.department.id);
+      expect(created.requiresSpecimen).toBe(true);
+      expect(created.sampleTypeId).toBe(edta.id);
+      expect(created.containerId).toBe(lavender.id);
+
+      // And read back, which is what the edit drawer populates from.
+      const read = dataOf<TestRow>(
+        await request(httpServer(app))
+          .get(`/api/v1/tests/${created.id}`)
+          .set(auth(token))
+          .expect(200),
+      );
+
+      expect(read.sampleTypeId).toBe(edta.id);
+      expect(read.containerId).toBe(lavender.id);
+      expect(read.departmentId).toBe(alpha.department.id);
+    });
+
+    it("persists a changed specimen type and container", async () => {
+      const { edta, serum, lavender, citrate } = await masters();
+
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "PT", code: "PT", requiresSpecimen: true, sampleTypeId: edta.id })
+          .expect(201),
+      );
+      expect(created.containerId).toBeNull();
+
+      const updated = dataOf<TestRow>(
+        await request(httpServer(app))
+          .patch(`/api/v1/tests/${created.id}`)
+          .set(auth(token))
+          .send({ sampleTypeId: serum.id, containerId: citrate.id })
+          .expect(200),
+      );
+
+      expect(updated.sampleTypeId).toBe(serum.id);
+      expect(updated.containerId).toBe(citrate.id);
+      expect(lavender.id).not.toBe(citrate.id);
+    });
+
+    it("clears a container when the drawer sends null for it", async () => {
+      // The drawer posts `null` for a blank `clearable` field, because
+      // omitting it has to mean "leave it alone". Without this, the control
+      // is one-way: a container could be set and never unset.
+      const { edta, lavender } = await masters();
+
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "ESR", code: "ESR", sampleTypeId: edta.id, containerId: lavender.id })
+          .expect(201),
+      );
+
+      const cleared = dataOf<TestRow>(
+        await request(httpServer(app))
+          .patch(`/api/v1/tests/${created.id}`)
+          .set(auth(token))
+          .send({ containerId: null })
+          .expect(200),
+      );
+
+      expect(cleared.containerId).toBeNull();
+      expect(cleared.sampleTypeId).toBe(edta.id);
+    });
+
+    it("stores a test declared as needing no specimen, with neither reference", async () => {
+      const declared = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "Consultation", code: "CONS", requiresSpecimen: false })
+          .expect(201),
+      );
+
+      expect(declared.requiresSpecimen).toBe(false);
+      expect(declared.sampleTypeId).toBeNull();
+    });
+
+    it("refuses to create a test that needs a specimen and names no type", async () => {
+      // The misconfiguration itself, submitted deliberately. Stored, it
+      // would be a test nothing could order — which is exactly the state
+      // the eighty-test catalogue this was found in was in.
+      const refused = await request(httpServer(app))
+        .post("/api/v1/tests")
+        .set(auth(token))
+        .send({ name: "CPK", code: "CPK", requiresSpecimen: true })
+        .expect(400);
+
+      expect(errorOf(refused).code).toBe("VALIDATION_FAILED");
+      expect(errorOf(refused).message).toContain("CPK");
+      expect(errorOf(refused).message).toContain("specimen type");
+    });
+
+    it("refuses a container named with no specimen type to put it in", async () => {
+      const { lavender } = await masters();
+
+      await request(httpServer(app))
+        .post("/api/v1/tests")
+        .set(auth(token))
+        .send({ name: "Orphan", code: "ORPH", containerId: lavender.id })
+        .expect(400);
+    });
+
+    it("still creates a test whose body says nothing about specimens", async () => {
+      // Deliberately unchanged. `POST /tests {name, code}` is how most of
+      // this suite makes a test, and the gate is about a caller *stating*
+      // the specimen configuration incompletely — not about forbidding the
+      // state, which has to stay representable for the migration's sake.
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "Glucose", code: "GLU" })
+          .expect(201),
+      );
+
+      expect(created.requiresSpecimen).toBe(true);
+      expect(created.sampleTypeId).toBeNull();
+    });
+
+    it("refuses a patch that would clear the specimen type of a test that needs one", async () => {
+      const { edta } = await masters();
+
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "HbA1c", code: "HBA1C", sampleTypeId: edta.id })
+          .expect(201),
+      );
+
+      const refused = await request(httpServer(app))
+        .patch(`/api/v1/tests/${created.id}`)
+        .set(auth(token))
+        .send({ sampleTypeId: null })
+        .expect(400);
+
+      expect(errorOf(refused).message).toContain("HbA1c");
+
+      // Unchanged, so the refusal cost nothing.
+      const read = dataOf<TestRow>(
+        await request(httpServer(app))
+          .get(`/api/v1/tests/${created.id}`)
+          .set(auth(token))
+          .expect(200),
+      );
+      expect(read.sampleTypeId).toBe(edta.id);
+    });
+
+    it("allows clearing the specimen type together with declaring none is needed", async () => {
+      const { edta } = await masters();
+
+      const created = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "Report fee", code: "FEE", sampleTypeId: edta.id })
+          .expect(201),
+      );
+
+      const updated = dataOf<TestRow>(
+        await request(httpServer(app))
+          .patch(`/api/v1/tests/${created.id}`)
+          .set(auth(token))
+          .send({ requiresSpecimen: false, sampleTypeId: null })
+          .expect(200),
+      );
+
+      expect(updated.requiresSpecimen).toBe(false);
+      expect(updated.sampleTypeId).toBeNull();
+    });
+
+    it("refuses a patch that starts requiring a specimen without naming one", async () => {
+      const declared = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "Consultation", code: "CONS", requiresSpecimen: false })
+          .expect(201),
+      );
+
+      await request(httpServer(app))
+        .patch(`/api/v1/tests/${declared.id}`)
+        .set(auth(token))
+        .send({ requiresSpecimen: true })
+        .expect(400);
+    });
+
+    it("leaves an already-unconfigured test editable in every other field", async () => {
+      // The catalogue the `requires_specimen` migration created is full of
+      // these, and a blanket write-time refusal would have made every one
+      // of them uneditable — so correcting a price would have been
+      // impossible until somebody had fixed the very thing they opened the
+      // drawer for.
+      const stranded = dataOf<TestRow>(
+        await request(httpServer(app))
+          .post("/api/v1/tests")
+          .set(auth(token))
+          .send({ name: "Legacy assay", code: "LEG" })
+          .expect(201),
+      );
+
+      const repriced = dataOf<TestRow & { price: string }>(
+        await request(httpServer(app))
+          .patch(`/api/v1/tests/${stranded.id}`)
+          .set(auth(token))
+          .send({ price: "450.00", name: "Legacy assay (renamed)" })
+          .expect(200),
+      );
+
+      expect(repriced.price).toBe("450.00");
+      expect(repriced.sampleTypeId).toBeNull();
+    });
+
+    it("cannot point a test at another laboratory's specimen type", async () => {
+      const betaType = dataOf<Record_>(
+        await request(httpServer(app))
+          .post("/api/v1/sample-types")
+          .set(auth(betaToken))
+          .send({ name: "Serum", code: "SER" })
+          .expect(201),
+      );
+
+      // 404, never 403 — a 403 would confirm the row exists.
+      await request(httpServer(app))
+        .post("/api/v1/tests")
+        .set(auth(token))
+        .send({ name: "Glucose", code: "GLU", sampleTypeId: betaType.id })
+        .expect(404);
+    });
+  });
+
   describe("reference ranges are versioned, never edited", () => {
     async function seedParameter(): Promise<{ testId: string; parameterId: string }> {
       const test = dataOf<Record_>(

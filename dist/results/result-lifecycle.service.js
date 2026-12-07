@@ -169,6 +169,19 @@ let ResultLifecycleService = class ResultLifecycleService {
             return;
         throw new ConflictException({ code: ApiErrorCode.CONFLICT, message: reason });
     }
+    assertVerifiable(sheet) {
+        if (sheet.linkedSampleCount > 0)
+            return;
+        if (sheet.orderItem.test?.requiresSpecimen === false)
+            return;
+        throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message: "No specimen was ever planned for this test, so there is nothing these results " +
+                "can have been measured from. They cannot be verified. Set a specimen type on the " +
+                "test under Master data → Tests, have the specimen planned, drawn and received, " +
+                "and report the result against it.",
+        });
+    }
     assertAmendable(sheet) {
         if (sheet.order.status === "CANCELLED") {
             throw new ConflictException({
@@ -207,6 +220,7 @@ let ResultLifecycleService = class ResultLifecycleService {
     async verify(context, orderItemId) {
         await this.dataSource.transaction(async (manager) => {
             const sheet = await this.loadSheet(context, orderItemId, null, manager);
+            this.assertVerifiable(sheet);
             const spec = DISCIPLINES[sheet.resultType];
             const awaiting = await manager.query(`
           SELECT "id", "entered_by" FROM "${spec.table}"

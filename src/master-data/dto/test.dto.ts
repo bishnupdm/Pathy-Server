@@ -111,10 +111,21 @@ export class UpdateTestDto {
   code?: string;
 
   @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
-  @IsOptional() @IsUUID() departmentId?: string;
+
+  /**
+   * The three tenant-owned references, each nullable on the wire.
+   *
+   * `null` is how a caller **clears** one, and the drawer relies on it:
+   * omitting a field has to mean "leave it alone", so there would otherwise
+   * be no way to unset a department or a specimen type once set.
+   * `@IsOptional()` skips validation for `null` as well as `undefined`,
+   * which is what makes the pair expressible — and the type says so rather
+   * than claiming a `string` the request may not have sent.
+   */
+  @IsOptional() @IsUUID() departmentId?: string | null;
   @IsOptional() @IsBoolean() @Transform(bool) requiresSpecimen?: boolean;
-  @IsOptional() @IsUUID() sampleTypeId?: string;
-  @IsOptional() @IsUUID() containerId?: string;
+  @IsOptional() @IsUUID() sampleTypeId?: string | null;
+  @IsOptional() @IsUUID() containerId?: string | null;
   @IsOptional() @IsNumberString({}, { message: "price must be a decimal amount" }) price?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) turnaroundTime?: number;
   @IsOptional() @IsIn(RESULT_TYPES) resultType?: ResultType;

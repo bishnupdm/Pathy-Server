@@ -17,7 +17,8 @@
     "user:create": "nest build && node dist/scripts/create-user.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tenant:create": "nest build && node dist/scripts/create-tenant.js"
+    "tenant:create": "nest build && node dist/scripts/create-tenant.js",
+    "specimens:plan": "nest build && node dist/scripts/plan-specimens.js"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.3",
@@ -56,5 +57,5 @@
     "typescript-eslint": "^8",
     "vitest": "^5.0.1"
   },
-  "description": "Lab Management System — NestJS API (modular monolith)"
+  "description": "Lab Management System \u2014 NestJS API (modular monolith)"
 }

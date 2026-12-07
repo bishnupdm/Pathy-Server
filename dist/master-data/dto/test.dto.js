@@ -138,7 +138,7 @@ __decorate([
 __decorate([
     IsOptional(),
     IsUUID(),
-    __metadata("design:type", String)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "departmentId", void 0);
 __decorate([
     IsOptional(),
@@ -149,12 +149,12 @@ __decorate([
 __decorate([
     IsOptional(),
     IsUUID(),
-    __metadata("design:type", String)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "sampleTypeId", void 0);
 __decorate([
     IsOptional(),
     IsUUID(),
-    __metadata("design:type", String)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "containerId", void 0);
 __decorate([
     IsOptional(),

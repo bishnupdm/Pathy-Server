@@ -451,6 +451,137 @@ describe("verification", () => {
 
   // ------------------------------------------------- separation of duties
 
+  /**
+   * A result can only be signed if a specimen ever reached the laboratory —
+   * `ResultLifecycleService.assertVerifiable`.
+   *
+   * `assertEnterable` shuts the entry screen, which stops a *new* value
+   * being stated for a patient from whom nothing was taken. It does nothing
+   * for rows already past entry, and rows like that exist: the catalogue
+   * this was found in had all eighty of its tests unconfigured, so the
+   * planner's old silent skip planned no tubes for three orders and three
+   * values were entered and submitted against them. Verification asked
+   * nothing about the specimen, so those three sat one click from a
+   * released report.
+   *
+   * The state cannot be reached through the API any more, so these tests
+   * manufacture it the way history did — by taking the specimen away from a
+   * submitted sheet.
+   */
+  describe("a result with no specimen behind it cannot be signed", () => {
+    /**
+     * Strand a submitted result the way history did: no specimen links, and
+     * a result naming no specimen.
+     *
+     * The two statements have to be in this order, and the reason is worth
+     * recording: `fk_results_sample_item` is `ON DELETE RESTRICT`, so the
+     * links cannot disappear from underneath a result that names one. That
+     * is exactly why the stranded rows in the field carry
+     * `results.sample_id IS NULL` rather than a dangling reference — there
+     * was no specimen to resolve when the value was written, because the
+     * planner's old silent skip had planned none.
+     */
+    const unlinkSpecimens = async (line: string) => {
+      await dataSource.query(`UPDATE "results" SET "sample_id" = NULL WHERE "order_item_id" = $1`, [
+        line,
+      ]);
+      await dataSource.query(`DELETE FROM "sample_items" WHERE "order_item_id" = $1`, [line]);
+    };
+
+    it("refuses to verify a sheet whose line never had a specimen planned", async () => {
+      const order = await orderAndReceive([liver.id]);
+      const line = lineFor(order, liver);
+      await submit(line, [{ testParameterId: totalProtein.id, value: "7.0" }]);
+
+      await unlinkSpecimens(line);
+
+      const refused = await act(line, "verify", {}, verifierToken, 409);
+      expect(errorOf(refused).message).toContain("No specimen was ever planned");
+
+      // And it is still SUBMITTED, so nothing was half-signed.
+      expect(rowFor(await sheetOf(line), totalProtein).result?.status).toBe("SUBMITTED");
+    });
+
+    it("refuses to verify when a specimen is planned but has never been received", async () => {
+      // What re-planning the historical orders produces: a PENDING tube
+      // where there was none. A guard that only counted linked samples
+      // would be satisfied by that repair, which is why the question is
+      // reception rather than existence.
+      const order = await orderAndReceive([liver.id]);
+      const line = lineFor(order, liver);
+      await submit(line, [{ testParameterId: totalProtein.id, value: "7.0" }]);
+
+      await dataSource.query(
+        `UPDATE "samples"
+            SET "status" = 'COLLECTED', "received_at" = NULL
+          WHERE "order_id" = $1`,
+        [order.id],
+      );
+
+      const refused = await act(line, "verify", {}, verifierToken, 409);
+      expect(errorOf(refused).message).toContain("reached the laboratory");
+    });
+
+    it("still signs a sheet whose specimen was rejected after it was reported", async () => {
+      // The case the guard must not strand. A tube can be refused after its
+      // result was submitted, and the finding was correctly made from a
+      // specimen the laboratory did hold — `received_at` survives the
+      // rejection, which is exactly why it is the column asked.
+      const order = await orderAndReceive([liver.id]);
+      const line = lineFor(order, liver);
+      await submit(line, [{ testParameterId: totalProtein.id, value: "7.0" }]);
+
+      const samples = dataOf<SampleRow[]>(
+        await request(httpServer(app))
+          .get(`/api/v1/orders/${order.id}/samples`)
+          .set(auth(token))
+          .expect(200),
+      );
+
+      await request(httpServer(app))
+        .post(`/api/v1/samples/${samples[0]?.id ?? ""}/reject`)
+        .set(auth(token))
+        .send({ reason: "Haemolysed on arrival at the bench." })
+        .expect(200);
+
+      await act(line, "verify", {}, verifierToken, 200);
+      expect(rowFor(await sheetOf(line), totalProtein).result?.status).toBe("VERIFIED");
+    });
+
+    it("signs a test declared as needing no specimen, which never has one", async () => {
+      // `requires_specimen = false` is a statement, and this is the one
+      // thing it has to keep meaning: no tube, no block, at entry or at
+      // signature.
+      const fee = await dataSource.getRepository(LabTest).save({
+        tenantId: alpha.tenant.id,
+        departmentId: alpha.department.id,
+        name: "Consultation",
+        code: "CONS",
+        price: "300.00",
+        requiresSpecimen: false,
+        sampleTypeId: null,
+        resultType: "QUANTITATIVE" as const,
+        status: "ACTIVE" as const,
+        version: 1,
+      });
+      const reading = await seedParameter(fee, "Reading", "RDG", 1);
+
+      const order = dataOf<OrderRow>(
+        await request(httpServer(app))
+          .post("/api/v1/orders")
+          .set(auth(token))
+          .send({ visitId, items: [{ testId: fee.id }] })
+          .expect(201),
+      );
+      const line = lineFor(order, fee);
+
+      await submit(line, [{ testParameterId: reading.id, value: "1.0" }]);
+      await act(line, "verify", {}, verifierToken, 200);
+
+      expect(rowFor(await sheetOf(line), reading).result?.status).toBe("VERIFIED");
+    });
+  });
+
   describe("separation of duties", () => {
     /** The phase's completion criterion, in one test. */
     it("refuses to let the person who entered a result verify it", async () => {
