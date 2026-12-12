@@ -363,3 +363,119 @@ export type ResultFlag = (typeof RESULT_FLAGS)[number];
 
 /** The two flags that require an acknowledgement record before release. */
 export const CRITICAL_FLAGS: readonly ResultFlag[] = ["CRITICAL_LOW", "CRITICAL_HIGH"];
+
+/**
+ * How an external laboratory returns its report (docs/PHASES.md Phase 19).
+ *
+ * **Inferred, not documented** — no phase named this module, so no document
+ * named its value set. These are the five ways a reference laboratory
+ * actually hands a result back, and the column exists so the person chasing
+ * an overdue referral knows where to look for it rather than guessing.
+ *
+ * It describes how the *external* laboratory delivers to **us**. It is
+ * deliberately not `DELIVERY_CHANNELS`, which is how **we** deliver to a
+ * patient: that set carries `COUNTER` and `WHATSAPP`, neither of which is a
+ * way a laboratory transmits a report to another laboratory, and sharing one
+ * set would let a referral claim it arrives at a counter.
+ */
+export const EXTERNAL_REPORT_METHODS = [
+  "PORTAL",
+  "EMAIL",
+  "COURIER",
+  "HAND_DELIVERY",
+  "OTHER",
+] as const;
+export type ExternalReportMethod = (typeof EXTERNAL_REPORT_METHODS)[number];
+
+/**
+ * Where an outsourced test has got to (docs/PHASES.md Phase 19).
+ *
+ * **Logistics only, and that is the whole point.** The brief this module was
+ * built from proposed a lifecycle ending `Under internal verification →
+ * Verified → Completed`, and the first two of those already exist as
+ * `RESULT_STATUSES` on the result itself, owned by `ResultLifecycleService`.
+ * Storing them again here would create two records claiming to say whether a
+ * finding is signed — and the one a report reads would not be the one a
+ * referral screen shows. So this set says where the *specimen and the paper*
+ * are, and the clinical state is read from `order_item_results` beside it.
+ *
+ * This is the same separation the brief itself asks for one level up ("do
+ * not combine external referral status with the original order status"),
+ * applied once more: an order can be `IN_PROGRESS` while one of its tests is
+ * `DISPATCHED` and another is already `COMPLETED`.
+ *
+ * `DRAFT` is a referral somebody has begun and not committed to.
+ * `AWAITING_DISPATCH` is committed and waiting for a consignment —
+ * reachable only once a specimen has been received, because a laboratory
+ * cannot send what it does not hold (see `ReferralLifecycleService`).
+ * `ACKNOWLEDGED` is the external laboratory confirming arrival, which is
+ * distinct from `DISPATCHED`: a consignment that left here and was never
+ * acknowledged is the one worth telephoning about.
+ * `REJECTED` is the external laboratory refusing the specimen, and is
+ * terminal — a fresh referral replaces it, exactly as a rejected sample is
+ * replaced rather than revived.
+ *
+ * All nine values exist from the first migration even though Stage 2 cannot
+ * reach four of them. `RESULT_STATUSES` records the reason: a CHECK
+ * constraint widened later is a migration over live rows.
+ *
+ * Business status only, never synchronisation status (docs/PRD.md §16).
+ */
+export const REFERRAL_STATUSES = [
+  "DRAFT",
+  "AWAITING_DISPATCH",
+  "DISPATCHED",
+  "ACKNOWLEDGED",
+  "PROCESSING",
+  "RESULT_RECEIVED",
+  "COMPLETED",
+  "REJECTED",
+  "CANCELLED",
+] as const;
+export type ReferralStatus = (typeof REFERRAL_STATUSES)[number];
+
+/**
+ * What happened to a referral (docs/PHASES.md Phase 19).
+ *
+ * Modelled on `SAMPLE_EVENT_TYPES`: one value per transition, plus the
+ * creation that starts the history. Three values do **not** mirror a status,
+ * and they are why this table exists rather than a status column alone —
+ * `FOLLOW_UP` is somebody having telephoned, `DELAY_NOTED` is the external
+ * laboratory saying why it is late, and `COST_UPDATED` is the invoice
+ * arriving for less than was quoted. None changes where the referral is;
+ * all three are what the person chasing it needs to read.
+ */
+export const REFERRAL_EVENT_TYPES = [
+  "CREATED",
+  "DISPATCHED",
+  "ACKNOWLEDGED",
+  "PROCESSING",
+  "RESULT_RECEIVED",
+  "COMPLETED",
+  "REJECTED",
+  "CANCELLED",
+  "FOLLOW_UP",
+  "DELAY_NOTED",
+  "COST_UPDATED",
+] as const;
+export type ReferralEventType = (typeof REFERRAL_EVENT_TYPES)[number];
+
+/**
+ * What this laboratory owes the external one (docs/PHASES.md Phase 19).
+ *
+ * Deliberately **not** `INVOICE_STATUSES`. That set is derived from money by
+ * the database — `paid_amount` decides it and a CHECK constraint refuses any
+ * row where the two disagree — because an invoice this laboratory issues is
+ * settled by payments it records. This is the other direction: a supplier's
+ * bill, settled outside this system by a bank transfer nobody keys in here,
+ * so it is a state somebody *states* rather than one arithmetic produces.
+ * Sharing the invoice set would imply a `payments` ledger behind it that
+ * does not exist.
+ *
+ * `PENDING` is work sent with no bill yet. `PAYABLE` is a bill received and
+ * agreed. `DISPUTED` is one received and not agreed, which is the state a
+ * monthly reconciliation actually turns up and which `PENDING` cannot
+ * express.
+ */
+export const REFERRAL_COST_STATUSES = ["PENDING", "PAYABLE", "PAID", "DISPUTED"] as const;
+export type ReferralCostStatus = (typeof REFERRAL_COST_STATUSES)[number];

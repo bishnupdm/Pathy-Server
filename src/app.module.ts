@@ -8,6 +8,7 @@ import { MembersModule } from "./members/members.module.js";
 import { DashboardModule } from "./dashboard/dashboard.module.js";
 import { appConfigModule } from "./config/configuration.js";
 import { DatabaseModule } from "./database/database.module.js";
+import { ExternalLabsModule } from "./external-labs/external-labs.module.js";
 import { FeaturesModule } from "./common/features/features.module.js";
 import { FilesModule } from "./files/files.module.js";
 import { MasterDataModule } from "./master-data/master-data.module.js";
@@ -62,6 +63,14 @@ import { VisitsModule } from "./visits/visits.module.js";
  * — and reaches orders, order items and samples through repositories, so it
  * adds no cycle. Nothing imports it back.
  *
+ * `ExternalLabsModule` (Phase 19) imports `MasterDataModule` for
+ * `CatalogueService` and `NumberingModule` for the referral number, and
+ * reaches orders, order items, samples, patients, visits and the
+ * `order_item_results` view through repositories — so it adds no cycle, and
+ * nothing imports it back. It writes no table any other module owns: an
+ * outsourced test produces an ordinary result, moved by
+ * `ResultLifecycleService` like any other.
+ *
  * `DashboardModule` is last and imports nothing. It owns no tables and only
  * aggregates records the modules above govern, reaching them through
  * tenant-scoped repositories — so it depends on no module and nothing
@@ -88,6 +97,7 @@ import { VisitsModule } from "./visits/visits.module.js";
     ResultsModule,
     FilesModule,
     ReportsModule,
+    ExternalLabsModule,
     DashboardModule,
   ],
 })

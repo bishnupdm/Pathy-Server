@@ -10,6 +10,8 @@ export const NumberScope = {
   PAYMENT: "PAYMENT",
   SAMPLE: "SAMPLE",
   REPORT: "REPORT",
+  REFERRAL: "REFERRAL",
+  DISPATCH: "DISPATCH",
 } as const;
 
 export type NumberScope = (typeof NumberScope)[keyof typeof NumberScope];
@@ -33,6 +35,14 @@ const PREFIX: Record<NumberScope, string> = {
   // "REP" rather than "R", which is a keystroke away from "RCP" in a column
   // of identifiers a receptionist reads aloud over a telephone.
   REPORT: "REP",
+  // Unpartitioned, like SAMPLE and for the same reason: a referral number
+  // is quoted back by an external laboratory that has no idea which of our
+  // branches sent the specimen, and two branches issuing
+  // "REF-2026-000001" would collide the moment one of them telephoned.
+  REFERRAL: "REF",
+  // A consignment handed to a courier. "DSP" rather than "D", which reads
+  // as nothing in particular on a manifest.
+  DISPATCH: "DSP",
 };
 
 /** Zero padding. Six digits is a million a year per counter. */

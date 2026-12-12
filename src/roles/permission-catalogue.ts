@@ -83,6 +83,39 @@ export const PERMISSION_CATALOGUE: readonly PermissionDefinition[] = [
   { code: "payment:create", description: "Record payments" },
   { code: "payment:refund", description: "Issue refunds" },
 
+  // --- External laboratories (docs/PHASES.md Phase 19) ---------------------
+  //
+  // Ten codes, and two codes that are deliberately **absent**. There is no
+  // `external_result:enter` and no `external_result:verify`: an externally
+  // performed test produces an ordinary result, entered on the ordinary
+  // sheet and signed under `result:verify`. A second verification code
+  // would be a second answer to "who may sign this finding", and the rule
+  // that a result is never verified by whoever entered it has to hold
+  // whoever performed the test.
+  //
+  // `externallab:*` follows the `masterdata:*` shape — read and manage —
+  // because an external laboratory and its test mappings are configuration.
+  // The referral codes are granular because the acts are genuinely held by
+  // different people: a technician raises and dispatches, a receptionist
+  // records what came back, and an accountant reconciles the bill without
+  // needing to see either.
+  { code: "externallab:read", description: "View external laboratories and their test mappings" },
+  {
+    code: "externallab:manage",
+    description: "Create, change and retire external laboratories and their test mappings",
+  },
+  { code: "referral:read", description: "View external referrals" },
+  { code: "referral:create", description: "Refer a test to an external laboratory" },
+  { code: "referral:update", description: "Update a referral and record follow-up" },
+  { code: "referral:dispatch", description: "Dispatch specimens to an external laboratory" },
+  { code: "referral:receive", description: "Record results received from an external laboratory" },
+  { code: "referral:cancel", description: "Cancel an external referral" },
+  // Separate from the referral codes on purpose: what the laboratory paid
+  // for an outsourced test is commercially sensitive and is nobody's
+  // business at the bench.
+  { code: "externalcost:read", description: "View external laboratory costs" },
+  { code: "externalcost:manage", description: "Record external laboratory costs and settlement" },
+
   // --- Oversight -----------------------------------------------------------
   { code: "dashboard:read", description: "View operational dashboards" },
   { code: "audit:read", description: "View the audit trail" },
@@ -139,6 +172,12 @@ export const DEFAULT_ROLES: readonly {
       "billing:read",
       "payment:read",
       "dashboard:read",
+      // Oversight of what has been sent out and what it cost: a branch
+      // manager chases the overdue referral and reconciles the bill.
+      "externallab:read",
+      "referral:read",
+      "referral:update",
+      "externalcost:read",
     ],
   },
   {
@@ -162,6 +201,10 @@ export const DEFAULT_ROLES: readonly {
       // Handing a released report over at the counter is front-desk work.
       "report:read",
       "report:deliver",
+      // The front desk is where an external laboratory's envelope arrives.
+      "externallab:read",
+      "referral:read",
+      "referral:receive",
     ],
   },
   {
@@ -189,6 +232,14 @@ export const DEFAULT_ROLES: readonly {
       "result:read",
       "result:enter",
       "result:submit",
+      // Deciding that a test cannot be run here, and sending it out, is
+      // bench work. The cost codes are deliberately not granted.
+      "externallab:read",
+      "referral:read",
+      "referral:create",
+      "referral:update",
+      "referral:dispatch",
+      "referral:cancel",
     ],
   },
   {
@@ -205,6 +256,10 @@ export const DEFAULT_ROLES: readonly {
       "report:generate",
       "report:release",
       "report:deliver",
+      // A verifier signing an outsourced finding has to be able to see
+      // which laboratory produced it and read the report they sent.
+      "externallab:read",
+      "referral:read",
     ],
   },
   {
@@ -219,6 +274,11 @@ export const DEFAULT_ROLES: readonly {
       "payment:create",
       "payment:refund",
       "dashboard:read",
+      // Outsourced cost is a payable, which is this role's work. It carries
+      // no referral:create — an accountant does not decide what is sent out.
+      "referral:read",
+      "externalcost:read",
+      "externalcost:manage",
     ],
   },
   {
