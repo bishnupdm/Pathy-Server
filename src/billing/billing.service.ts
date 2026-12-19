@@ -129,6 +129,9 @@ export class BillingService {
       // column is an instant, so a plain `<=` would exclude that morning.
       builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
     }
+    if (query.doctorId) {
+      builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
+    }
     if (query.search) {
       builder.andWhere(
         "(invoice.invoiceNumber ILIKE :search" +
@@ -638,11 +641,17 @@ export class BillingService {
   // --------------------------------------------------------------- plumbing
 
   /**
-   * An invoice with the order it bills and the patient that order is for.
+   * An invoice with the order it bills, the patient that order is for, and
+   * the visit's referring doctor.
    *
    * The patient is joined in because every billing screen shows one: an
    * invoice number on its own tells a cashier nothing about who is standing
    * in front of them (docs/DESIGN.md §37).
+   *
+   * The doctor comes by way of `order.visit` rather than a column of its
+   * own: "referred by" is a property of the visit, not of the order or the
+   * invoice, exactly as `visits/page.tsx` already reads it. Left-joined
+   * because a visit may name none.
    */
   private invoiceQuery(context: TenantContext): SelectQueryBuilder<Invoice> {
     return this.repositories
@@ -650,6 +659,8 @@ export class BillingService {
       .createQueryBuilder("invoice")
       .leftJoinAndSelect("invoice.order", "order")
       .leftJoinAndSelect("order.patient", "patient")
+      .leftJoinAndSelect("order.visit", "visit")
+      .leftJoinAndSelect("visit.doctor", "doctor")
       .leftJoinAndSelect("invoice.branch", "branch")
       .andWhere("invoice.branchId IN (:...authorizedBranches)", {
         authorizedBranches: context.authorizedBranchIds,

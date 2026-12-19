@@ -129,10 +129,15 @@ describe("billing", () => {
       version: 1,
     });
 
-  /** A patient, a visit and an order, through the API the way a branch does it. */
+  /**
+   * A patient, a visit and an order, through the API the way a branch does
+   * it. `doctorId` is optional and threads onto the visit — the referrer is
+   * a property of the visit, never of the order or the invoice it bills.
+   */
   const placeOrder = async (
     t: string,
     lines: readonly Record<string, unknown>[],
+    doctorId?: string,
   ): Promise<{ id: string; netAmount: string; totalAmount: string; discountAmount: string }> => {
     const patient = await request(httpServer(app))
       .post("/api/v1/patients")
@@ -143,7 +148,7 @@ describe("billing", () => {
     const visit = await request(httpServer(app))
       .post("/api/v1/visits")
       .set(auth(t))
-      .send({ patientId: dataOf<{ id: string }>(patient).id })
+      .send({ patientId: dataOf<{ id: string }>(patient).id, ...(doctorId ? { doctorId } : {}) })
       .expect(201);
 
     const order = await request(httpServer(app))
@@ -991,6 +996,30 @@ describe("billing", () => {
         .query({ status: "ALL", pageSize: 5000 })
         .set(auth(token))
         .expect(400);
+    });
+
+    it("filters by the referring doctor, read off the visit rather than the order", async () => {
+      const doctor = await request(httpServer(app))
+        .post("/api/v1/doctors")
+        .set(auth(token))
+        .send({ name: "Dr. Referrer" })
+        .expect(201);
+      const doctorId = dataOf<{ id: string }>(doctor).id;
+
+      const referred = await placeOrder(token, [{ testId: cbc.id }], doctorId);
+      const referredInvoice = await raiseInvoice({ orderId: referred.id });
+      // `orderId` from `beforeEach` names no doctor at all.
+      const walkInInvoice = await raiseInvoice({ orderId });
+
+      const response = await request(httpServer(app))
+        .get("/api/v1/invoices")
+        .query({ status: "ALL", doctorId })
+        .set(auth(token))
+        .expect(200);
+      const rows = dataOf<InvoiceRow[]>(response);
+
+      expect(rows.map((row) => row.id)).toEqual([referredInvoice.id]);
+      expect(rows.map((row) => row.id)).not.toContain(walkInInvoice.id);
     });
   });
 });

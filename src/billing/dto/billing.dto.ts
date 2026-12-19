@@ -125,6 +125,13 @@ export class InvoiceQueryDto extends PaginationQueryDto {
   /** Inclusive calendar-date bounds on when the invoice was raised. */
   @IsOptional() @IsDateString({ strict: true }) from?: string;
   @IsOptional() @IsDateString({ strict: true }) to?: string;
+
+  /**
+   * The referring doctor — `visits.doctor_id`, not a column of the invoice
+   * or the order it bills. An invoice has no referrer of its own; it bills
+   * an order, which was placed on a visit, which names one or none.
+   */
+  @IsOptional() @IsUUID("4") doctorId?: string;
 }
 
 export class PaymentQueryDto extends PaginationQueryDto {
