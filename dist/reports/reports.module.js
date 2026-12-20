@@ -17,6 +17,8 @@ import { EmailChannel } from "./delivery/email.channel.js";
 import { ReportLinkService } from "./delivery/report-link.service.js";
 import { WhatsAppChannel } from "./delivery/whatsapp.channel.js";
 import { ReportLifecycleService } from "./report-lifecycle.service.js";
+import { ReportRegisterController } from "./report-register.controller.js";
+import { ReportRegisterService } from "./report-register.service.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
 import { OrderReportController, ReportLifecycleController, ReportsController, } from "./reports.controller.js";
@@ -29,6 +31,7 @@ ReportsModule = __decorate([
         controllers: [
             ReportsController,
             ReportLifecycleController,
+            ReportRegisterController,
             OrderReportController,
             ReportDeliveryController,
             DeliveriesController,
@@ -39,6 +42,7 @@ ReportsModule = __decorate([
             ReportHtmlService,
             ReportsService,
             ReportLifecycleService,
+            ReportRegisterService,
             DeliveryService,
             DeliveryWorkerService,
             ReportLinkService,
@@ -60,6 +64,7 @@ ReportsModule = __decorate([
             ReportHtmlService,
             ReportsService,
             ReportLifecycleService,
+            ReportRegisterService,
             DeliveryService,
             DeliveryWorkerService,
         ],
