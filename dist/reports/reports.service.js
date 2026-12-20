@@ -13,7 +13,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 import { Inject, Injectable } from "@nestjs/common";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
-import { PDF_RENDERER } from "./pdf-renderer.js";
+import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 const PREVIEW_WATERMARK = "PREVIEW";
 let ReportsService = class ReportsService {
     documents;

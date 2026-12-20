@@ -8,14 +8,18 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  Res,
 } from "@nestjs/common";
+import type { Response } from "express";
 
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { BillingService } from "./billing.service.js";
+import { BillService } from "./document/bill.service.js";
 import {
+  BillRenderQueryDto,
   CreateInvoiceDto,
   CreatePaymentDto,
   InvoiceQueryDto,
@@ -43,7 +47,10 @@ import {
  */
 @Controller({ path: "invoices", version: "1" })
 export class InvoicesController {
-  constructor(private readonly billing: BillingService) {}
+  constructor(
+    private readonly billing: BillingService,
+    private readonly bills: BillService,
+  ) {}
 
   @RequirePermissions("billing:read")
   @Get()
@@ -95,6 +102,59 @@ export class InvoicesController {
   @HttpCode(HttpStatus.OK)
   cancel(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
     return this.billing.cancelInvoice(tenant, id);
+  }
+
+  /**
+   * The bill document, as data
+   * (docs/API.md §21, docs/UI_IMPLEMENTATION_PLAN.md §T.5).
+   *
+   * The same model the PDF is rendered from, as JSON — so the screen can
+   * show the patient's copy without waiting for a browser to lay it out,
+   * and so a failure in rendering can be told apart from a failure in
+   * assembling. That is also what makes the preview and the paper one
+   * document rather than two (§T.7 note 1).
+   *
+   * `billing:read` and nothing more: it says what is already on the invoice
+   * screen, arranged for paper. The payment lines it carries are the
+   * invoice's own `paid_amount` broken out, which that grant already
+   * covers — a caller who may see the total may see what made it up.
+   */
+  @RequirePermissions("billing:read")
+  @Get(":id/bill")
+  bill(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.bills.document(tenant, id);
+  }
+
+  /**
+   * The rendered bill.
+   *
+   * Bypasses the `{ data }` envelope: it answers with bytes. `inline` so a
+   * browser shows it rather than downloading it — somebody at a counter is
+   * about to press print.
+   *
+   * The headers are set on the response rather than declared on the route,
+   * so a refusal is not labelled `application/pdf`. Never cached: the
+   * figures move as payments are recorded, and a stale bill is one that
+   * states a balance already settled.
+   */
+  @RequirePermissions("billing:read")
+  @Get(":id/bill.pdf")
+  async billPdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Query() query: BillRenderQueryDto,
+    @Res() response: Response,
+  ) {
+    const invoice = await this.billing.findInvoice(tenant, id);
+    const pdf = await this.bills.pdfFor(tenant, id, query.pageSize);
+
+    response
+      .status(HttpStatus.OK)
+      .setHeader("Content-Type", "application/pdf")
+      .setHeader("Content-Length", String(pdf.length))
+      .setHeader("Cache-Control", "no-store")
+      .setHeader("Content-Disposition", `inline; filename="bill-${invoice.invoiceNumber}.pdf"`)
+      .send(pdf);
   }
 }
 

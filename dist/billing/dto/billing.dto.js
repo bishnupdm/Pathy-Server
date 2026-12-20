@@ -82,6 +82,7 @@ export class InvoiceQueryDto extends PaginationQueryDto {
     status;
     from;
     to;
+    doctorId;
 }
 __decorate([
     IsOptional(),
@@ -113,6 +114,11 @@ __decorate([
     IsDateString({ strict: true }),
     __metadata("design:type", String)
 ], InvoiceQueryDto.prototype, "to", void 0);
+__decorate([
+    IsOptional(),
+    IsUUID("4"),
+    __metadata("design:type", String)
+], InvoiceQueryDto.prototype, "doctorId", void 0);
 export class PaymentQueryDto extends PaginationQueryDto {
     invoiceId;
     branchId;
@@ -151,4 +157,13 @@ __decorate([
     IsDateString({ strict: true }),
     __metadata("design:type", String)
 ], PaymentQueryDto.prototype, "to", void 0);
+export const BILL_PAGE_SIZES = ["A5", "A4"];
+export class BillRenderQueryDto {
+    pageSize;
+}
+__decorate([
+    IsOptional(),
+    IsIn([...BILL_PAGE_SIZES]),
+    __metadata("design:type", String)
+], BillRenderQueryDto.prototype, "pageSize", void 0);
 //# sourceMappingURL=billing.dto.js.map

@@ -144,3 +144,32 @@ export class PaymentQueryDto extends PaginationQueryDto {
   @IsOptional() @IsDateString({ strict: true }) from?: string;
   @IsOptional() @IsDateString({ strict: true }) to?: string;
 }
+
+/**
+ * The stock a bill is being printed on
+ * (docs/UI_IMPLEMENTATION_PLAN.md §T.5).
+ *
+ * ## Why this is a query parameter and not a setting
+ *
+ * The stock in the tray is a property of **the printer at that counter**,
+ * not of the laboratory and not of the invoice. Two desks in one branch
+ * routinely have different paper, so a stored per-branch value would be
+ * wrong for one of them and a per-user one would follow a cashier to a
+ * machine it does not describe.
+ *
+ * So the browser remembers what the machine in front of it is loaded with
+ * and says so on each request. The default is A5, which is what the layout
+ * is designed around.
+ *
+ * Portrait only. A bill in landscape is not something anybody asks for, and
+ * an orientation control that nobody turns is a control that makes a screen
+ * look configurable rather than being configurable.
+ */
+export const BILL_PAGE_SIZES = ["A5", "A4"] as const;
+export type BillPageSize = (typeof BILL_PAGE_SIZES)[number];
+
+export class BillRenderQueryDto {
+  @IsOptional()
+  @IsIn([...BILL_PAGE_SIZES])
+  pageSize?: BillPageSize;
+}

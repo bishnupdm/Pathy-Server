@@ -55,6 +55,9 @@ let BillingService = class BillingService {
         if (query.to) {
             builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
         }
+        if (query.doctorId) {
+            builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
+        }
         if (query.search) {
             builder.andWhere("(invoice.invoiceNumber ILIKE :search" +
                 " OR order.orderNumber ILIKE :search" +
@@ -179,6 +182,8 @@ let BillingService = class BillingService {
             .createQueryBuilder("payment")
             .leftJoinAndSelect("payment.invoice", "invoice")
             .leftJoinAndSelect("payment.branch", "branch")
+            .leftJoin("payment.createdByUser", "receivedBy")
+            .addSelect(["receivedBy.id", "receivedBy.name"])
             .andWhere("payment.branchId IN (:...authorizedBranches)", {
             authorizedBranches: context.authorizedBranchIds,
         })
@@ -215,6 +220,8 @@ let BillingService = class BillingService {
             .createQueryBuilder("payment")
             .leftJoinAndSelect("payment.invoice", "invoice")
             .leftJoinAndSelect("payment.branch", "branch")
+            .leftJoin("payment.createdByUser", "receivedBy")
+            .addSelect(["receivedBy.id", "receivedBy.name"])
             .andWhere("payment.id = :id", { id })
             .getOne();
         if (!payment) {
@@ -337,6 +344,8 @@ let BillingService = class BillingService {
             .createQueryBuilder("invoice")
             .leftJoinAndSelect("invoice.order", "order")
             .leftJoinAndSelect("order.patient", "patient")
+            .leftJoinAndSelect("order.visit", "visit")
+            .leftJoinAndSelect("visit.doctor", "doctor")
             .leftJoinAndSelect("invoice.branch", "branch")
             .andWhere("invoice.branchId IN (:...authorizedBranches)", {
             authorizedBranches: context.authorizedBranchIds,

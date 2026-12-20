@@ -370,6 +370,12 @@ export class BillingService {
       .createQueryBuilder("payment")
       .leftJoinAndSelect("payment.invoice", "invoice")
       .leftJoinAndSelect("payment.branch", "branch")
+      // Who took the money (§T.3 B-21). A plain `leftJoin` with an explicit
+      // column list rather than `leftJoinAndSelect`: that one selects every
+      // column of `users`, and `password_hash` is one of them. The two
+      // columns named here are the two a receipt prints.
+      .leftJoin("payment.createdByUser", "receivedBy")
+      .addSelect(["receivedBy.id", "receivedBy.name"])
       .andWhere("payment.branchId IN (:...authorizedBranches)", {
         authorizedBranches: context.authorizedBranchIds,
       })
@@ -414,6 +420,12 @@ export class BillingService {
       .createQueryBuilder("payment")
       .leftJoinAndSelect("payment.invoice", "invoice")
       .leftJoinAndSelect("payment.branch", "branch")
+      // Who took the money (§T.3 B-21). A plain `leftJoin` with an explicit
+      // column list rather than `leftJoinAndSelect`: that one selects every
+      // column of `users`, and `password_hash` is one of them. The two
+      // columns named here are the two a receipt prints.
+      .leftJoin("payment.createdByUser", "receivedBy")
+      .addSelect(["receivedBy.id", "receivedBy.name"])
       .andWhere("payment.id = :id", { id })
       .getOne();
 

@@ -32,4 +32,36 @@ export const RESULT_STATUSES = [
 ];
 export const RESULT_FLAGS = ["NORMAL", "LOW", "HIGH", "CRITICAL_LOW", "CRITICAL_HIGH"];
 export const CRITICAL_FLAGS = ["CRITICAL_LOW", "CRITICAL_HIGH"];
+export const EXTERNAL_REPORT_METHODS = [
+    "PORTAL",
+    "EMAIL",
+    "COURIER",
+    "HAND_DELIVERY",
+    "OTHER",
+];
+export const REFERRAL_STATUSES = [
+    "DRAFT",
+    "AWAITING_DISPATCH",
+    "DISPATCHED",
+    "ACKNOWLEDGED",
+    "PROCESSING",
+    "RESULT_RECEIVED",
+    "COMPLETED",
+    "REJECTED",
+    "CANCELLED",
+];
+export const REFERRAL_EVENT_TYPES = [
+    "CREATED",
+    "DISPATCHED",
+    "ACKNOWLEDGED",
+    "PROCESSING",
+    "RESULT_RECEIVED",
+    "COMPLETED",
+    "REJECTED",
+    "CANCELLED",
+    "FOLLOW_UP",
+    "DELAY_NOTED",
+    "COST_UPDATED",
+];
+export const REFERRAL_COST_STATUSES = ["PENDING", "PAYABLE", "PAID", "DISPUTED"];
 //# sourceMappingURL=status.js.map

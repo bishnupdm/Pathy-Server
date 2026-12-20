@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 
 import { FilesModule } from "../files/files.module.js";
+import { PdfModule } from "../pdf/pdf.module.js";
 import { NumberingModule } from "../numbering/numbering.module.js";
 import { CounterChannel } from "./delivery/counter.channel.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery/delivery-channel.js";
@@ -14,9 +15,7 @@ import { DeliveryService } from "./delivery/delivery.service.js";
 import { EmailChannel } from "./delivery/email.channel.js";
 import { ReportLinkService } from "./delivery/report-link.service.js";
 import { WhatsAppChannel } from "./delivery/whatsapp.channel.js";
-import { ChromiumPdfRenderer } from "./chromium-pdf.renderer.js";
 import { ReportLifecycleService } from "./report-lifecycle.service.js";
-import { PDF_RENDERER } from "./pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
 import {
@@ -35,9 +34,10 @@ import { ReportsService } from "./reports.service.js";
  * is reached through tenant-scoped repositories, so this module depends on
  * one other and nothing depends on it.
  *
- * The renderer is bound once here. `PDF_RENDERER` resolves to Chromium
- * today; a different engine is a different binding and nothing that
- * produces a report would know.
+ * The renderer comes from `PdfModule`. It was bound here until §T.5 gave
+ * the bill a document of its own: one Chromium is launched once and shared,
+ * and a second binding would have meant a second browser on a machine sized
+ * for one.
  *
  * Phase 12.2 added `ReportLifecycleService` and `NumberingModule` with it —
  * a report number comes from the same per-tenant counter every other
@@ -55,7 +55,7 @@ import { ReportsService } from "./reports.service.js";
  * repository, the same way it reads patients and orders.
  */
 @Module({
-  imports: [FilesModule, NumberingModule],
+  imports: [FilesModule, NumberingModule, PdfModule],
   controllers: [
     ReportsController,
     ReportLifecycleController,
@@ -69,8 +69,6 @@ import { ReportsService } from "./reports.service.js";
     ReportHtmlService,
     ReportsService,
     ReportLifecycleService,
-    ChromiumPdfRenderer,
-    { provide: PDF_RENDERER, useExisting: ChromiumPdfRenderer },
     // Delivery (Phase 12.3).
     DeliveryService,
     DeliveryWorkerService,

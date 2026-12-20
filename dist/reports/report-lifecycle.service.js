@@ -21,7 +21,7 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { DeliveryService } from "./delivery/delivery.service.js";
 import { ReportVersion } from "./entities/report-version.entity.js";
 import { Report } from "./entities/report.entity.js";
-import { PDF_RENDERER } from "./pdf-renderer.js";
+import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
 import { reportView } from "./report.view.js";

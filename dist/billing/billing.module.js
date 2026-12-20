@@ -5,17 +5,22 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
 import { Module } from "@nestjs/common";
+import { FilesModule } from "../files/files.module.js";
 import { NumberingModule } from "../numbering/numbering.module.js";
+import { PdfModule } from "../pdf/pdf.module.js";
 import { InvoicesController, PaymentsController } from "./billing.controller.js";
 import { BillingService } from "./billing.service.js";
+import { BillDocumentService } from "./document/bill-document.service.js";
+import { BillHtmlService } from "./document/bill-html.service.js";
+import { BillService } from "./document/bill.service.js";
 let BillingModule = class BillingModule {
 };
 BillingModule = __decorate([
     Module({
-        imports: [NumberingModule],
+        imports: [NumberingModule, FilesModule, PdfModule],
         controllers: [InvoicesController, PaymentsController],
-        providers: [BillingService],
-        exports: [BillingService],
+        providers: [BillingService, BillDocumentService, BillHtmlService, BillService],
+        exports: [BillingService, BillService],
     })
 ], BillingModule);
 export { BillingModule };

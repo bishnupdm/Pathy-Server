@@ -6,6 +6,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 import { Module } from "@nestjs/common";
 import { FilesModule } from "../files/files.module.js";
+import { PdfModule } from "../pdf/pdf.module.js";
 import { NumberingModule } from "../numbering/numbering.module.js";
 import { CounterChannel } from "./delivery/counter.channel.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery/delivery-channel.js";
@@ -15,9 +16,7 @@ import { DeliveryService } from "./delivery/delivery.service.js";
 import { EmailChannel } from "./delivery/email.channel.js";
 import { ReportLinkService } from "./delivery/report-link.service.js";
 import { WhatsAppChannel } from "./delivery/whatsapp.channel.js";
-import { ChromiumPdfRenderer } from "./chromium-pdf.renderer.js";
 import { ReportLifecycleService } from "./report-lifecycle.service.js";
-import { PDF_RENDERER } from "./pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
 import { OrderReportController, ReportLifecycleController, ReportsController, } from "./reports.controller.js";
@@ -26,7 +25,7 @@ let ReportsModule = class ReportsModule {
 };
 ReportsModule = __decorate([
     Module({
-        imports: [FilesModule, NumberingModule],
+        imports: [FilesModule, NumberingModule, PdfModule],
         controllers: [
             ReportsController,
             ReportLifecycleController,
@@ -40,8 +39,6 @@ ReportsModule = __decorate([
             ReportHtmlService,
             ReportsService,
             ReportLifecycleService,
-            ChromiumPdfRenderer,
-            { provide: PDF_RENDERER, useExisting: ChromiumPdfRenderer },
             DeliveryService,
             DeliveryWorkerService,
             ReportLinkService,

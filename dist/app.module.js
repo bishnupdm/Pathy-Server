@@ -13,6 +13,7 @@ import { MembersModule } from "./members/members.module.js";
 import { DashboardModule } from "./dashboard/dashboard.module.js";
 import { appConfigModule } from "./config/configuration.js";
 import { DatabaseModule } from "./database/database.module.js";
+import { ExternalLabsModule } from "./external-labs/external-labs.module.js";
 import { FeaturesModule } from "./common/features/features.module.js";
 import { FilesModule } from "./files/files.module.js";
 import { MasterDataModule } from "./master-data/master-data.module.js";
@@ -49,6 +50,7 @@ AppModule = __decorate([
             ResultsModule,
             FilesModule,
             ReportsModule,
+            ExternalLabsModule,
             DashboardModule,
         ],
     })

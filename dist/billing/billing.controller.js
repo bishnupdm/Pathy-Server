@@ -10,16 +10,19 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, } from "@nestjs/common";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import { BillingService } from "./billing.service.js";
-import { CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, } from "./dto/billing.dto.js";
+import { BillService } from "./document/bill.service.js";
+import { BillRenderQueryDto, CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, } from "./dto/billing.dto.js";
 let InvoicesController = class InvoicesController {
     billing;
-    constructor(billing) {
+    bills;
+    constructor(billing, bills) {
         this.billing = billing;
+        this.bills = bills;
     }
     async list(tenant, query) {
         const { rows, meta } = await this.billing.listInvoices(tenant, query);
@@ -41,6 +44,20 @@ let InvoicesController = class InvoicesController {
     }
     cancel(tenant, id) {
         return this.billing.cancelInvoice(tenant, id);
+    }
+    bill(tenant, id) {
+        return this.bills.document(tenant, id);
+    }
+    async billPdf(tenant, id, query, response) {
+        const invoice = await this.billing.findInvoice(tenant, id);
+        const pdf = await this.bills.pdfFor(tenant, id, query.pageSize);
+        response
+            .status(HttpStatus.OK)
+            .setHeader("Content-Type", "application/pdf")
+            .setHeader("Content-Length", String(pdf.length))
+            .setHeader("Cache-Control", "no-store")
+            .setHeader("Content-Disposition", `inline; filename="bill-${invoice.invoiceNumber}.pdf"`)
+            .send(pdf);
     }
 };
 __decorate([
@@ -90,9 +107,30 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], InvoicesController.prototype, "cancel", null);
+__decorate([
+    RequirePermissions("billing:read"),
+    Get(":id/bill"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "bill", null);
+__decorate([
+    RequirePermissions("billing:read"),
+    Get(":id/bill.pdf"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __param(2, Query()),
+    __param(3, Res()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, BillRenderQueryDto, Object]),
+    __metadata("design:returntype", Promise)
+], InvoicesController.prototype, "billPdf", null);
 InvoicesController = __decorate([
     Controller({ path: "invoices", version: "1" }),
-    __metadata("design:paramtypes", [BillingService])
+    __metadata("design:paramtypes", [BillingService,
+        BillService])
 ], InvoicesController);
 export { InvoicesController };
 let PaymentsController = class PaymentsController {

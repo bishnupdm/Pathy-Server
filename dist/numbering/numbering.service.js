@@ -13,6 +13,8 @@ export const NumberScope = {
     PAYMENT: "PAYMENT",
     SAMPLE: "SAMPLE",
     REPORT: "REPORT",
+    REFERRAL: "REFERRAL",
+    DISPATCH: "DISPATCH",
 };
 const PREFIX = {
     PATIENT: "P",
@@ -22,6 +24,8 @@ const PREFIX = {
     PAYMENT: "RCP",
     SAMPLE: "S",
     REPORT: "REP",
+    REFERRAL: "REF",
+    DISPATCH: "DSP",
 };
 const WIDTH = 6;
 const NO_PARTITION = "-";
