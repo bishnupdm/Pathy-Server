@@ -8,8 +8,10 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { DataSource, In } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { SampleItem } from "../samples/entities/sample-item.entity.js";
@@ -103,9 +105,17 @@ export const UNFINISHED = `(
 let ResultLifecycleService = class ResultLifecycleService {
     repositories;
     dataSource;
-    constructor(repositories, dataSource) {
+    requireSpecimen;
+    requireVerification;
+    constructor(repositories, dataSource, config) {
         this.repositories = repositories;
         this.dataSource = dataSource;
+        const { workflow } = config.getOrThrow(APP_CONFIG_KEY);
+        this.requireSpecimen = workflow.requireSpecimenForResults;
+        this.requireVerification = workflow.requireResultVerification;
+    }
+    get verificationRequired() {
+        return this.requireVerification;
     }
     async loadSheet(context, orderItemId, expected, manager) {
         const items = manager
@@ -147,6 +157,8 @@ let ResultLifecycleService = class ResultLifecycleService {
         if (sheet.orderItem.status === "CANCELLED") {
             return "This test has been withdrawn from the order.";
         }
+        if (!this.requireSpecimen)
+            return null;
         if (sheet.linkedSampleCount === 0) {
             if (sheet.orderItem.test?.requiresSpecimen === false) {
                 return null;
@@ -171,6 +183,8 @@ let ResultLifecycleService = class ResultLifecycleService {
         throw new ConflictException({ code: ApiErrorCode.CONFLICT, message: reason });
     }
     assertVerifiable(sheet) {
+        if (!this.requireSpecimen)
+            return;
         if (sheet.orderItem.test?.requiresSpecimen === false)
             return;
         if (sheet.anySampleReceived)
@@ -239,7 +253,7 @@ let ResultLifecycleService = class ResultLifecycleService {
                         `Results have to be submitted before they can be signed off.`,
                 });
             }
-            if (awaiting.some((row) => row.entered_by === context.userId)) {
+            if (this.requireVerification && awaiting.some((row) => row.entered_by === context.userId)) {
                 throw new ForbiddenException({
                     code: ApiErrorCode.FORBIDDEN,
                     message: "You entered these results, so somebody else has to verify them. " +
@@ -311,6 +325,26 @@ let ResultLifecycleService = class ResultLifecycleService {
             context.userId,
         ]);
     }
+    async recordStatement(manager, context, sheet, ids, reason = null) {
+        await this.recordVersions(manager, context, sheet.resultType, ids, reason);
+        await this.signOnStatement(manager, context, sheet, ids);
+    }
+    async signOnStatement(manager, context, sheet, ids) {
+        if (this.requireVerification)
+            return;
+        if (ids.length === 0)
+            return;
+        this.assertVerifiable(sheet);
+        const spec = DISCIPLINES[sheet.resultType];
+        await manager.query(`
+        UPDATE "${spec.table}"
+           SET "status" = 'VERIFIED', "verified_by" = $3, "verified_at" = now(),
+               "updated_at" = now()
+         WHERE "tenant_id" = $1 AND "id" = ANY(CAST($2 AS uuid[]))
+           AND "status" = 'SUBMITTED'
+      `, [context.tenantId, [...ids], context.userId]);
+        await this.settleWork(manager, context, sheet);
+    }
     async settleWork(manager, context, sheet) {
         const [outstanding] = await manager.query(`
         SELECT count(*) AS count FROM "order_item_results"
@@ -345,7 +379,8 @@ let ResultLifecycleService = class ResultLifecycleService {
 ResultLifecycleService = __decorate([
     Injectable(),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
-        DataSource])
+        DataSource,
+        ConfigService])
 ], ResultLifecycleService);
 export { ResultLifecycleService };
 export function pickSample(samples) {

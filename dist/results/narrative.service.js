@@ -44,6 +44,7 @@ let NarrativeService = class NarrativeService {
             versions,
             enterable: blocked === null,
             blockedReason: blocked,
+            requiresVerification: this.lifecycle.verificationRequired,
         });
     }
     async save(context, orderItemId, dto) {
@@ -99,7 +100,7 @@ let NarrativeService = class NarrativeService {
                 });
             }
             await results.update({ id: result.id }, { ...sections, status: "SUBMITTED", enteredBy: context.userId });
-            await this.lifecycle.recordVersions(manager, context, "NARRATIVE", [result.id]);
+            await this.lifecycle.recordStatement(manager, context, entry, [result.id]);
         });
         return this.sheet(context, orderItemId);
     }
@@ -130,7 +131,7 @@ let NarrativeService = class NarrativeService {
                 verifiedBy: null,
                 verifiedAt: null,
             });
-            await this.lifecycle.recordVersions(manager, context, "NARRATIVE", [result.id], dto.reason);
+            await this.lifecycle.recordStatement(manager, context, entry, [result.id], dto.reason);
         });
         return this.sheet(context, orderItemId);
     }

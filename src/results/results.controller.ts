@@ -133,7 +133,9 @@ export class ResultEntryController {
    * `result:enter` **and** `result:submit`, the same pair submission
    * takes, because that is what an amendment is: a value stated afresh. It
    * lands in `SUBMITTED` and needs verifying again, by somebody other than
-   * whoever amended it.
+   * whoever amended it — or, where `REQUIRE_RESULT_VERIFICATION` is off, is
+   * signed in the amender's name as it is stated, exactly as a first
+   * submission would be.
    */
   @RequirePermissions("result:enter", "result:submit")
   @Post(":id/results/amend")

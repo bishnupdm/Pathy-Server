@@ -5,6 +5,7 @@ export function microSheetView(input) {
         drawnAt: input.entry.drawnAt,
         enterable: input.enterable,
         blockedReason: input.blockedReason,
+        requiresVerification: input.requiresVerification,
         result: input.result === null ? null : microResultView(input.result),
         organisms: input.organisms,
         antibiotics: input.antibiotics,

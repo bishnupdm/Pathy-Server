@@ -90,6 +90,16 @@ export interface EntrySheet {
   enterable: boolean;
   /** Why not, in words a technician can act on. Null when enterable. */
   blockedReason: string | null;
+  /**
+   * Whether submitting hands the sheet to somebody else, or finishes it.
+   *
+   * `REQUIRE_RESULT_VERIFICATION`, travelling on the sheet beside
+   * `blockedReason` because it is the same kind of fact — what this
+   * laboratory's procedure requires of the person at this screen — and
+   * because a screen that guessed would label its own primary button
+   * wrongly.
+   */
+  requiresVerification: boolean;
   rows: EntrySheetRow[];
 }
 
@@ -189,6 +199,7 @@ export class ResultsService {
       drawnAt: entry.drawnAt,
       enterable: blocked === null,
       blockedReason: blocked,
+      requiresVerification: this.lifecycle.verificationRequired,
       rows: entry.parameters.map((parameter) => {
         const result = byParameter.get(parameter.id) ?? null;
 
@@ -318,7 +329,7 @@ export class ResultsService {
       const submittedIds = stated.map((row) => row.id);
       await this.assignFlags(manager, context, submittedIds);
       await this.checkDelta(manager, context, submittedIds);
-      await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", submittedIds);
+      await this.lifecycle.recordStatement(manager, context, entry, submittedIds);
     });
 
     return this.entrySheet(context, orderItemId);
@@ -466,7 +477,7 @@ export class ResultsService {
       await this.pinRanges(manager, context, entry, affected);
       await this.assignFlags(manager, context, affected);
       await this.checkDelta(manager, context, affected);
-      await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", affected, dto.reason);
+      await this.lifecycle.recordStatement(manager, context, entry, affected, dto.reason);
     });
 
     return this.entrySheet(context, orderItemId);

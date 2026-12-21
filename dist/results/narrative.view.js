@@ -5,6 +5,7 @@ export function narrativeSheetView(input) {
         drawnAt: input.entry.drawnAt,
         enterable: input.enterable,
         blockedReason: input.blockedReason,
+        requiresVerification: input.requiresVerification,
         result: input.result === null ? null : narrativeResultView(input.result),
         templates: input.templates,
         versions: input.versions.map(narrativeVersionView),

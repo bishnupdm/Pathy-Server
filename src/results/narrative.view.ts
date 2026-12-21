@@ -52,6 +52,8 @@ export interface NarrativeSheet {
   drawnAt: Date;
   enterable: boolean;
   blockedReason: string | null;
+  /** Whether submitting hands the sheet on, or finishes it — see `EntrySheet`. */
+  requiresVerification: boolean;
   result: NarrativeResultView | null;
   templates: NarrativeTemplate[];
   versions: NarrativeResultVersionView[];
@@ -64,6 +66,7 @@ export function narrativeSheetView(input: {
   versions: NarrativeResultVersion[];
   enterable: boolean;
   blockedReason: string | null;
+  requiresVerification: boolean;
 }): NarrativeSheet {
   return {
     orderItem: input.entry.orderItem,
@@ -71,6 +74,7 @@ export function narrativeSheetView(input: {
     drawnAt: input.entry.drawnAt,
     enterable: input.enterable,
     blockedReason: input.blockedReason,
+    requiresVerification: input.requiresVerification,
     result: input.result === null ? null : narrativeResultView(input.result),
     templates: input.templates,
     versions: input.versions.map(narrativeVersionView),

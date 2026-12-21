@@ -79,6 +79,7 @@ let ResultsService = class ResultsService {
             drawnAt: entry.drawnAt,
             enterable: blocked === null,
             blockedReason: blocked,
+            requiresVerification: this.lifecycle.verificationRequired,
             rows: entry.parameters.map((parameter) => {
                 const result = byParameter.get(parameter.id) ?? null;
                 return {
@@ -138,7 +139,7 @@ let ResultsService = class ResultsService {
             const submittedIds = stated.map((row) => row.id);
             await this.assignFlags(manager, context, submittedIds);
             await this.checkDelta(manager, context, submittedIds);
-            await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", submittedIds);
+            await this.lifecycle.recordStatement(manager, context, entry, submittedIds);
         });
         return this.entrySheet(context, orderItemId);
     }
@@ -210,7 +211,7 @@ let ResultsService = class ResultsService {
             await this.pinRanges(manager, context, entry, affected);
             await this.assignFlags(manager, context, affected);
             await this.checkDelta(manager, context, affected);
-            await this.lifecycle.recordVersions(manager, context, "QUANTITATIVE", affected, dto.reason);
+            await this.lifecycle.recordStatement(manager, context, entry, affected, dto.reason);
         });
         return this.entrySheet(context, orderItemId);
     }

@@ -4,10 +4,13 @@ import {
   ForbiddenException,
   Injectable,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { DataSource, In } from "typeorm";
 import type { EntityManager } from "typeorm";
 
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
+import type { AppEnvironment } from "../config/env.validation.js";
 import type { ResultStatus, ResultType } from "../database/entities/status.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
@@ -210,10 +213,67 @@ export interface SheetContext {
  */
 @Injectable()
 export class ResultLifecycleService {
+  /**
+   * Whether this laboratory receives specimens before results are reported.
+   *
+   * Read once at construction from `REQUIRE_SPECIMEN_FOR_RESULTS`, and
+   * **off by default** by explicit instruction (2026-12-21) — the field's
+   * own note in `env.validation.ts` states what each position costs, and
+   * `docs/UI_IMPLEMENTATION_PLAN.md` §V records the decision.
+   *
+   * It governs only the three refusals that are *about a tube*. A cancelled
+   * order and a withdrawn line still close the sheet whatever this says:
+   * those are not specimen tracking, they are the laboratory having decided
+   * not to do the work.
+   */
+  private readonly requireSpecimen: boolean;
+
+  /**
+   * Whether a result needs a second person's signature before it counts as
+   * reported.
+   *
+   * Read once at construction from `REQUIRE_RESULT_VERIFICATION`, and
+   * **off by default** by explicit instruction (2026-12-21) — the field's
+   * own note in `env.validation.ts` states what each position costs, and
+   * `docs/UI_IMPLEMENTATION_PLAN.md` §W records the decision.
+   *
+   * It governs exactly two things, and they move together for the same
+   * reason the specimen guards do: `recordStatement` signs on submission
+   * when this is off, and `verify` stops refusing the person who entered
+   * the result. Signing on submission while `verify` still refused its
+   * author would be coherent, but leaving the author refused while nothing
+   * auto-signs is the stranding this setting exists to prevent — one
+   * technician on duty, a value submitted, and nobody permitted to move it
+   * on.
+   *
+   * What it does **not** govern: critical-value acknowledgement before
+   * release, amendment-by-supersession, and `assertVerifiable`. None of
+   * those is about a second reader, and all three still stand.
+   */
+  private readonly requireVerification: boolean;
+
   constructor(
     private readonly repositories: TenantRepositoryFactory,
     private readonly dataSource: DataSource,
-  ) {}
+    config: ConfigService,
+  ) {
+    const { workflow } = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
+    this.requireSpecimen = workflow.requireSpecimenForResults;
+    this.requireVerification = workflow.requireResultVerification;
+  }
+
+  /**
+   * Whether this laboratory signs its results off separately — what the
+   * entry screens read to decide whether `Submit` is the last act on a
+   * sheet or the handover to somebody else.
+   *
+   * On the sheet response rather than in client configuration, next to
+   * `blockedReason`, because it is the same kind of fact: what this
+   * laboratory's procedure requires of the person at this screen.
+   */
+  get verificationRequired(): boolean {
+    return this.requireVerification;
+  }
 
   /**
    * The ordered test, its discipline and the specimen it was measured on.
@@ -285,6 +345,16 @@ export class ResultLifecycleService {
     if (sheet.orderItem.status === "CANCELLED") {
       return "This test has been withdrawn from the order.";
     }
+
+    // Everything below this line is about a **tube**, and a laboratory that
+    // does not track collection has none of it to say. The two refusals
+    // above are not specimen tracking and stand regardless.
+    //
+    // This is a setting rather than deleted code: the guards it governs are
+    // the ones §R.2 found a real defect behind, and they stay fully tested
+    // (`test/results.spec.ts` turns it on). Turning it back on is a
+    // deployment decision, not a patch.
+    if (!this.requireSpecimen) return null;
 
     // No specimen is linked to this line. Two very different reasons, and
     // conflating them is what §R.2's investigation turned up: this used to
@@ -363,6 +433,11 @@ export class ResultLifecycleService {
    * a backfill.
    */
   assertVerifiable(sheet: SheetContext): void {
+    // The same switch `blockedReason` reads, and it has to be the same one:
+    // a laboratory that may enter a result without a received tube cannot
+    // then be refused the signature on it, or every result it takes would
+    // be stranded at `SUBMITTED` for ever.
+    if (!this.requireSpecimen) return;
     if (sheet.orderItem.test?.requiresSpecimen === false) return;
     if (sheet.anySampleReceived) return;
 
@@ -452,7 +527,7 @@ export class ResultLifecycleService {
   /**
    * Verify a sheet (docs/PHASES.md Phase 11.5).
    *
-   * ## Never by the person who entered it
+   * ## Never by the person who entered it — while that is required
    *
    * The phase's completion criterion, and why `result:submit` and
    * `result:verify` are separate codes. A laboratory's check on itself is
@@ -461,6 +536,12 @@ export class ResultLifecycleService {
    * **403**, not 404: the caller can already read this result, so there is
    * nothing to conceal, and the honest answer is that this particular
    * person may not be the one to sign it.
+   *
+   * `REQUIRE_RESULT_VERIFICATION` stands that refusal down, because a
+   * laboratory that signs on submission has already decided one person is
+   * the whole of its check — see `requireVerification`. This method stays
+   * reachable either way: it is how a row left at `SUBMITTED` before the
+   * setting changed is moved on.
    *
    * ## What it writes, and what it does not
    *
@@ -499,7 +580,13 @@ export class ResultLifecycleService {
         });
       }
 
-      if (awaiting.some((row) => row.entered_by === context.userId)) {
+      // The second pair of eyes, and the same switch `recordStatement`
+      // reads. A laboratory that signs on submission cannot then refuse
+      // the author the signature: `verify` is still how a row left at
+      // `SUBMITTED` before the setting changed is moved on, and refusing
+      // its author would strand exactly the rows this setting is meant to
+      // free — a single-handed bench has nobody else to ask.
+      if (this.requireVerification && awaiting.some((row) => row.entered_by === context.userId)) {
         throw new ForbiddenException({
           code: ApiErrorCode.FORBIDDEN,
           message:
@@ -627,8 +714,18 @@ export class ResultLifecycleService {
    * because a draft has none. Both the bump and the copy are set-based, and
    * the unique index on `(result_id, version_number)` is what stops two
    * concurrent statements from both claiming one.
+   *
+   * ## Private, and why
+   *
+   * Writing a version is half of stating a finding; `recordStatement` is
+   * the whole of it, and signs where this laboratory signs on submission.
+   * A discipline that reached this method directly would write the history
+   * and skip the signature, which under `REQUIRE_RESULT_VERIFICATION=false`
+   * means a result stated and stranded with no queue to wait in. `reject`
+   * is the one legitimate caller of the half — a withdrawal has nothing to
+   * sign — and it lives in this file.
    */
-  async recordVersions(
+  private async recordVersions(
     manager: EntityManager,
     context: TenantContext,
     resultType: ResultType,
@@ -658,6 +755,108 @@ export class ResultLifecycleService {
       reason,
       context.userId,
     ]);
+  }
+
+  /**
+   * Record that a finding has been **stated** — everything a submission or
+   * an amendment does to a result's standing, in one call.
+   *
+   * ## Why this exists rather than six copies
+   *
+   * Three disciplines each submit and each amend, and all six used to call
+   * `recordVersions` and stop there, because stating a value and signing it
+   * were always two separate acts. `REQUIRE_RESULT_VERIFICATION=false` makes
+   * them one act, and "one act" is a rule about how a result *moves* — so it
+   * lives here, with the rest of the lifecycle, and the six call sites say
+   * `recordStatement` instead. A discipline that signed on its own would be
+   * the fourth copy of the verification rules this service exists to prevent.
+   *
+   * `reject` deliberately still calls `recordVersions` directly. A
+   * rejection withdraws a statement; there is nothing to sign.
+   */
+  async recordStatement(
+    manager: EntityManager,
+    context: TenantContext,
+    sheet: SheetContext,
+    ids: readonly string[],
+    reason: string | null = null,
+  ): Promise<void> {
+    await this.recordVersions(manager, context, sheet.resultType, ids, reason);
+    await this.signOnStatement(manager, context, sheet, ids);
+  }
+
+  /**
+   * Sign a just-stated finding in the submitter's own name, where this
+   * laboratory does not sign off separately (`REQUIRE_RESULT_VERIFICATION`).
+   *
+   * ## What it writes
+   *
+   * The same three columns `verify` writes, in the same transaction that
+   * stated the value: `VERIFIED`, `verified_by` and `verified_at`.
+   * `ck_results_verified_matches_status` ties the status and the verifier
+   * together, so they can only be written as a set — which is the point.
+   * A result that reached a report without anybody's name against it would
+   * be worse than one signed by its author: `report_signatories` resolves
+   * the printed attribution through `verified_by`, and with it null a
+   * section would print no name at all.
+   *
+   * ## Why no version row
+   *
+   * For the reason `recordVersions` gives: verification does not change
+   * what a result says. `recordStatement` has already written the version
+   * for the statement itself, and a second row for the signature on the
+   * same transaction would double every submission's history and unpin
+   * every critical-value acknowledgement (`docs/DATABASE.md` §26.1).
+   *
+   * ## Why `assertVerifiable` still runs
+   *
+   * This is the one guard that must not be lost, and §R.2 is why. The
+   * defect it was written for was a result entered against an order with no
+   * tubes at all, sitting *one click from* `VERIFIED` and a released
+   * report. This setting makes that click automatic — so the check that
+   * something was ever received has to happen on this path too, or turning
+   * verification off would quietly re-open the hole that closed. It cannot
+   * fire on an ordinary submission (entry is already refused without a
+   * received specimen) and cannot fire on an amendment (the value being
+   * corrected was signed once already, and `received_at` is never
+   * cleared), which is exactly what a guard against the unreachable should
+   * look like.
+   *
+   * ## Only rows that are actually submitted
+   *
+   * `status = 'SUBMITTED'` in the predicate, not just the ids. A draft
+   * `recordStatement` was handed — a calculated parameter whose inputs are
+   * incomplete — is not a statement and must not be signed into one.
+   */
+  private async signOnStatement(
+    manager: EntityManager,
+    context: TenantContext,
+    sheet: SheetContext,
+    ids: readonly string[],
+  ): Promise<void> {
+    if (this.requireVerification) return;
+    if (ids.length === 0) return;
+
+    this.assertVerifiable(sheet);
+
+    const spec = DISCIPLINES[sheet.resultType];
+
+    await manager.query(
+      `
+        UPDATE "${spec.table}"
+           SET "status" = 'VERIFIED', "verified_by" = $3, "verified_at" = now(),
+               "updated_at" = now()
+         WHERE "tenant_id" = $1 AND "id" = ANY(CAST($2 AS uuid[]))
+           AND "status" = 'SUBMITTED'
+      `,
+      [context.tenantId, [...ids], context.userId],
+    );
+
+    // The closing half, exactly as `verify` does it: the last outstanding
+    // value completes the line and the last live line completes the order.
+    // Without this a laboratory with verification off would report
+    // everything and never finish an order.
+    await this.settleWork(manager, context, sheet);
   }
 
   // ---------------------------------------------------------- closing work

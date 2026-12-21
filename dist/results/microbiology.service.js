@@ -53,6 +53,7 @@ let MicrobiologyService = class MicrobiologyService {
             versions,
             enterable: blocked === null,
             blockedReason: blocked,
+            requiresVerification: this.lifecycle.verificationRequired,
         });
     }
     async save(context, orderItemId, dto) {
@@ -78,7 +79,7 @@ let MicrobiologyService = class MicrobiologyService {
                 status: "SUBMITTED",
                 enteredBy: context.userId,
             });
-            await this.lifecycle.recordVersions(manager, context, "MICROBIOLOGY", [result.id]);
+            await this.lifecycle.recordStatement(manager, context, entry, [result.id]);
         });
         return this.sheet(context, orderItemId);
     }
@@ -99,7 +100,7 @@ let MicrobiologyService = class MicrobiologyService {
                 enteredBy: context.userId,
                 clearVerification: true,
             });
-            await this.lifecycle.recordVersions(manager, context, "MICROBIOLOGY", [result.id], dto.reason);
+            await this.lifecycle.recordStatement(manager, context, entry, [result.id], dto.reason);
         });
         return this.sheet(context, orderItemId);
     }

@@ -240,6 +240,10 @@ export function validateEnvironment(source = process.env) {
         features: {
             reports: readBoolean(source, "FEATURE_REPORTS", issues, true),
         },
+        workflow: {
+            requireSpecimenForResults: readBoolean(source, "REQUIRE_SPECIMEN_FOR_RESULTS", issues, false),
+            requireResultVerification: readBoolean(source, "REQUIRE_RESULT_VERIFICATION", issues, false),
+        },
         storage: {
             provider: readStorageProvider(source, issues),
             root: readString(source, "FILE_STORAGE_ROOT", issues, "var/storage"),

@@ -95,6 +95,7 @@ export class MicrobiologyService {
       versions,
       enterable: blocked === null,
       blockedReason: blocked,
+      requiresVerification: this.lifecycle.verificationRequired,
     });
   }
 
@@ -152,7 +153,7 @@ export class MicrobiologyService {
         enteredBy: context.userId,
       });
 
-      await this.lifecycle.recordVersions(manager, context, "MICROBIOLOGY", [result.id]);
+      await this.lifecycle.recordStatement(manager, context, entry, [result.id]);
     });
 
     return this.sheet(context, orderItemId);
@@ -197,13 +198,7 @@ export class MicrobiologyService {
         clearVerification: true,
       });
 
-      await this.lifecycle.recordVersions(
-        manager,
-        context,
-        "MICROBIOLOGY",
-        [result.id],
-        dto.reason,
-      );
+      await this.lifecycle.recordStatement(manager, context, entry, [result.id], dto.reason);
     });
 
     return this.sheet(context, orderItemId);

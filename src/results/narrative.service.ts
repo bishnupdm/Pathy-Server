@@ -94,6 +94,7 @@ export class NarrativeService {
       versions,
       enterable: blocked === null,
       blockedReason: blocked,
+      requiresVerification: this.lifecycle.verificationRequired,
     });
   }
 
@@ -195,7 +196,7 @@ export class NarrativeService {
         { ...sections, status: "SUBMITTED" as const, enteredBy: context.userId },
       );
 
-      await this.lifecycle.recordVersions(manager, context, "NARRATIVE", [result.id]);
+      await this.lifecycle.recordStatement(manager, context, entry, [result.id]);
     });
 
     return this.sheet(context, orderItemId);
@@ -251,7 +252,7 @@ export class NarrativeService {
         },
       );
 
-      await this.lifecycle.recordVersions(manager, context, "NARRATIVE", [result.id], dto.reason);
+      await this.lifecycle.recordStatement(manager, context, entry, [result.id], dto.reason);
     });
 
     return this.sheet(context, orderItemId);

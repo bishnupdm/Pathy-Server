@@ -18,7 +18,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tenant:create": "nest build && node dist/scripts/create-tenant.js",
-    "specimens:plan": "nest build && node dist/scripts/plan-specimens.js"
+    "specimens:plan": "nest build && node dist/scripts/plan-specimens.js",
+    "catalogue:import": "nest build && node dist/scripts/import-catalogue.js"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.3",

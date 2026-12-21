@@ -1,7 +1,10 @@
 import { Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import type { SelectQueryBuilder } from "typeorm";
 
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
+import type { AppEnvironment } from "../config/env.validation.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
 import type { OrderPriority, ResultType } from "../database/entities/status.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
@@ -233,9 +236,33 @@ interface RawRow {
  * priority, which is the opposite of every list screen and deliberately
  * so: the STAT that has been waiting longest is the one in trouble.
  */
+/**
+ * Work the laboratory can do when it does not track specimens at all.
+ *
+ * Every live test line that nothing has been reported on — which is what
+ * `HAS_WORK`'s three clauses reduce to once "is the tube here" has no
+ * answer. `NOT_DONE` still applies, so a reported line still leaves the
+ * queue.
+ *
+ * It must move with `ResultLifecycleService.requireSpecimen` and for the
+ * same reason the verification guard does: a bench that may type a value
+ * without a received tube must be able to *find* the line to type it
+ * against, or the entry screen is reachable only by guessing a URL.
+ */
+const WORK_WITHOUT_SPECIMENS = `TRUE`;
+
 @Injectable()
 export class WorklistService {
-  constructor(private readonly repositories: TenantRepositoryFactory) {}
+  /** See `WORK_WITHOUT_SPECIMENS`, and the field's note in `env.validation.ts`. */
+  private readonly requireSpecimen: boolean;
+
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    config: ConfigService,
+  ) {
+    this.requireSpecimen =
+      config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).workflow.requireSpecimenForResults;
+  }
 
   async list(context: TenantContext, query: WorklistQueryDto): Promise<Paginated<WorklistRow>> {
     const { page, pageSize, skip, take } = paginationOf(query);
@@ -360,7 +387,7 @@ export class WorklistService {
       // A withdrawn order or line is not work.
       .andWhere("order.status <> 'CANCELLED'")
       .andWhere("item.status <> 'CANCELLED'")
-      .andWhere(HAS_WORK)
+      .andWhere(this.requireSpecimen ? HAS_WORK : WORK_WITHOUT_SPECIMENS)
       .andWhere(NOT_DONE);
 
     if (query.departmentId) {

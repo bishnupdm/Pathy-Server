@@ -81,6 +81,8 @@ export interface MicroSheet {
   enterable: boolean;
   /** Why not, in words a technician can act on. Null when enterable. */
   blockedReason: string | null;
+  /** Whether submitting hands the sheet on, or finishes it — see `EntrySheet`. */
+  requiresVerification: boolean;
   result: MicroResultView | null;
   organisms: Organism[];
   antibiotics: Antibiotic[];
@@ -95,6 +97,7 @@ export function microSheetView(input: {
   versions: MicroResultVersion[];
   enterable: boolean;
   blockedReason: string | null;
+  requiresVerification: boolean;
 }): MicroSheet {
   return {
     orderItem: input.entry.orderItem,
@@ -102,6 +105,7 @@ export function microSheetView(input: {
     drawnAt: input.entry.drawnAt,
     enterable: input.enterable,
     blockedReason: input.blockedReason,
+    requiresVerification: input.requiresVerification,
     result: input.result === null ? null : microResultView(input.result),
     organisms: input.organisms,
     antibiotics: input.antibiotics,

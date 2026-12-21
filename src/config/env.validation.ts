@@ -84,6 +84,84 @@ export interface AppEnvironment {
     readonly reports: boolean;
   };
   /**
+   * How this laboratory actually works, where the code cannot assume.
+   *
+   * Not a feature flag: `features` says what a deployment *can* do, and
+   * this says what its operating procedure *requires*. The difference
+   * matters for `FEATURE_NOT_ENABLED`, which is a 403 about the plan and
+   * would be the wrong answer to "this laboratory does not do that step".
+   */
+  readonly workflow: {
+    /**
+     * Whether a specimen must be received before results may be entered or
+     * verified — `ResultLifecycleService.blockedReason` and
+     * `assertVerifiable`.
+     *
+     * **Off by default, by explicit instruction** (2026-12-21). It was
+     * unconditional, and `docs/UI_IMPLEMENTATION_PLAN.md` §V records both
+     * what it protects and what it costs a laboratory that does not track
+     * collection.
+     *
+     * What it protects, when on: a result cannot be stated, signed or
+     * released for a patient from whom nothing was ever drawn. That is not
+     * hypothetical — it is the defect §R.2 found in this codebase, where an
+     * unconfigured test planned no tube, nothing was drawn, and a value was
+     * entered and submitted against it anyway.
+     *
+     * What it costs, when on: every test needs a sample type configured and
+     * every tube needs collecting and receiving before the bench can type a
+     * number. A laboratory that draws at the counter and runs immediately
+     * has to perform two clicks that record nothing it did not already
+     * know.
+     *
+     * Turning it on is a setting, not a code change, and the guards stay
+     * fully tested either way (`test/results.spec.ts`,
+     * `test/verification.spec.ts`).
+     */
+    readonly requireSpecimenForResults: boolean;
+    /**
+     * Whether a reported result has to be signed off by a second person
+     * before it reaches a report — the `SUBMITTED → VERIFIED` edge in
+     * `ResultLifecycleService`.
+     *
+     * **Off by default, by explicit instruction** (2026-12-21), on the same
+     * footing and for the same reason as the field above:
+     * `docs/UI_IMPLEMENTATION_PLAN.md` §W records what each position costs.
+     *
+     * What it protects, when on: the laboratory's check on itself. A
+     * finding reaches a patient only once a second pair of eyes has read
+     * it, `verify` refuses the person who entered it, and the name on the
+     * report section is the name of whoever signed. `docs/PRD.md` §2.1
+     * goal 5 asks for exactly this, and §15 makes the server its authority.
+     *
+     * What it costs, when on: a single-handed laboratory cannot finish its
+     * own work. One technician on duty enters a value, submits it, and the
+     * result sits at `SUBMITTED` with nobody permitted to sign it — the
+     * order never completes, no report can be generated, and the bench's
+     * only way forward is to hold `result:verify` under a second login.
+     *
+     * When off, submitting *is* the statement: the same transaction writes
+     * `VERIFIED`, `verified_by` and `verified_at` against the submitter and
+     * closes the work. Nothing is skipped silently — the signature is
+     * recorded, it just names one person instead of two.
+     *
+     * Three things it deliberately does **not** relax, because none of them
+     * is about a second reader:
+     *
+     * - critical values still block **release** until a clinician is
+     *   recorded as told (`docs/DATABASE.md` §26.1);
+     * - a verified value is still superseded by an amendment carrying a
+     *   reason, never edited in place;
+     * - `assertVerifiable` still refuses a finding with no specimen behind
+     *   it, when `requireSpecimenForResults` is on.
+     *
+     * Turning it on is a setting, not a code change, and the whole
+     * two-person lifecycle stays fully tested either way
+     * (`test/verification.spec.ts`, `test/report-lifecycle.spec.ts`).
+     */
+    readonly requireResultVerification: boolean;
+  };
+  /**
    * Where uploaded and generated files live (docs/PHASES.md Phase 12.1).
    *
    * The provider is named in configuration rather than chosen in code, so
@@ -587,6 +665,13 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
       // (`test/report-lifecycle.spec.ts`) runs against a build that has
       // reports, and a default of off would silently disarm it.
       reports: readBoolean(source, "FEATURE_REPORTS", issues, true),
+    },
+    workflow: {
+      // Off unless a deployment says otherwise — the reverse of `features`,
+      // and deliberately so. See the field's own note for what each
+      // position costs.
+      requireSpecimenForResults: readBoolean(source, "REQUIRE_SPECIMEN_FOR_RESULTS", issues, false),
+      requireResultVerification: readBoolean(source, "REQUIRE_RESULT_VERIFICATION", issues, false),
     },
     storage: {
       provider: readStorageProvider(source, issues),

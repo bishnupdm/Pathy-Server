@@ -8,7 +8,9 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 const HAS_VALUE = `r."has_value"`;
@@ -73,10 +75,14 @@ const ELAPSED_MINUTES = `
 `;
 const BREACHED = `("test"."turnaround_time" IS NOT NULL
   AND ${ELAPSED_MINUTES} > "test"."turnaround_time")`;
+const WORK_WITHOUT_SPECIMENS = `TRUE`;
 let WorklistService = class WorklistService {
     repositories;
-    constructor(repositories) {
+    requireSpecimen;
+    constructor(repositories, config) {
         this.repositories = repositories;
+        this.requireSpecimen =
+            config.getOrThrow(APP_CONFIG_KEY).workflow.requireSpecimenForResults;
     }
     async list(context, query) {
         const { page, pageSize, skip, take } = paginationOf(query);
@@ -141,7 +147,7 @@ let WorklistService = class WorklistService {
             .andWhere("order.branchId IN (:...branchIds)", { branchIds })
             .andWhere("order.status <> 'CANCELLED'")
             .andWhere("item.status <> 'CANCELLED'")
-            .andWhere(HAS_WORK)
+            .andWhere(this.requireSpecimen ? HAS_WORK : WORK_WITHOUT_SPECIMENS)
             .andWhere(NOT_DONE);
         if (query.departmentId) {
             builder.andWhere("test.departmentId = :departmentId", { departmentId: query.departmentId });
@@ -175,7 +181,8 @@ let WorklistService = class WorklistService {
 };
 WorklistService = __decorate([
     Injectable(),
-    __metadata("design:paramtypes", [TenantRepositoryFactory])
+    __metadata("design:paramtypes", [TenantRepositoryFactory,
+        ConfigService])
 ], WorklistService);
 export { WorklistService };
 function toRow(raw) {
