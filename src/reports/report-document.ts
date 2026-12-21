@@ -30,6 +30,8 @@ export interface ReportDocument {
   report: ReportIdentityBlock | null;
   /** One per ordered test, in the order the report prints them. */
   sections: readonly ReportSection[];
+  /** The four stamps a report is read by — registered, collected, received, reported. */
+  timeline: ReportTimeline;
   signatories: readonly ReportSignatoryBlock[];
   /** When this rendering was made. Printed, so a paper copy can be dated. */
   generatedAt: Date;
@@ -41,6 +43,40 @@ export interface ReportDocument {
    * 12.2 replaces this with the report's real status.
    */
   watermark: string | null;
+}
+
+/**
+ * When the work happened, as the head of a report states it.
+ *
+ * Four stamps rather than one date, because they answer four different
+ * questions a clinician asks of a result: when the patient was registered,
+ * when the specimen left them, when the laboratory had it, and when the
+ * finding was issued. A single "reported on" hides a tube that sat in
+ * transit for a day.
+ *
+ * `collectedAt` is the **earliest** collection across the order's specimens
+ * and `receivedAt` the **latest** arrival: together they bound the whole
+ * journey, which is what somebody querying a delayed result wants. Both are
+ * null until a specimen says otherwise, and an order needing no specimen at
+ * all keeps them null rather than borrowing the registration time.
+ *
+ * `reportedAt` is when **this version of the document was produced**, which
+ * is the date a laboratory reports under. A preview has none: nothing has
+ * been produced, and an em dash is the honest answer while work is still
+ * open.
+ *
+ * It is deliberately not `releasedAt`. A version owns its PDF and release
+ * never re-renders it (Phase 12.2), so the release time does not exist yet
+ * when the bytes are written — reading it here would print an em dash on
+ * every report the laboratory ever issued. An amendment produces version
+ * N+1 and stamps it with its own generation, which is what a corrected
+ * report should say.
+ */
+export interface ReportTimeline {
+  registeredAt: Date;
+  collectedAt: Date | null;
+  receivedAt: Date | null;
+  reportedAt: Date | null;
 }
 
 export interface ReportBranch {
@@ -92,6 +128,23 @@ interface ReportSectionBase {
   method: string | null;
   departmentName: string | null;
   specimen: ReportSpecimen | null;
+  /**
+   * True when nothing has been stated against this line yet.
+   *
+   * A pending section prints the test's parameters, their units and the
+   * ranges that will interpret them, with no values — the form the result
+   * will fill in. It exists for one reader: somebody looking at an order
+   * before the bench has finished, who needs to see what is coming as well
+   * as what has arrived.
+   *
+   * **Only a preview carries one.** A generated report prints verified
+   * findings and nothing else (Phase 12.2), so a released document can
+   * never list a test it is silent about — which is the hazard the old
+   * unconditional skip was avoiding, kept here by narrowing rather than by
+   * omission. The renderer marks every pending section as such, so an empty
+   * row can never be read as a finding of "nothing".
+   */
+  pending: boolean;
   /** Shown beside the heading while anything in the section is unverified. */
   verified: boolean;
   /**

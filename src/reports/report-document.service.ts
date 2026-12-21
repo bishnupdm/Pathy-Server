@@ -2,13 +2,16 @@ import { Injectable } from "@nestjs/common";
 import { DataSource, In } from "typeorm";
 
 import { Branch } from "../branch/entities/branch.entity.js";
+import { Department } from "../master-data/entities/department.entity.js";
 import { FilesService } from "../files/files.service.js";
 import { ReportIdentityService } from "../files/report-identity.service.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { MicroResult } from "../results/entities/micro-result.entity.js";
 import { NarrativeResult } from "../results/entities/narrative-result.entity.js";
+import { ReferenceRangesService } from "../master-data/reference-ranges.service.js";
 import { Result } from "../results/entities/result.entity.js";
+import { TestParameter } from "../master-data/entities/test-parameter.entity.js";
 import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
 import { SampleItem } from "../samples/entities/sample-item.entity.js";
 import { Sample } from "../samples/entities/sample.entity.js";
@@ -22,6 +25,7 @@ import type {
   ReportIdentityBlock,
   ReportSection,
   ReportSpecimen,
+  ReportTimeline,
 } from "./report-document.js";
 
 /** Statuses a document prints. A draft is working state nobody has stated. */
@@ -71,6 +75,7 @@ export class ReportDocumentService {
     private readonly repositories: TenantRepositoryFactory,
     private readonly identity: ReportIdentityService,
     private readonly files: FilesService,
+    private readonly ranges: ReferenceRangesService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -103,12 +108,17 @@ export class ReportDocumentService {
       .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
 
     const [sections, signatories, letterhead] = await Promise.all([
-      this.sectionsFor(context, live, order.branchId, options.verifiedOnly === true),
+      this.sectionsFor(context, live, order, options.verifiedOnly === true),
       this.signatoriesFor(context, order.branchId),
       branch.letterheadFileId === null
         ? Promise.resolve(null)
         : this.files.dataUri(context, branch.letterheadFileId),
     ]);
+
+    // One instant for the whole document: the stamp at the head and the
+    // date at the foot are the same rendering and must not differ by the
+    // milliseconds between two `new Date()` calls.
+    const generatedAt = new Date();
 
     return {
       branch: {
@@ -137,8 +147,9 @@ export class ReportDocumentService {
       },
       report: options.report ?? null,
       sections,
+      timeline: timelineOf(order, sections, options.report ?? null, generatedAt),
       signatories,
-      generatedAt: new Date(),
+      generatedAt,
       watermark: options.watermark,
     };
   }
@@ -155,32 +166,57 @@ export class ReportDocumentService {
   private async sectionsFor(
     context: TenantContext,
     items: readonly OrderItem[],
-    branchId: string,
+    order: Order,
     verifiedOnly: boolean,
   ): Promise<ReportSection[]> {
     if (items.length === 0) return [];
 
+    const branchId = order.branchId;
     const ids = items.map((item) => item.id);
     // A generated report prints verified findings only — the phase's first
     // rule. A preview widens that to everything stated, because it is how a
     // verifier sees what they are about to sign.
     const statuses = verifiedOnly ? VERIFIED : STATED;
 
-    const [quantitative, micro, narrative, specimens, attributions] = await Promise.all([
-      this.repositories.for(Result, context).find({
-        where: { orderItemId: In(ids), status: In(statuses) },
-        relations: { testParameter: true, referenceRange: true },
-      }),
-      this.repositories.for(MicroResult, context).find({
-        where: { orderItemId: In(ids), status: In(statuses) },
-        relations: { isolates: { organism: true, susceptibilities: { antibiotic: true } } },
-      }),
-      this.repositories
-        .for(NarrativeResult, context)
-        .find({ where: { orderItemId: In(ids), status: In(statuses) } }),
-      this.specimensFor(context, ids),
-      this.attributionsFor(context, ids, branchId),
+    const [quantitative, micro, narrative, specimens, attributions, departments] =
+      await Promise.all([
+        this.repositories.for(Result, context).find({
+          where: { orderItemId: In(ids), status: In(statuses) },
+          relations: { testParameter: true, referenceRange: true },
+        }),
+        this.repositories.for(MicroResult, context).find({
+          where: { orderItemId: In(ids), status: In(statuses) },
+          relations: { isolates: { organism: true, susceptibilities: { antibiotic: true } } },
+        }),
+        this.repositories
+          .for(NarrativeResult, context)
+          .find({ where: { orderItemId: In(ids), status: In(statuses) } }),
+        this.specimensFor(context, ids),
+        this.attributionsFor(context, ids, branchId),
+        this.departmentsFor(context, items),
+      ]);
+
+    /**
+     * The lines nothing has been stated against.
+     *
+     * A preview prints them as the form the result will fill in; a
+     * generated report leaves them out entirely, which is why this is
+     * empty when `verifiedOnly` is set rather than filtered later.
+     */
+    const stated = new Set([
+      ...quantitative.map((row) => row.orderItemId),
+      ...micro.map((row) => row.orderItemId),
+      ...narrative.map((row) => row.orderItemId),
     ]);
+
+    const pendingRows = verifiedOnly
+      ? new Map<string, QuantitativeRow[]>()
+      : await this.pendingRowsFor(
+          context,
+          items.filter((item) => !stated.has(item.id)),
+          order,
+          specimens,
+        );
 
     const sections: ReportSection[] = [];
 
@@ -194,11 +230,51 @@ export class ReportDocumentService {
         testName: test.name,
         testCode: test.code,
         method: test.method,
-        departmentName: null,
+        departmentName:
+          test.departmentId === null ? null : (departments.get(test.departmentId) ?? null),
         specimen: specimens.get(item.id) ?? null,
         verifiedBy: attribution?.who ?? null,
         verifiedAt: attribution?.at ?? null,
+        pending: false,
       };
+
+      if (!stated.has(item.id)) {
+        // Nothing stated. A generated report is silent about the line
+        // (Phase 12.2); a preview prints what the result will look like.
+        if (verifiedOnly) continue;
+
+        sections.push(
+          test.resultType === "MICROBIOLOGY"
+            ? {
+                ...base,
+                kind: "MICROBIOLOGY",
+                pending: true,
+                verified: false,
+                culture: { result: null, colonyCount: null, note: null, isolates: [] },
+              }
+            : test.resultType === "NARRATIVE"
+              ? {
+                  ...base,
+                  kind: "NARRATIVE",
+                  pending: true,
+                  verified: false,
+                  narrative: {
+                    grossDescription: null,
+                    microscopy: null,
+                    impression: null,
+                    note: null,
+                  },
+                }
+              : {
+                  ...base,
+                  kind: "QUANTITATIVE",
+                  pending: true,
+                  verified: false,
+                  rows: pendingRows.get(item.id) ?? [],
+                },
+        );
+        continue;
+      }
 
       if (test.resultType === "MICROBIOLOGY") {
         const culture = micro.find((row) => row.orderItemId === item.id);
@@ -281,6 +357,138 @@ export class ReportDocumentService {
     }
 
     return sections;
+  }
+
+  /**
+   * The empty form a pending quantitative line prints.
+   *
+   * One row per parameter the test defines, carrying the unit and the
+   * reference range that **will** interpret the value, with no value. It is
+   * what makes a report readable before the bench has finished: a clinician
+   * sees the panel that is coming, not a document that is silent about it.
+   *
+   * ## The range here is provisional, and resolved the same way
+   *
+   * Through `ReferenceRangesService.resolveForParameters` — never a second
+   * resolver (`docs/PHASES.md` Phase 11.2). The age it resolves against is
+   * the specimen's **collection** date where there is one, falling back to
+   * the order's registration rather than to now: a preview re-rendered
+   * tomorrow must say what it said today, and `new Date()` here would make
+   * a paediatric band move under a document that had not changed.
+   *
+   * Once the result is entered, the range stored on that result is what
+   * prints — this never becomes a stored interpretation.
+   */
+  private async pendingRowsFor(
+    context: TenantContext,
+    items: readonly OrderItem[],
+    order: Order,
+    specimens: ReadonlyMap<string, ReportSpecimen>,
+  ): Promise<Map<string, QuantitativeRow[]>> {
+    const quantitative = items.filter(
+      (item) =>
+        item.test !== null && item.test !== undefined && item.test.resultType === "QUANTITATIVE",
+    );
+
+    if (quantitative.length === 0) return new Map();
+
+    const testIds = [
+      ...new Set(quantitative.map((item) => item.testId).filter((id): id is string => id !== null)),
+    ];
+
+    const parameters = await this.repositories
+      .for(TestParameter, context)
+      .find({ where: { testId: In(testIds) } });
+
+    if (parameters.length === 0) return new Map();
+
+    const byTest = new Map<string, TestParameter[]>();
+    for (const parameter of [...parameters].sort(
+      (left, right) =>
+        left.displayOrder - right.displayOrder || left.name.localeCompare(right.name),
+    )) {
+      const kept = byTest.get(parameter.testId) ?? [];
+      kept.push(parameter);
+      byTest.set(parameter.testId, kept);
+    }
+
+    const subject = {
+      gender: order.patient.gender,
+      dateOfBirth: order.patient.dateOfBirth,
+    };
+
+    // Resolved once per distinct date rather than once per line: two tubes
+    // drawn on different days give a neonate different bands, and one call
+    // for the whole order would quietly pick one of them.
+    const resolved = new Map<string, string | null>();
+
+    const buckets = new Map<number, { at: Date; parameterIds: string[] }>();
+    for (const item of quantitative) {
+      const at = specimens.get(item.id)?.collectedAt ?? order.createdAt;
+      const bucket = buckets.get(at.getTime()) ?? { at, parameterIds: [] };
+      bucket.parameterIds.push(...(byTest.get(item.testId ?? "") ?? []).map((row) => row.id));
+      buckets.set(at.getTime(), bucket);
+    }
+
+    for (const bucket of buckets.values()) {
+      const ranges = await this.ranges.resolveForParameters(
+        context,
+        bucket.parameterIds,
+        subject,
+        bucket.at,
+      );
+
+      for (const [parameterId, range] of ranges) {
+        resolved.set(`${String(bucket.at.getTime())}:${parameterId}`, formatRange(range));
+      }
+    }
+
+    const rows = new Map<string, QuantitativeRow[]>();
+
+    for (const item of quantitative) {
+      const at = specimens.get(item.id)?.collectedAt ?? order.createdAt;
+
+      rows.set(
+        item.id,
+        (byTest.get(item.testId ?? "") ?? []).map((parameter): QuantitativeRow => ({
+          parameter: parameter.name,
+          value: "",
+          unit: parameter.unit,
+          referenceRange: resolved.get(`${String(at.getTime())}:${parameter.id}`) ?? null,
+          flag: null,
+        })),
+      );
+    }
+
+    return rows;
+  }
+
+  /**
+   * The department each test belongs to, by id.
+   *
+   * A separate read rather than a relation on `Test`: the entity carries
+   * `department_id` and no `@ManyToOne`, and adding one to print a heading
+   * would make every catalogue read join a table it does not use.
+   */
+  private async departmentsFor(
+    context: TenantContext,
+    items: readonly OrderItem[],
+  ): Promise<Map<string, string>> {
+    const ids = [
+      ...new Set(
+        items
+          .map((item) => item.test?.departmentId)
+          .filter((id): id is string => id !== null && id !== undefined),
+      ),
+    ];
+
+    if (ids.length === 0) return new Map();
+
+    const departments = await this.repositories
+      .for(Department, context)
+      .find({ where: { id: In(ids) } });
+
+    return new Map(departments.map((department) => [department.id, department.name]));
   }
 
   /**
@@ -419,6 +627,57 @@ export class ReportDocumentService {
       })),
     );
   }
+}
+
+/**
+ * The four stamps the head of a report carries.
+ *
+ * Read off the sections rather than re-queried: `specimensFor` has already
+ * resolved the live specimen for every line, and asking the samples table a
+ * second question here could answer differently from the specimen line
+ * printed under each test.
+ *
+ * Earliest collection and latest arrival, so the pair bounds the whole
+ * journey — the question somebody asks of these stamps is where a slow
+ * result spent its time, and two figures from the same tube would not
+ * answer it for an order drawn into three.
+ */
+function timelineOf(
+  order: Order,
+  sections: readonly ReportSection[],
+  report: ReportIdentityBlock | null,
+  generatedAt: Date,
+): ReportTimeline {
+  const collected: Date[] = [];
+  const received: Date[] = [];
+
+  for (const section of sections) {
+    if (section.specimen?.collectedAt != null) collected.push(section.specimen.collectedAt);
+    if (section.specimen?.receivedAt != null) received.push(section.specimen.receivedAt);
+  }
+
+  return {
+    registeredAt: order.createdAt,
+    collectedAt: earliest(collected),
+    receivedAt: latest(received),
+    // When this document was produced. Not `report.releasedAt`: a version
+    // owns its PDF and release never re-renders it (Phase 12.2), so the
+    // release time does not exist yet when these bytes are written and
+    // every issued report would print an em dash here.
+    reportedAt: report === null ? null : generatedAt,
+  };
+}
+
+function earliest(dates: readonly Date[]): Date | null {
+  return dates.length === 0
+    ? null
+    : dates.reduce((kept, date) => (date < kept ? date : kept), dates[0] as Date);
+}
+
+function latest(dates: readonly Date[]): Date | null {
+  return dates.length === 0
+    ? null
+    : dates.reduce((kept, date) => (date > kept ? date : kept), dates[0] as Date);
 }
 
 /**

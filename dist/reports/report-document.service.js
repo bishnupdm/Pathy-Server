@@ -10,13 +10,16 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 import { Injectable } from "@nestjs/common";
 import { DataSource, In } from "typeorm";
 import { Branch } from "../branch/entities/branch.entity.js";
+import { Department } from "../master-data/entities/department.entity.js";
 import { FilesService } from "../files/files.service.js";
 import { ReportIdentityService } from "../files/report-identity.service.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { MicroResult } from "../results/entities/micro-result.entity.js";
 import { NarrativeResult } from "../results/entities/narrative-result.entity.js";
+import { ReferenceRangesService } from "../master-data/reference-ranges.service.js";
 import { Result } from "../results/entities/result.entity.js";
+import { TestParameter } from "../master-data/entities/test-parameter.entity.js";
 import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
 import { SampleItem } from "../samples/entities/sample-item.entity.js";
 import { Sample } from "../samples/entities/sample.entity.js";
@@ -28,11 +31,13 @@ let ReportDocumentService = class ReportDocumentService {
     repositories;
     identity;
     files;
+    ranges;
     dataSource;
-    constructor(repositories, identity, files, dataSource) {
+    constructor(repositories, identity, files, ranges, dataSource) {
         this.repositories = repositories;
         this.identity = identity;
         this.files = files;
+        this.ranges = ranges;
         this.dataSource = dataSource;
     }
     async forOrder(context, orderId, options) {
@@ -54,12 +59,13 @@ let ReportDocumentService = class ReportDocumentService {
             .filter((item) => item.testId !== null && item.status !== "CANCELLED")
             .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
         const [sections, signatories, letterhead] = await Promise.all([
-            this.sectionsFor(context, live, order.branchId, options.verifiedOnly === true),
+            this.sectionsFor(context, live, order, options.verifiedOnly === true),
             this.signatoriesFor(context, order.branchId),
             branch.letterheadFileId === null
                 ? Promise.resolve(null)
                 : this.files.dataUri(context, branch.letterheadFileId),
         ]);
+        const generatedAt = new Date();
         return {
             branch: {
                 name: branch.legalName ?? branch.name,
@@ -85,17 +91,19 @@ let ReportDocumentService = class ReportDocumentService {
             },
             report: options.report ?? null,
             sections,
+            timeline: timelineOf(order, sections, options.report ?? null, generatedAt),
             signatories,
-            generatedAt: new Date(),
+            generatedAt,
             watermark: options.watermark,
         };
     }
-    async sectionsFor(context, items, branchId, verifiedOnly) {
+    async sectionsFor(context, items, order, verifiedOnly) {
         if (items.length === 0)
             return [];
+        const branchId = order.branchId;
         const ids = items.map((item) => item.id);
         const statuses = verifiedOnly ? VERIFIED : STATED;
-        const [quantitative, micro, narrative, specimens, attributions] = await Promise.all([
+        const [quantitative, micro, narrative, specimens, attributions, departments] = await Promise.all([
             this.repositories.for(Result, context).find({
                 where: { orderItemId: In(ids), status: In(statuses) },
                 relations: { testParameter: true, referenceRange: true },
@@ -109,7 +117,16 @@ let ReportDocumentService = class ReportDocumentService {
                 .find({ where: { orderItemId: In(ids), status: In(statuses) } }),
             this.specimensFor(context, ids),
             this.attributionsFor(context, ids, branchId),
+            this.departmentsFor(context, items),
         ]);
+        const stated = new Set([
+            ...quantitative.map((row) => row.orderItemId),
+            ...micro.map((row) => row.orderItemId),
+            ...narrative.map((row) => row.orderItemId),
+        ]);
+        const pendingRows = verifiedOnly
+            ? new Map()
+            : await this.pendingRowsFor(context, items.filter((item) => !stated.has(item.id)), order, specimens);
         const sections = [];
         for (const item of items) {
             const test = item.test;
@@ -120,11 +137,45 @@ let ReportDocumentService = class ReportDocumentService {
                 testName: test.name,
                 testCode: test.code,
                 method: test.method,
-                departmentName: null,
+                departmentName: test.departmentId === null ? null : (departments.get(test.departmentId) ?? null),
                 specimen: specimens.get(item.id) ?? null,
                 verifiedBy: attribution?.who ?? null,
                 verifiedAt: attribution?.at ?? null,
+                pending: false,
             };
+            if (!stated.has(item.id)) {
+                if (verifiedOnly)
+                    continue;
+                sections.push(test.resultType === "MICROBIOLOGY"
+                    ? {
+                        ...base,
+                        kind: "MICROBIOLOGY",
+                        pending: true,
+                        verified: false,
+                        culture: { result: null, colonyCount: null, note: null, isolates: [] },
+                    }
+                    : test.resultType === "NARRATIVE"
+                        ? {
+                            ...base,
+                            kind: "NARRATIVE",
+                            pending: true,
+                            verified: false,
+                            narrative: {
+                                grossDescription: null,
+                                microscopy: null,
+                                impression: null,
+                                note: null,
+                            },
+                        }
+                        : {
+                            ...base,
+                            kind: "QUANTITATIVE",
+                            pending: true,
+                            verified: false,
+                            rows: pendingRows.get(item.id) ?? [],
+                        });
+                continue;
+            }
             if (test.resultType === "MICROBIOLOGY") {
                 const culture = micro.find((row) => row.orderItemId === item.id);
                 if (!culture)
@@ -194,6 +245,68 @@ let ReportDocumentService = class ReportDocumentService {
             });
         }
         return sections;
+    }
+    async pendingRowsFor(context, items, order, specimens) {
+        const quantitative = items.filter((item) => item.test !== null && item.test !== undefined && item.test.resultType === "QUANTITATIVE");
+        if (quantitative.length === 0)
+            return new Map();
+        const testIds = [
+            ...new Set(quantitative.map((item) => item.testId).filter((id) => id !== null)),
+        ];
+        const parameters = await this.repositories
+            .for(TestParameter, context)
+            .find({ where: { testId: In(testIds) } });
+        if (parameters.length === 0)
+            return new Map();
+        const byTest = new Map();
+        for (const parameter of [...parameters].sort((left, right) => left.displayOrder - right.displayOrder || left.name.localeCompare(right.name))) {
+            const kept = byTest.get(parameter.testId) ?? [];
+            kept.push(parameter);
+            byTest.set(parameter.testId, kept);
+        }
+        const subject = {
+            gender: order.patient.gender,
+            dateOfBirth: order.patient.dateOfBirth,
+        };
+        const resolved = new Map();
+        const buckets = new Map();
+        for (const item of quantitative) {
+            const at = specimens.get(item.id)?.collectedAt ?? order.createdAt;
+            const bucket = buckets.get(at.getTime()) ?? { at, parameterIds: [] };
+            bucket.parameterIds.push(...(byTest.get(item.testId ?? "") ?? []).map((row) => row.id));
+            buckets.set(at.getTime(), bucket);
+        }
+        for (const bucket of buckets.values()) {
+            const ranges = await this.ranges.resolveForParameters(context, bucket.parameterIds, subject, bucket.at);
+            for (const [parameterId, range] of ranges) {
+                resolved.set(`${String(bucket.at.getTime())}:${parameterId}`, formatRange(range));
+            }
+        }
+        const rows = new Map();
+        for (const item of quantitative) {
+            const at = specimens.get(item.id)?.collectedAt ?? order.createdAt;
+            rows.set(item.id, (byTest.get(item.testId ?? "") ?? []).map((parameter) => ({
+                parameter: parameter.name,
+                value: "",
+                unit: parameter.unit,
+                referenceRange: resolved.get(`${String(at.getTime())}:${parameter.id}`) ?? null,
+                flag: null,
+            })));
+        }
+        return rows;
+    }
+    async departmentsFor(context, items) {
+        const ids = [
+            ...new Set(items
+                .map((item) => item.test?.departmentId)
+                .filter((id) => id !== null && id !== undefined)),
+        ];
+        if (ids.length === 0)
+            return new Map();
+        const departments = await this.repositories
+            .for(Department, context)
+            .find({ where: { id: In(ids) } });
+        return new Map(departments.map((department) => [department.id, department.name]));
     }
     async attributionsFor(context, orderItemIds, branchId) {
         const rows = await this.dataSource.manager.query(`
@@ -276,9 +389,36 @@ ReportDocumentService = __decorate([
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         ReportIdentityService,
         FilesService,
+        ReferenceRangesService,
         DataSource])
 ], ReportDocumentService);
 export { ReportDocumentService };
+function timelineOf(order, sections, report, generatedAt) {
+    const collected = [];
+    const received = [];
+    for (const section of sections) {
+        if (section.specimen?.collectedAt != null)
+            collected.push(section.specimen.collectedAt);
+        if (section.specimen?.receivedAt != null)
+            received.push(section.specimen.receivedAt);
+    }
+    return {
+        registeredAt: order.createdAt,
+        collectedAt: earliest(collected),
+        receivedAt: latest(received),
+        reportedAt: report === null ? null : generatedAt,
+    };
+}
+function earliest(dates) {
+    return dates.length === 0
+        ? null
+        : dates.reduce((kept, date) => (date < kept ? date : kept), dates[0]);
+}
+function latest(dates) {
+    return dates.length === 0
+        ? null
+        : dates.reduce((kept, date) => (date > kept ? date : kept), dates[0]);
+}
 export function ageAt(dateOfBirth, on) {
     if (dateOfBirth === null)
         return "—";

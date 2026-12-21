@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 
 import { FilesModule } from "../files/files.module.js";
 import { PdfModule } from "../pdf/pdf.module.js";
+import { MasterDataModule } from "../master-data/master-data.module.js";
 import { NumberingModule } from "../numbering/numbering.module.js";
 import { CounterChannel } from "./delivery/counter.channel.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery/delivery-channel.js";
@@ -64,7 +65,7 @@ import { ReportsService } from "./reports.service.js";
  * repository, the same way it reads patients and orders.
  */
 @Module({
-  imports: [FilesModule, NumberingModule, PdfModule],
+  imports: [FilesModule, MasterDataModule, NumberingModule, PdfModule],
   controllers: [
     ReportsController,
     ReportLifecycleController,

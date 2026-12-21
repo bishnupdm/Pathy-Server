@@ -13,6 +13,8 @@ import request from "supertest";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { ReportDocumentService } from "../src/reports/report-document.service.js";
+import { systemContext } from "../src/tenant/types/tenant-context.js";
 import { ReferenceRange } from "../src/master-data/entities/reference-range.entity.js";
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { TestParameter } from "../src/master-data/entities/test-parameter.entity.js";
@@ -401,6 +403,42 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       // because the liver panel alone is a report.
       const detail = dataOf<ReportDetail>(await generate(order.id));
       expect(detail.versions).toHaveLength(1);
+    });
+
+    it("leaves a line with nothing stated off what is generated, though the preview prints its form", async () => {
+      const order = await orderAndReceive([liver.id, glucose.id]);
+      await reportAndVerify(lineFor(order, liver), totalProtein.id, "7.2");
+
+      // Nothing at all against the glucose — not a draft, not a submission.
+      const preview = dataOf<{ sections: { testName: string; pending: boolean }[] }>(
+        await request(httpServer(app))
+          .get(`/api/v1/orders/${order.id}/report/preview`)
+          .set(auth(token))
+          .expect(200),
+      );
+
+      // The preview prints it as the form the result will fill in
+      // (`docs/UI_IMPLEMENTATION_PLAN.md` §Y.2).
+      expect(preview.sections.map((section) => section.testName).sort()).toEqual([
+        "Fasting Glucose",
+        "Liver Panel",
+      ]);
+      expect(
+        preview.sections.find((section) => section.testName === "Fasting Glucose")?.pending,
+      ).toBe(true);
+
+      // What a patient would hold says nothing about it. This is the half
+      // of the rule the preview relaxed, and it is asserted against the
+      // document rather than the PDF because the bytes are opaque.
+      const generated = await app
+        .get(ReportDocumentService)
+        .forOrder(systemContext(alpha.tenant.id, [alpha.branch.id]), order.id, {
+          watermark: null,
+          verifiedOnly: true,
+        });
+
+      expect(generated.sections.map((section) => section.testName)).toEqual(["Liver Panel"]);
+      expect(generated.sections.every((section) => !section.pending)).toBe(true);
     });
 
     it("re-renders the unreleased version in place rather than adding one", async () => {

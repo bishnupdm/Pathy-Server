@@ -5,6 +5,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
 import { Injectable } from "@nestjs/common";
+import { code128bBars, code128bModuleCount } from "../billing/document/code128.js";
 const FLAG_LABEL = {
     NORMAL: "",
     LOW: "Low",
@@ -43,8 +44,9 @@ ${this.patientBlock(document)}
 <main>
 ${document.sections.length === 0
             ? `<p class="empty">No results have been reported against this order yet.</p>`
-            : document.sections.map((section) => this.section(section)).join("\n")}
+            : this.sections(document.sections)}
 </main>
+${document.sections.length === 0 ? "" : `<p class="end">~ End of report ~</p>`}
 ${this.signatures(document.signatories)}
 ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(document.branch.footer)}</footer>`}
 </body>
@@ -69,26 +71,45 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
 </header>`;
     }
     patientBlock(document) {
-        const { patient, order } = document;
+        const { patient, order, timeline } = document;
         return `<section class="parties">
   <dl>
     ${field("Patient", patient.name)}
     ${field("Patient ID", patient.code)}
     ${field("Age / Sex", `${patient.age}${patient.ageIsEstimated ? " (stated)" : ""} · ${titleCase(patient.gender)}`)}
+    ${field("Referred by", order.referringDoctor ?? "Self")}
   </dl>
   <dl>
     ${field("Order", order.number)}
-    ${field("Ordered", formatDateTime(order.placedAt))}
-    ${field("Referred by", order.referringDoctor ?? "—")}
     ${order.priority === "ROUTINE" ? "" : field("Priority", titleCase(order.priority))}
     ${document.report === null
             ? ""
-            : field("Report", `${document.report.number} · version ${String(document.report.version)}`)}
-    ${document.report?.releasedAt == null
-            ? ""
-            : field("Released", formatDateTime(document.report.releasedAt))}
+            : `<div class="issue">${field("Report", document.report.number)}${field("Version", String(document.report.version))}</div>`}
   </dl>
+  <div class="stamps">
+    ${barcodeSvg(order.number)}
+    <dl>
+      ${field("Registered", formatDateTime(timeline.registeredAt))}
+      ${field("Collected", timeline.collectedAt === null ? "—" : formatDateTime(timeline.collectedAt))}
+      ${field("Received", timeline.receivedAt === null ? "—" : formatDateTime(timeline.receivedAt))}
+      ${field("Reported", timeline.reportedAt === null ? "—" : formatDateTime(timeline.reportedAt))}
+    </dl>
+  </div>
 </section>`;
+    }
+    sections(sections) {
+        const ordered = [...sections].sort((left, right) => (left.departmentName ?? "\uffff").localeCompare(right.departmentName ?? "\uffff") ||
+            left.testName.localeCompare(right.testName));
+        let printed = null;
+        const parts = [];
+        for (const section of ordered) {
+            if (section.departmentName !== null && section.departmentName !== printed) {
+                parts.push(`<h2 class="department">${escape(section.departmentName)}</h2>`);
+            }
+            printed = section.departmentName;
+            parts.push(this.section(section));
+        }
+        return parts.join("\n");
     }
     section(section) {
         const specimen = section.specimen === null
@@ -103,8 +124,12 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
                 : this.narrative(section.narrative);
         return `<section class="test">
   <div class="test-head">
-    <h2>${escape(section.testName)}</h2>
-    ${section.verified ? "" : `<span class="unverified">Not yet verified</span>`}
+    <h3>${escape(section.testName)}</h3>
+    ${section.pending
+            ? `<span class="awaiting">Awaiting result</span>`
+            : section.verified
+                ? ""
+                : `<span class="unverified">Not yet verified</span>`}
   </div>
   ${section.method === null ? "" : `<p class="method">Method: ${escape(section.method)}</p>`}
   ${specimen}
@@ -151,7 +176,7 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
 </table>`;
         const isolates = culture.isolates
             .map((isolate) => `<div class="isolate">
-  <h3><em>${escape(isolate.organism)}</em>${isolate.colonyCount === null ? "" : ` — ${escape(isolate.colonyCount)}`}</h3>
+  <h4><em>${escape(isolate.organism)}</em>${isolate.colonyCount === null ? "" : ` — ${escape(isolate.colonyCount)}`}</h4>
   ${isolate.susceptibilities.length === 0
             ? `<p class="empty">No antibiotics were tested against this isolate.</p>`
             : `<table class="values grid">
@@ -182,7 +207,7 @@ ${culture.note === null ? "" : `<p class="note">${paragraphs(culture.note)}</p>`
         ];
         return blocks
             .filter(([, text]) => text !== null && text.trim() !== "")
-            .map(([heading, text]) => `<div class="prose"><h3>${escape(heading)}</h3>${paragraphs(text ?? "")}</div>`)
+            .map(([heading, text]) => `<div class="prose"><h4>${escape(heading)}</h4>${paragraphs(text ?? "")}</div>`)
             .join("\n");
     }
     signatures(signatories) {
@@ -224,6 +249,22 @@ export function escape(value) {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
+}
+function barcodeSvg(value) {
+    let bars;
+    let modules;
+    try {
+        bars = code128bBars(value);
+        modules = code128bModuleCount(value);
+    }
+    catch {
+        return `<p class="barcode-text">${escape(value)}</p>`;
+    }
+    const rects = bars
+        .map((bar) => `<rect x="${String(bar.offset)}" y="0" width="${String(bar.width)}" height="20" fill="#16181d"></rect>`)
+        .join("");
+    return `<svg class="barcode" viewBox="0 0 ${String(modules)} 20" preserveAspectRatio="none" role="img" aria-label="${escape(value)}">${rects}</svg>
+<p class="barcode-text">${escape(value)}</p>`;
 }
 function trimDecimal(value) {
     if (!value.includes("."))
@@ -275,26 +316,63 @@ const STYLES = `
   .letterhead .identity p { margin: 0 0 1mm; }
   .letterhead .accreditation { font-weight: 600; color: #16181d; }
   .parties {
-    display: flex;
-    justify-content: space-between;
-    gap: 10mm;
+    display: grid;
+    /* The stamps size to their content and the two text columns share
+       what is left: a long referring doctor must not push the barcode
+       off the page. */
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 6mm;
     margin: 4mm 0 6mm;
     padding-bottom: 3mm;
     border-bottom: 0.2mm solid #c9ccd4;
   }
-  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; }
+  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; }
+  .parties .stamps { display: flex; flex-direction: column; align-items: flex-end; gap: 1mm; }
+  .parties .stamps dl { font-size: 8pt; gap: 0.3mm 3mm; }
+  .parties .stamps dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .barcode { width: 42mm; height: 9mm; display: block; }
+  .barcode-text {
+    margin: 0;
+    font-size: 7.5pt;
+    letter-spacing: 0.06em;
+    text-align: center;
+    width: 42mm;
+    color: #4a4f5a;
+  }
   .parties div { display: contents; }
   .parties dt { margin: 0; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
   .parties dd { margin: 0; font-weight: 600; }
+  /* The report number and its version are one fact and read as one line. */
+  .parties .issue dd { white-space: nowrap; }
+  .department {
+    margin: 6mm 0 2mm;
+    font-size: 10pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    text-align: center;
+    color: #16181d;
+    border-bottom: 0.2mm solid #16181d;
+    padding-bottom: 1mm;
+    break-after: avoid;
+  }
+  .department:first-child { margin-top: 0; }
   .test { margin-bottom: 7mm; break-inside: auto; }
   .test-head { display: flex; align-items: baseline; gap: 4mm; border-bottom: 0.2mm solid #c9ccd4; }
-  .test-head h2 { margin: 0 0 1.5mm; font-size: 11pt; }
+  .test-head h3 { margin: 0 0 1.5mm; font-size: 11pt; }
   .unverified {
     font-size: 8pt;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: #9a3412;
+  }
+  .awaiting {
+    font-size: 8pt;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #6b7280;
   }
   .method, .specimen { margin: 1mm 0; font-size: 8.5pt; color: #4a4f5a; }
   table.values { width: 100%; border-collapse: collapse; margin-top: 2mm; }
@@ -315,9 +393,9 @@ const STYLES = `
   .abnormal { font-weight: 700; }
   .flag { font-size: 8pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
   .isolate { margin-top: 4mm; break-inside: avoid; }
-  .isolate h3 { margin: 0 0 1mm; font-size: 10pt; }
+  .isolate h4 { margin: 0 0 1mm; font-size: 10pt; }
   .prose { margin-top: 4mm; break-inside: avoid-page; }
-  .prose h3 {
+  .prose h4 {
     margin: 0 0 1mm;
     font-size: 8.5pt;
     text-transform: uppercase;
@@ -335,6 +413,13 @@ const STYLES = `
   .note { margin-top: 2mm; font-size: 8.5pt; color: #4a4f5a; }
   .note p { margin: 0 0 1.5mm; }
   .empty { color: #6b7280; font-style: italic; }
+  .end {
+    margin: 6mm 0 0;
+    text-align: center;
+    font-size: 8.5pt;
+    letter-spacing: 0.08em;
+    color: #6b7280;
+  }
   .signatures {
     display: flex;
     gap: 12mm;

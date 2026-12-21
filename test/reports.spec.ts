@@ -57,6 +57,8 @@ interface DocumentSection {
   kind: string;
   testName: string;
   verified: boolean;
+  pending: boolean;
+  departmentName: string | null;
   specimen: { barcode: string | null } | null;
   rows?: {
     parameter: string;
@@ -626,7 +628,7 @@ describe("reports — files, identity and rendering", () => {
       expect(document.watermark).toBe("PREVIEW");
     });
 
-    it("prints a stated result and leaves out a line with nothing on it", async () => {
+    it("prints a stated result, and a line with nothing on it as a pending form", async () => {
       const order = await orderAndReceive([liver.id, culture.id]);
 
       await request(httpServer(app))
@@ -637,12 +639,20 @@ describe("reports — files, identity and rendering", () => {
 
       const document = await documentFor(order.id);
 
-      // The culture has nothing reported, so it is absent rather than
-      // printed as a finding of "nothing".
-      expect(document.sections.map((section) => section.testName)).toEqual(["Liver Panel"]);
+      // Both: a preview is read by somebody watching work in progress, so
+      // it shows what is coming as well as what has arrived
+      // (`docs/UI_IMPLEMENTATION_PLAN.md` §Y.2). The culture is marked
+      // pending rather than printed as a finding of "nothing", and
+      // `report-lifecycle.spec.ts` holds the other half of this: a
+      // *generated* report leaves the line off entirely.
+      expect(document.sections.map((section) => section.testName)).toEqual([
+        "Liver Panel",
+        "Urine Culture",
+      ]);
 
       const section = document.sections[0];
       expect(section?.kind).toBe("QUANTITATIVE");
+      expect(section?.pending).toBe(false);
       expect(section?.verified).toBe(false);
       expect(section?.specimen?.barcode).toMatch(/^S-/);
       expect(section?.rows?.[0]).toMatchObject({
@@ -652,6 +662,42 @@ describe("reports — files, identity and rendering", () => {
         referenceRange: "6 – 8.3",
         flag: "HIGH",
       });
+
+      const waiting = document.sections[1];
+      expect(waiting?.pending).toBe(true);
+      expect(waiting?.verified).toBe(false);
+      expect(waiting?.culture?.result).toBeNull();
+      expect(waiting?.culture?.isolates).toEqual([]);
+    });
+
+    it("gives a pending quantitative line its parameters, units and ranges", async () => {
+      const order = await orderAndReceive([liver.id]);
+
+      const document = await documentFor(order.id);
+      const section = document.sections[0];
+
+      // The form the result will fill in: every parameter the test
+      // defines, with the range that will interpret it and no value. A
+      // blank row with no range would be a table of nothing.
+      expect(section?.pending).toBe(true);
+      expect(section?.rows?.length).toBeGreaterThan(0);
+      expect(section?.rows?.[0]).toMatchObject({
+        parameter: "Total Protein",
+        value: "",
+        unit: "g/dL",
+        referenceRange: "6 – 8.3",
+        flag: null,
+      });
+    });
+
+    it("names the department each test belongs to", async () => {
+      const order = await orderAndReceive([liver.id]);
+
+      const document = await documentFor(order.id);
+
+      // The band the renderer groups under. Resolved, not null — it was
+      // hard-coded null until §Y.
+      expect(document.sections[0]?.departmentName).not.toBeNull();
     });
 
     it("assembles a susceptibility grid and a narrative", async () => {
@@ -748,6 +794,12 @@ describe("reports — files, identity and rendering", () => {
         referringDoctor: null,
       },
       report: null,
+      timeline: {
+        registeredAt: new Date("2026-09-25T06:00:00.000Z"),
+        collectedAt: null,
+        receivedAt: null,
+        reportedAt: null,
+      },
       signatories: [],
       generatedAt: new Date("2026-09-25T07:00:00.000Z"),
       watermark: null,
@@ -761,6 +813,7 @@ describe("reports — files, identity and rendering", () => {
       verified: true,
       verifiedBy: null,
       verifiedAt: null,
+      pending: false,
     };
 
     it("renders a quantitative table with its reference range and flag", () => {
