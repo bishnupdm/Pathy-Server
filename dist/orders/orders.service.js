@@ -410,17 +410,18 @@ let OrdersService = class OrdersService {
         });
     }
     itemsQuery(context) {
-        return this.repositories
+        return (this.repositories
             .for(Order, context)
             .createQueryBuilder("order")
             .leftJoinAndSelect("order.patient", "patient")
             .leftJoinAndSelect("order.visit", "visit")
+            .leftJoinAndSelect("visit.doctor", "doctor")
             .leftJoinAndSelect("order.branch", "branch")
             .leftJoinAndSelect("order.items", "item")
             .leftJoinAndSelect("item.test", "test")
             .leftJoinAndSelect("item.package", "package")
             .orderBy("item.packageId", "ASC", "NULLS FIRST")
-            .addOrderBy("test.name", "ASC", "NULLS FIRST");
+            .addOrderBy("test.name", "ASC", "NULLS FIRST"));
     }
     assertVisibleBranch(context, order) {
         if (context.authorizedBranchIds.includes(order.branchId))

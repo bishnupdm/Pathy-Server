@@ -766,17 +766,25 @@ export class OrdersService {
    * tests it paid for.
    */
   private itemsQuery(context: TenantContext): SelectQueryBuilder<Order> {
-    return this.repositories
-      .for(Order, context)
-      .createQueryBuilder("order")
-      .leftJoinAndSelect("order.patient", "patient")
-      .leftJoinAndSelect("order.visit", "visit")
-      .leftJoinAndSelect("order.branch", "branch")
-      .leftJoinAndSelect("order.items", "item")
-      .leftJoinAndSelect("item.test", "test")
-      .leftJoinAndSelect("item.package", "package")
-      .orderBy("item.packageId", "ASC", "NULLS FIRST")
-      .addOrderBy("test.name", "ASC", "NULLS FIRST");
+    return (
+      this.repositories
+        .for(Order, context)
+        .createQueryBuilder("order")
+        .leftJoinAndSelect("order.patient", "patient")
+        .leftJoinAndSelect("order.visit", "visit")
+        // The referrer, which is the visit's property and never the order's
+        // (docs/DATABASE.md's inheritance chain). Joined here because the
+        // case sidebar states "Referred by" on every screen about an order
+        // and reads it from this endpoint — the invoice response has always
+        // joined it for the same reason.
+        .leftJoinAndSelect("visit.doctor", "doctor")
+        .leftJoinAndSelect("order.branch", "branch")
+        .leftJoinAndSelect("order.items", "item")
+        .leftJoinAndSelect("item.test", "test")
+        .leftJoinAndSelect("item.package", "package")
+        .orderBy("item.packageId", "ASC", "NULLS FIRST")
+        .addOrderBy("test.name", "ASC", "NULLS FIRST")
+    );
   }
 
   /** Branch access is a second axis of authorisation, checked on every read. */
