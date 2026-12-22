@@ -149,7 +149,7 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
     quantitative(rows) {
         return `<table class="values">
   <thead>
-    <tr><th>Parameter</th><th class="num">Result</th><th>Unit</th><th>Reference</th></tr>
+    <tr><th>Test</th><th class="num">Value</th><th>Unit</th><th>Reference</th></tr>
   </thead>
   <tbody>
     ${rows

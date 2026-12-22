@@ -122,7 +122,7 @@ let ResultLifecycleService = class ResultLifecycleService {
             ? this.repositories.inTransaction(OrderItem, context, manager)
             : this.repositories.for(OrderItem, context);
         const orderItem = await items.findByIdOrFail(orderItemId, {
-            relations: { test: true, order: { patient: true } },
+            relations: { test: true, order: { patient: true, visit: { doctor: true } } },
         });
         this.repositories.assertBranchAuthorized(context, orderItem.order.branchId);
         if (orderItem.test === null) {

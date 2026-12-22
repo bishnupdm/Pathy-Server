@@ -298,8 +298,14 @@ export class ResultLifecycleService {
       ? this.repositories.inTransaction(OrderItem, context, manager)
       : this.repositories.for(OrderItem, context);
 
+    // The visit's doctor travels with the order because every result sheet
+    // now states who referred the patient — the same fact the report's head
+    // carries (`ReportDocumentService`), resolved here once rather than by
+    // three screens chasing the visit for it. It is a LEFT JOIN on an
+    // indexed FK, and it loads on the write paths too, which is the price
+    // of one loader for reads and writes rather than two that can disagree.
     const orderItem = await items.findByIdOrFail(orderItemId, {
-      relations: { test: true, order: { patient: true } },
+      relations: { test: true, order: { patient: true, visit: { doctor: true } } },
     });
 
     this.repositories.assertBranchAuthorized(context, orderItem.order.branchId);
