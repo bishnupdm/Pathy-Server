@@ -8,6 +8,7 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { StoredFile } from "./entities/file.entity.js";
 import type { FileEntityType } from "./entities/file.entity.js";
+import { probeImage } from "./image-probe.js";
 import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
 import type { StorageProvider } from "./storage/storage-provider.js";
 
@@ -20,6 +21,18 @@ import type { StorageProvider } from "./storage/storage-provider.js";
  * a photographed letterhead.
  */
 export const IMAGE_MIME_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
+
+/**
+ * The size an embedded image has to be between.
+ *
+ * 64px on the short edge is roughly the smallest a signature can be and
+ * still read when scaled into a 20mm band; 6000 on the long edge is a
+ * generous 300dpi scan of a full-width A4 letterhead. Both are about what
+ * the **document** needs, not about what the upload costs — the two-megabyte
+ * cap in the controller is the second.
+ */
+export const MIN_IMAGE_EDGE = 64;
+export const MAX_IMAGE_EDGE = 6000;
 
 const EXTENSIONS: Record<string, string> = {
   "image/png": "png",
@@ -191,6 +204,71 @@ export class FilesService {
       code: ApiErrorCode.VALIDATION_FAILED,
       message: `That file is a ${mimeType || "unknown type"}. Upload a PNG, JPEG or WebP image.`,
     });
+  }
+
+  /**
+   * Refuse anything whose **bytes** are not an image this system embeds.
+   *
+   * `assertImage` reads the label the browser attached; this reads the
+   * file. A caller can call anything `image/png`, and these bytes end up
+   * inlined into every document the laboratory issues — so the type is
+   * taken from the signature and the declared one has to agree with it.
+   *
+   * The bounds are the other half. A header band is a fixed number of
+   * millimetres: artwork far below `MIN_IMAGE_EDGE` prints visibly soft,
+   * and artwork above `MAX_IMAGE_EDGE` makes every PDF tens of megabytes.
+   * Neither is apparent on a laptop screen, which is why the server says
+   * so rather than letting it be discovered on paper.
+   *
+   * Returns the probed dimensions, for a caller that wants to report them.
+   */
+  assertImageBytes(mimeType: string, bytes: Buffer): { width: number; height: number } {
+    this.assertImage(mimeType);
+
+    const probed = probeImage(bytes);
+
+    if (probed === null) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message:
+          "That file is not a readable PNG, JPEG or WebP image. " +
+          "It may be corrupt, or renamed from another format.",
+      });
+    }
+
+    // A mismatch is the case this check exists for: the label said one
+    // thing and the bytes say another.
+    if (probed.format !== mimeType) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: `That file was sent as ${mimeType} but its contents are ${probed.format}.`,
+      });
+    }
+
+    const smallest = Math.min(probed.width, probed.height);
+    const largest = Math.max(probed.width, probed.height);
+
+    if (smallest < MIN_IMAGE_EDGE) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message:
+          `That image is ${String(probed.width)} × ${String(probed.height)} pixels, ` +
+          `which prints blurred. Upload one at least ${String(MIN_IMAGE_EDGE)} pixels on ` +
+          "its shorter side.",
+      });
+    }
+
+    if (largest > MAX_IMAGE_EDGE) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message:
+          `That image is ${String(probed.width)} × ${String(probed.height)} pixels. ` +
+          `Resize it to at most ${String(MAX_IMAGE_EDGE)} pixels on its longer side — ` +
+          "anything larger only makes every document slower to open.",
+      });
+    }
+
+    return { width: probed.width, height: probed.height };
   }
 
   private keyFor(context: TenantContext, file: StorableFile, fileId: string): string {

@@ -19,6 +19,8 @@ import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { DeliveryService } from "./delivery/delivery.service.js";
 import { ReportVersion } from "./entities/report-version.entity.js";
 import { Report } from "./entities/report.entity.js";
+import { DocumentChromeService } from "../documents/document-chrome.service.js";
+import { pdfOptionsFor } from "../documents/document-chrome.html.js";
 import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 import type { PdfRenderer } from "../pdf/pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
@@ -104,6 +106,7 @@ export class ReportLifecycleService {
     private readonly repositories: TenantRepositoryFactory,
     private readonly documents: ReportDocumentService,
     private readonly html: ReportHtmlService,
+    private readonly chrome: DocumentChromeService,
     private readonly files: FilesService,
     private readonly numbering: NumberingService,
     @Inject(PDF_RENDERER) private readonly pdf: PdfRenderer,
@@ -482,7 +485,15 @@ export class ReportLifecycleService {
       });
     }
 
-    return this.pdf.render(this.html.render(document));
+    // The template in force now. A **generated** version is rendered under
+    // it and the bytes are stored (`report_versions.file_id` is NOT NULL),
+    // so a later template change cannot reach a document already issued —
+    // which is why a report carries no `template_version_id` the way an
+    // invoice does. Its stamp is its PDF.
+    const order = await this.order(context, orderId);
+    const chrome = await this.chrome.forBranch(context, order.branchId, "REPORT");
+
+    return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));
   }
 
   private async order(context: TenantContext, orderId: string): Promise<Order> {

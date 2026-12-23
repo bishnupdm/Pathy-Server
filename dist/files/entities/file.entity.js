@@ -9,7 +9,14 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, } from "typeorm";
 import { Tenant } from "../../tenant/entities/tenant.entity.js";
-export const FILE_ENTITY_TYPES = ["BRANCH_LETTERHEAD", "SIGNATORY_SIGNATURE", "REPORT"];
+export const FILE_ENTITY_TYPES = [
+    "BRANCH_LETTERHEAD",
+    "SIGNATORY_SIGNATURE",
+    "REPORT",
+    "TENANT_LOGO",
+    "DOCUMENT_HEADER",
+    "DOCUMENT_FOOTER",
+];
 let StoredFile = class StoredFile {
     id;
     tenantId;

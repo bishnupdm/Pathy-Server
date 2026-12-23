@@ -17,6 +17,7 @@ import { RequirePermissions } from "../roles/decorators/require-permissions.deco
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { BillingService } from "./billing.service.js";
+import { ReceiptService } from "./document/receipt.service.js";
 import { BillService } from "./document/bill.service.js";
 import {
   BillRenderQueryDto,
@@ -176,7 +177,10 @@ export class InvoicesController {
  */
 @Controller({ path: "payments", version: "1" })
 export class PaymentsController {
-  constructor(private readonly billing: BillingService) {}
+  constructor(
+    private readonly billing: BillingService,
+    private readonly receipts: ReceiptService,
+  ) {}
 
   @RequirePermissions("payment:read")
   @Get()
@@ -202,5 +206,50 @@ export class PaymentsController {
   @HttpCode(HttpStatus.OK)
   void(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
     return this.billing.voidPayment(tenant, id);
+  }
+
+  /**
+   * The receipt for one payment — the document model
+   * (docs/UI_IMPLEMENTATION_PLAN.md §AD.6).
+   *
+   * Hangs off the **payment**, not the invoice, and that is the whole of
+   * "do not generate a receipt for an unpaid invoice": there is no route
+   * from an invoice to a receipt, so an unpaid one cannot produce a
+   * document that says money was received.
+   *
+   * `payment:read` and nothing more: it states what is already on the
+   * payment row, arranged for paper.
+   */
+  @RequirePermissions("payment:read")
+  @Get(":id/receipt")
+  receipt(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.receipts.document(tenant, id);
+  }
+
+  /**
+   * The rendered receipt.
+   *
+   * Bypasses the `{ data }` envelope: it answers with bytes. The same
+   * arrangement as `bill.pdf` — headers on the response so a refusal is not
+   * labelled `application/pdf`, `inline` because somebody at a counter is
+   * about to press print, and never cached.
+   */
+  @RequirePermissions("payment:read")
+  @Get(":id/receipt.pdf")
+  async receiptPdf(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Res() response: Response,
+  ) {
+    const payment = await this.billing.findPayment(tenant, id);
+    const pdf = await this.receipts.pdfFor(tenant, id);
+
+    response
+      .status(HttpStatus.OK)
+      .setHeader("Content-Type", "application/pdf")
+      .setHeader("Content-Length", String(pdf.length))
+      .setHeader("Cache-Control", "no-store")
+      .setHeader("Content-Disposition", `inline; filename="receipt-${payment.paymentNumber}.pdf"`)
+      .send(pdf);
   }
 }

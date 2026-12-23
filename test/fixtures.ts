@@ -48,6 +48,13 @@ const TABLES_IN_DELETE_ORDER = [
   "samples",
   "payments",
   "invoices",
+  // Document templates (docs/UI_IMPLEMENTATION_PLAN.md §AD). After the two
+  // documents that stamp a version, because `invoices` and `payments` hold
+  // a RESTRICT key onto `document_template_versions` — the same ordering
+  // rule the rest of this list follows.
+  "document_template_versions",
+  "document_templates",
+  "lab_branding",
   "order_items",
   "orders",
   "visits",

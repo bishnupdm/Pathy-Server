@@ -1,5 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common";
 
+import { DocumentChromeService } from "../../documents/document-chrome.service.js";
+import { pdfOptionsFor } from "../../documents/document-chrome.html.js";
+import { TenantRepositoryFactory } from "../../tenant/tenant-scoped.repository.js";
+import { Invoice } from "../entities/invoice.entity.js";
 import type { BillPageSize } from "../dto/billing.dto.js";
 import { PDF_RENDERER } from "../../pdf/pdf-renderer.js";
 import type { PdfRenderer } from "../../pdf/pdf-renderer.js";
@@ -7,6 +11,10 @@ import type { TenantContext } from "../../tenant/types/tenant-context.js";
 import { BillDocumentService } from "./bill-document.service.js";
 import { BillHtmlService } from "./bill-html.service.js";
 import type { BillDocument } from "./bill-document.js";
+import type { DocumentChrome } from "../../documents/document-chrome.js";
+
+/** A bill, as the API carries it: the model with its chrome alongside. */
+export type BillDocumentView = BillDocument & { chrome: DocumentChrome };
 
 /**
  * Rendering a bill (docs/UI_IMPLEMENTATION_PLAN.md §T.5, register item
@@ -46,20 +54,35 @@ import type { BillDocument } from "./bill-document.js";
 @Injectable()
 export class BillService {
   constructor(
+    private readonly repositories: TenantRepositoryFactory,
     private readonly documents: BillDocumentService,
     private readonly html: BillHtmlService,
+    private readonly chrome: DocumentChromeService,
     @Inject(PDF_RENDERER) private readonly pdf: PdfRenderer,
   ) {}
 
   /**
-   * The document model, for a caller that wants the data rather than a PDF.
+   * The document model **and the chrome it prints in**.
    *
    * This is what the browser renders its on-screen preview from, so the
    * screen and the paper are two renderings of **one model** rather than
-   * two independent compositions that could drift (§T.7 note 1).
+   * two independent compositions that could drift (§T.7 note 1). Once a
+   * template decides the head and the foot, the chrome has to travel with
+   * the model or that sentence stops being true of the furniture.
+   *
+   * Resolved from the invoice's **stamp**, like the PDF — so a bill opened
+   * six weeks later shows on screen what the patient is holding, rather
+   * than what the laboratory prints today.
    */
-  async document(context: TenantContext, invoiceId: string): Promise<BillDocument> {
-    return this.documents.forInvoice(context, invoiceId);
+  async document(context: TenantContext, invoiceId: string): Promise<BillDocumentView> {
+    const invoice = await this.repositories.for(Invoice, context).findByIdOrFail(invoiceId);
+
+    const [document, chrome] = await Promise.all([
+      this.documents.forInvoice(context, invoiceId),
+      this.chrome.forVersion(context, invoice.templateVersionId, invoice.branchId, "INVOICE"),
+    ]);
+
+    return { ...document, chrome };
   }
 
   /**
@@ -73,9 +96,18 @@ export class BillService {
   async pdfFor(
     context: TenantContext,
     invoiceId: string,
-    pageSize: BillPageSize = "A5",
+    pageSize?: BillPageSize,
   ): Promise<Buffer> {
-    const document = await this.document(context, invoiceId);
-    return this.pdf.render(this.html.render(document, pageSize));
+    // The chrome comes from the version stamped on the invoice, which is
+    // what makes a bill reprinted six weeks later match the paper the
+    // patient was handed — see `document-template-version.entity.ts`.
+    const { chrome, ...document } = await this.document(context, invoiceId);
+
+    return this.pdf.render(
+      // The caller's stock wins where they named one, because it is the
+      // tray at the counter that asked; the template decides otherwise.
+      this.html.render(document, pageSize ?? chrome.page.size, chrome),
+      pdfOptionsFor(chrome),
+    );
   }
 }

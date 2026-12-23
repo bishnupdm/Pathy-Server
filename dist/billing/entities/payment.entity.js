@@ -28,6 +28,7 @@ let Payment = class Payment extends BaseEntity {
     paidAt;
     createdBy;
     createdByUser;
+    templateVersionId;
 };
 __decorate([
     Column({ name: "tenant_id", type: "uuid" }),
@@ -92,6 +93,10 @@ __decorate([
     JoinColumn({ name: "created_by" }),
     __metadata("design:type", Object)
 ], Payment.prototype, "createdByUser", void 0);
+__decorate([
+    Column({ name: "template_version_id", type: "uuid", nullable: true }),
+    __metadata("design:type", Object)
+], Payment.prototype, "templateVersionId", void 0);
 Payment = __decorate([
     Entity("payments"),
     Index("uq_payments_tenant_branch_number", ["tenantId", "branchId", "paymentNumber"], {

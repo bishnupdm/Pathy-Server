@@ -11,32 +11,47 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 import { Inject, Injectable } from "@nestjs/common";
+import { DocumentChromeService } from "../documents/document-chrome.service.js";
+import { pdfOptionsFor } from "../documents/document-chrome.html.js";
+import { Order } from "../orders/entities/order.entity.js";
+import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
 import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 const PREVIEW_WATERMARK = "PREVIEW";
 let ReportsService = class ReportsService {
+    repositories;
     documents;
     html;
+    chrome;
     pdf;
-    constructor(documents, html, pdf) {
+    constructor(repositories, documents, html, chrome, pdf) {
+        this.repositories = repositories;
         this.documents = documents;
         this.html = html;
+        this.chrome = chrome;
         this.pdf = pdf;
     }
     async preview(context, orderId) {
-        return this.documents.forOrder(context, orderId, { watermark: PREVIEW_WATERMARK });
+        const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
+        const [document, chrome] = await Promise.all([
+            this.documents.forOrder(context, orderId, { watermark: PREVIEW_WATERMARK }),
+            this.chrome.forBranch(context, order.branchId, "REPORT"),
+        ]);
+        return { ...document, chrome };
     }
     async previewPdf(context, orderId) {
-        const document = await this.preview(context, orderId);
-        return this.pdf.render(this.html.render(document));
+        const { chrome, ...document } = await this.preview(context, orderId);
+        return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));
     }
 };
 ReportsService = __decorate([
     Injectable(),
-    __param(2, Inject(PDF_RENDERER)),
-    __metadata("design:paramtypes", [ReportDocumentService,
-        ReportHtmlService, Object])
+    __param(4, Inject(PDF_RENDERER)),
+    __metadata("design:paramtypes", [TenantRepositoryFactory,
+        ReportDocumentService,
+        ReportHtmlService,
+        DocumentChromeService, Object])
 ], ReportsService);
 export { ReportsService };
 //# sourceMappingURL=reports.service.js.map

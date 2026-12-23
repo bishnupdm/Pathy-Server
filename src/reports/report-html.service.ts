@@ -1,6 +1,13 @@
 import { Injectable } from "@nestjs/common";
 
 import { code128bBars, code128bModuleCount } from "../billing/document/code128.js";
+import {
+  chromeCss,
+  chromeFooterHtml,
+  chromeHeaderHtml,
+  chromeWatermarkHtml,
+} from "../documents/document-chrome.html.js";
+import type { ChromeBody, DocumentChrome } from "../documents/document-chrome.js";
 
 import type { ResultFlag } from "../database/entities/status.js";
 import type {
@@ -75,28 +82,51 @@ const SUSCEPTIBILITY_LABEL: Record<string, string> = {
  */
 @Injectable()
 export class ReportHtmlService {
-  render(document: ReportDocument): string {
+  /**
+   * The report, as a complete self-contained document.
+   *
+   * `chrome` is the laboratory's template, resolved
+   * (docs/UI_IMPLEMENTATION_PLAN.md §AD). It is **optional**, and when it
+   * is absent this renders exactly what it rendered before templates
+   * existed — which is what lets Phase 12's suites keep asserting the
+   * document they were written against.
+   *
+   * When it is present the chrome owns the page: its stylesheet is emitted
+   * **after** this document's own, so the page size, margins, palette,
+   * typeface, head and foot override the built-in ones rather than fighting
+   * them. The body below is still this file's.
+   */
+  render(document: ReportDocument, chrome?: DocumentChrome): string {
+    const body = chrome?.body;
+
     return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <title>${escape(document.patient.name)} — ${escape(document.order.number)}</title>
-<style>${STYLES}</style>
+<style>${STYLES}${chrome === undefined ? "" : chromeCss(chrome)}</style>
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
-${this.letterhead(document)}
-${this.patientBlock(document)}
+${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
+${chrome === undefined ? this.letterhead(document) : chromeHeaderHtml(chrome)}
+${this.patientBlock(document, body)}
 <main>
 ${
   document.sections.length === 0
     ? `<p class="empty">No results have been reported against this order yet.</p>`
-    : this.sections(document.sections)
+    : this.sections(document.sections, body)
 }
 </main>
 ${document.sections.length === 0 ? "" : `<p class="end">~ End of report ~</p>`}
-${this.signatures(document.signatories)}
-${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(document.branch.footer)}</footer>`}
+${body?.showSignatures === false ? "" : this.signatures(document.signatories, body)}
+${
+  chrome === undefined
+    ? document.branch.footer === null
+      ? ""
+      : `<footer class="note">${paragraphs(document.branch.footer)}</footer>`
+    : chromeFooterHtml(chrome)
+}
 </body>
 </html>`;
   }
@@ -143,7 +173,7 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
    * paper looks to answer "when was this drawn" and "is this the right
    * sample".
    */
-  private patientBlock(document: ReportDocument): string {
+  private patientBlock(document: ReportDocument, body?: ChromeBody): string {
     const { patient, order, timeline } = document;
 
     return `<section class="parties">
@@ -151,7 +181,7 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
     ${field("Patient", patient.name)}
     ${field("Patient ID", patient.code)}
     ${field("Age / Sex", `${patient.age}${patient.ageIsEstimated ? " (stated)" : ""} · ${titleCase(patient.gender)}`)}
-    ${field("Referred by", order.referringDoctor ?? "Self")}
+    ${body?.showReferringDoctor === false ? "" : field("Referred by", order.referringDoctor ?? "Self")}
   </dl>
   <dl>
     ${field("Order", order.number)}
@@ -166,13 +196,17 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
     }
   </dl>
   <div class="stamps">
-    ${barcodeSvg(order.number)}
-    <dl>
+    ${body?.showBarcode === false ? "" : barcodeSvg(order.number)}
+    ${
+      body?.showTimeline === false
+        ? ""
+        : `<dl>
       ${field("Registered", formatDateTime(timeline.registeredAt))}
       ${field("Collected", timeline.collectedAt === null ? "—" : formatDateTime(timeline.collectedAt))}
       ${field("Received", timeline.receivedAt === null ? "—" : formatDateTime(timeline.receivedAt))}
       ${field("Reported", timeline.reportedAt === null ? "—" : formatDateTime(timeline.reportedAt))}
-    </dl>
+    </dl>`
+    }
   </div>
 </section>`;
   }
@@ -190,7 +224,7 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
    * one ("General") would put a word on a document the laboratory never
    * configured.
    */
-  private sections(sections: readonly ReportSection[]): string {
+  private sections(sections: readonly ReportSection[], body?: ChromeBody): string {
     const ordered = [...sections].sort(
       (left, right) =>
         (left.departmentName ?? "\uffff").localeCompare(right.departmentName ?? "\uffff") ||
@@ -205,16 +239,16 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
         parts.push(`<h2 class="department">${escape(section.departmentName)}</h2>`);
       }
       printed = section.departmentName;
-      parts.push(this.section(section));
+      parts.push(this.section(section, body));
     }
 
     return parts.join("\n");
   }
 
   /** One ordered test, in whichever of the three layouts it reports in. */
-  private section(section: ReportSection): string {
+  private section(section: ReportSection, body?: ChromeBody): string {
     const specimen =
-      section.specimen === null
+      section.specimen === null || body?.showSpecimen === false
         ? ""
         : `<p class="specimen">Specimen ${escape(section.specimen.barcode ?? "—")}${
             section.specimen.collectedAt === null
@@ -222,9 +256,9 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
               : ` · collected ${escape(formatDateTime(section.specimen.collectedAt))}`
           }</p>`;
 
-    const body =
+    const findings =
       section.kind === "QUANTITATIVE"
-        ? this.quantitative(section.rows)
+        ? this.quantitative(section.rows, body)
         : section.kind === "MICROBIOLOGY"
           ? this.microbiology(section.culture)
           : this.narrative(section.narrative);
@@ -244,9 +278,13 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
           : `<span class="unverified">Not yet verified</span>`
     }
   </div>
-  ${section.method === null ? "" : `<p class="method">Method: ${escape(section.method)}</p>`}
+  ${
+    section.method === null || body?.showMethod === false
+      ? ""
+      : `<p class="method">Method: ${escape(section.method)}</p>`
+  }
   ${specimen}
-  ${body}
+  ${findings}
   ${this.attribution(section)}
 </section>`;
   }
@@ -279,24 +317,33 @@ ${document.branch.footer === null ? "" : `<footer class="note">${paragraphs(docu
    * value it qualifies. An abnormal value is bold *and* labelled: colour
    * cannot be relied on in a document that will be photocopied.
    */
-  private quantitative(rows: readonly QuantitativeRow[]): string {
+  private quantitative(rows: readonly QuantitativeRow[], body?: ChromeBody): string {
+    // Three columns a template may withhold. The header and every row read
+    // the same three flags, so a hidden column cannot leave an orphaned
+    // heading above values that moved left.
+    const units = body?.showUnits !== false;
+    const ranges = body?.showReferenceRanges !== false;
+    const flags = body?.showAbnormalFlags !== false;
+
     return `<table class="values">
   <thead>
-    <tr><th>Test</th><th class="num">Value</th><th>Unit</th><th>Reference</th></tr>
+    <tr><th>Test</th><th class="num">Value</th>${units ? "<th>Unit</th>" : ""}${
+      ranges ? "<th>Reference</th>" : ""
+    }</tr>
   </thead>
   <tbody>
     ${rows
       .map((row) => {
-        const abnormal = row.flag !== null && row.flag !== "NORMAL";
-        const label = row.flag === null ? "" : FLAG_LABEL[row.flag];
+        const abnormal = flags && row.flag !== null && row.flag !== "NORMAL";
+        const label = !flags || row.flag === null ? "" : FLAG_LABEL[row.flag];
 
         return `<tr>
       <td>${escape(row.parameter)}</td>
       <td class="num${abnormal ? " abnormal" : ""}">${escape(trimDecimal(row.value))}${
         label === "" ? "" : ` <span class="flag">${escape(label)}</span>`
       }</td>
-      <td>${escape(row.unit ?? "—")}</td>
-      <td>${escape(row.referenceRange ?? "—")}</td>
+      ${units ? `<td>${escape(row.unit ?? "—")}</td>` : ""}
+      ${ranges ? `<td>${escape(row.referenceRange ?? "—")}</td>` : ""}
     </tr>`;
       })
       .join("\n")}
@@ -393,10 +440,17 @@ ${culture.note === null ? "" : `<p class="note">${paragraphs(culture.note)}</p>`
    * page of its own with nothing above it — a signed page with no findings
    * is the one page of a report that must not exist.
    */
-  private signatures(signatories: readonly ReportSignatoryBlock[]): string {
+  private signatures(signatories: readonly ReportSignatoryBlock[], body?: ChromeBody): string {
     if (signatories.length === 0) return "";
 
-    return `<section class="signatures">
+    // The template reserves the band; the signatures fill it. A fixed
+    // minimum height is what stops a one-signatory report putting a name
+    // immediately under the last result row, where it reads as a comment
+    // on that row rather than as an authorisation of the page.
+    const reserved =
+      body === undefined ? "" : ` style="min-height:${body.signatureHeightMm.toFixed(1)}mm"`;
+
+    return `<section class="signatures"${reserved}>
   ${signatories
     .map(
       (signatory) => `<div class="signature">

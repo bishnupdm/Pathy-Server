@@ -7,6 +7,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+import { DocumentTemplatesService } from "../documents/document-templates.service.js";
 import { BadRequestException, ConflictException, Injectable, NotFoundException, } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
@@ -21,10 +22,12 @@ const OUTSTANDING = ["ISSUED", "PARTIALLY_PAID"];
 let BillingService = class BillingService {
     repositories;
     numbering;
+    templates;
     dataSource;
-    constructor(repositories, numbering, dataSource) {
+    constructor(repositories, numbering, templates, dataSource) {
         this.repositories = repositories;
         this.numbering = numbering;
+        this.templates = templates;
         this.dataSource = dataSource;
     }
     async listInvoices(context, query) {
@@ -96,12 +99,14 @@ let BillingService = class BillingService {
         return this.findInvoice(context, created);
     }
     async insertInvoice(context, dto, branchId) {
+        const templateVersionId = await this.templates.currentVersionId(context, branchId, "INVOICE");
         try {
             return await this.dataSource.transaction(async (manager) => {
                 const invoiceNumber = await this.numbering.next(manager, NumberScope.INVOICE, context.tenantId, branchId);
                 const rows = await manager.query(`INSERT INTO "invoices" (
              "id", "tenant_id", "branch_id", "order_id", "invoice_number",
-             "subtotal", "discount", "tax", "paid_amount", "status", "version"
+             "subtotal", "discount", "tax", "paid_amount", "status", "version",
+             "template_version_id"
            )
            SELECT coalesce($1::uuid, gen_random_uuid()),
                   o."tenant_id",
@@ -117,7 +122,8 @@ let BillingService = class BillingService {
                       THEN 'PAID'
                     ELSE 'ISSUED'
                   END,
-                  1
+                  1,
+                  $7::uuid
              FROM "orders" o
             WHERE o."id" = $5
               AND o."tenant_id" = $6
@@ -129,6 +135,7 @@ let BillingService = class BillingService {
                     dto.tax ?? "0",
                     dto.orderId,
                     context.tenantId,
+                    templateVersionId,
                 ]);
                 const id = rows[0]?.id;
                 if (!id) {
@@ -238,10 +245,12 @@ let BillingService = class BillingService {
             if (existing)
                 return this.findPayment(context, existing.id);
         }
-        const created = await this.settle(context, dto);
+        const invoice = await this.repositories.for(Invoice, context).findByIdOrFail(dto.invoiceId);
+        const templateVersionId = await this.templates.currentVersionId(context, invoice.branchId, "RECEIPT");
+        const created = await this.settle(context, dto, templateVersionId);
         return this.findPayment(context, created);
     }
-    async settle(context, dto) {
+    async settle(context, dto, templateVersionId) {
         try {
             return await this.dataSource.transaction(async (manager) => {
                 const invoice = await this.lockInvoice(manager, context, dto.invoiceId);
@@ -270,6 +279,7 @@ let BillingService = class BillingService {
                     reference: dto.reference ?? null,
                     paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
                     createdBy: context.userId,
+                    templateVersionId,
                 });
                 await this.recalculateInvoice(manager, context, invoice.id);
                 return payment.id;
@@ -361,6 +371,7 @@ BillingService = __decorate([
     Injectable(),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         NumberingService,
+        DocumentTemplatesService,
         DataSource])
 ], BillingService);
 export { BillingService };

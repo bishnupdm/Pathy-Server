@@ -21,6 +21,8 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { DeliveryService } from "./delivery/delivery.service.js";
 import { ReportVersion } from "./entities/report-version.entity.js";
 import { Report } from "./entities/report.entity.js";
+import { DocumentChromeService } from "../documents/document-chrome.service.js";
+import { pdfOptionsFor } from "../documents/document-chrome.html.js";
 import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
@@ -48,15 +50,17 @@ let ReportLifecycleService = class ReportLifecycleService {
     repositories;
     documents;
     html;
+    chrome;
     files;
     numbering;
     pdf;
     deliveries;
     dataSource;
-    constructor(repositories, documents, html, files, numbering, pdf, deliveries, dataSource) {
+    constructor(repositories, documents, html, chrome, files, numbering, pdf, deliveries, dataSource) {
         this.repositories = repositories;
         this.documents = documents;
         this.html = html;
+        this.chrome = chrome;
         this.files = files;
         this.numbering = numbering;
         this.pdf = pdf;
@@ -271,7 +275,9 @@ let ReportLifecycleService = class ReportLifecycleService {
                     "A report carries verified results only.",
             });
         }
-        return this.pdf.render(this.html.render(document));
+        const order = await this.order(context, orderId);
+        const chrome = await this.chrome.forBranch(context, order.branchId, "REPORT");
+        return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));
     }
     async order(context, orderId) {
         const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
@@ -329,10 +335,11 @@ let ReportLifecycleService = class ReportLifecycleService {
 };
 ReportLifecycleService = __decorate([
     Injectable(),
-    __param(5, Inject(PDF_RENDERER)),
+    __param(6, Inject(PDF_RENDERER)),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         ReportDocumentService,
         ReportHtmlService,
+        DocumentChromeService,
         FilesService,
         NumberingService, Object, DeliveryService,
         DataSource])

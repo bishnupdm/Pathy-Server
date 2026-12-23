@@ -1,3 +1,4 @@
+import { DocumentTemplatesService } from "../documents/document-templates.service.js";
 import {
   BadRequestException,
   ConflictException,
@@ -85,6 +86,7 @@ export class BillingService {
   constructor(
     private readonly repositories: TenantRepositoryFactory,
     private readonly numbering: NumberingService,
+    private readonly templates: DocumentTemplatesService,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -209,6 +211,13 @@ export class BillingService {
     dto: CreateInvoiceDto,
     branchId: string,
   ): Promise<string> {
+    // The template in force **now**, resolved before the transaction opens.
+    // Stamping it is what makes a bill reprinted six weeks later match the
+    // paper the patient was handed: editing a template afterwards changes
+    // what new invoices look like and nothing about this one
+    // (docs/UI_IMPLEMENTATION_PLAN.md §AD.3).
+    const templateVersionId = await this.templates.currentVersionId(context, branchId, "INVOICE");
+
     try {
       return await this.dataSource.transaction(async (manager) => {
         const invoiceNumber = await this.numbering.next(
@@ -249,7 +258,8 @@ export class BillingService {
         const rows = await manager.query<{ id: string }[]>(
           `INSERT INTO "invoices" (
              "id", "tenant_id", "branch_id", "order_id", "invoice_number",
-             "subtotal", "discount", "tax", "paid_amount", "status", "version"
+             "subtotal", "discount", "tax", "paid_amount", "status", "version",
+             "template_version_id"
            )
            SELECT coalesce($1::uuid, gen_random_uuid()),
                   o."tenant_id",
@@ -265,7 +275,8 @@ export class BillingService {
                       THEN 'PAID'
                     ELSE 'ISSUED'
                   END,
-                  1
+                  1,
+                  $7::uuid
              FROM "orders" o
             WHERE o."id" = $5
               AND o."tenant_id" = $6
@@ -278,6 +289,7 @@ export class BillingService {
             dto.tax ?? "0",
             dto.orderId,
             context.tenantId,
+            templateVersionId,
           ],
         );
 
@@ -455,12 +467,35 @@ export class BillingService {
       if (existing) return this.findPayment(context, existing.id);
     }
 
-    const created = await this.settle(context, dto);
+    // The receipt template in force **now**, resolved before the
+    // transaction opens. Resolving it inside would open a second
+    // connection while this request already holds the invoice's row lock —
+    // `DocumentTemplatesService` runs its version write in a transaction of
+    // its own, which does not join an outer one (the same reason
+    // `insertInvoice` resolves its stamp up front).
+    //
+    // The branch is the invoice's and an invoice never changes branch, so
+    // reading it before the lock cannot resolve the wrong laboratory's
+    // template. An invoice that is not this tenant's is a 404 here, before
+    // any money is touched.
+    const invoice = await this.repositories.for(Invoice, context).findByIdOrFail(dto.invoiceId);
+
+    const templateVersionId = await this.templates.currentVersionId(
+      context,
+      invoice.branchId,
+      "RECEIPT",
+    );
+
+    const created = await this.settle(context, dto, templateVersionId);
 
     return this.findPayment(context, created);
   }
 
-  private async settle(context: TenantContext, dto: CreatePaymentDto): Promise<string> {
+  private async settle(
+    context: TenantContext,
+    dto: CreatePaymentDto,
+    templateVersionId: string,
+  ): Promise<string> {
     try {
       return await this.dataSource.transaction(async (manager) => {
         const invoice = await this.lockInvoice(manager, context, dto.invoiceId);
@@ -501,6 +536,11 @@ export class BillingService {
           reference: dto.reference ?? null,
           paidAt: dto.paidAt ? new Date(dto.paidAt) : new Date(),
           createdBy: context.userId,
+          // The receipt template in force when the money was taken. A
+          // reprint six weeks later renders under this version rather than
+          // under whatever the laboratory has since configured
+          // (docs/UI_IMPLEMENTATION_PLAN.md §AD.3).
+          templateVersionId,
         });
 
         await this.recalculateInvoice(manager, context, invoice.id);

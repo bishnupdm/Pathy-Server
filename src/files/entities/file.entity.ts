@@ -13,10 +13,24 @@ import { Tenant } from "../../tenant/entities/tenant.entity.js";
 /**
  * What a stored blob is attached to (docs/DATABASE.md §29).
  *
- * `REPORT` is unused until Phase 12.2 and listed because this table exists
+ * `REPORT` was unused until Phase 12.2 and listed because this table exists
  * for it — see the migration.
+ *
+ * The last three belong to document templates
+ * (docs/UI_IMPLEMENTATION_PLAN.md §AD). They are separate kinds rather than
+ * a reuse of `BRANCH_LETTERHEAD` because they are attached to different
+ * things and governed by a different rule: a letterhead is replaced and the
+ * old one deleted, while a template image is replaced and the old one
+ * **kept**, since a `document_template_versions` snapshot may still name it.
  */
-export const FILE_ENTITY_TYPES = ["BRANCH_LETTERHEAD", "SIGNATORY_SIGNATURE", "REPORT"] as const;
+export const FILE_ENTITY_TYPES = [
+  "BRANCH_LETTERHEAD",
+  "SIGNATORY_SIGNATURE",
+  "REPORT",
+  "TENANT_LOGO",
+  "DOCUMENT_HEADER",
+  "DOCUMENT_FOOTER",
+] as const;
 export type FileEntityType = (typeof FILE_ENTITY_TYPES)[number];
 
 /**

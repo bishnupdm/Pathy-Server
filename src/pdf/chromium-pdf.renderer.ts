@@ -6,7 +6,7 @@ import type { Browser, LaunchOptions } from "puppeteer";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
-import type { PdfRenderer } from "./pdf-renderer.js";
+import type { PdfRenderer, PdfRenderOptions } from "./pdf-renderer.js";
 
 /**
  * Render a report with headless Chromium (docs/PHASES.md Phase 12.1).
@@ -60,7 +60,7 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
     this.timeout = app.reports.renderTimeoutMs;
   }
 
-  async render(html: string): Promise<Buffer> {
+  async render(html: string, options: PdfRenderOptions = {}): Promise<Buffer> {
     const browser = await this.launch();
     const page = await browser.newPage();
 
@@ -74,6 +74,8 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
       // page-break hints in the stylesheet are the ones that apply.
       await page.emulateMediaType("print");
 
+      const numbers = options.pageNumbers;
+
       const pdf = await page.pdf({
         format: "A4",
         // The margins are in the stylesheet's `@page`, where they sit
@@ -81,6 +83,17 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
         preferCSSPageSize: true,
         printBackground: true,
         timeout: this.timeout,
+        // The one thing the document cannot draw for itself — see
+        // `PdfRenderOptions`. The header template is an empty span because
+        // Puppeteer draws its own default when given nothing, and a stray
+        // date across the top of a clinical report is not acceptable.
+        ...(numbers === undefined
+          ? {}
+          : {
+              displayHeaderFooter: true,
+              headerTemplate: "<span></span>",
+              footerTemplate: pageNumberTemplate(numbers),
+            }),
       });
 
       return Buffer.from(pdf);
@@ -150,4 +163,30 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
       });
     }
   }
+}
+
+/**
+ * Puppeteer's footer, carrying nothing but the page number.
+ *
+ * Inline styles only: this fragment is rendered in its own context and
+ * inherits none of the document's stylesheet, so the font and colour are
+ * passed in rather than assumed. `justify-content: flex-end` on the column
+ * pins it to the bottom of the reserved strip, clear of the document's own
+ * footer band immediately above it.
+ */
+function pageNumberTemplate(numbers: {
+  fontStack: string;
+  color: string;
+  insetMm: number;
+}): string {
+  const inset = numbers.insetMm.toFixed(1);
+
+  return (
+    `<div style="width:100%;height:100%;display:flex;flex-direction:column;` +
+    `justify-content:flex-end;align-items:center;` +
+    `padding:0 ${inset}mm 2.5mm;box-sizing:border-box;` +
+    `font-family:${numbers.fontStack};font-size:7pt;color:${numbers.color};">` +
+    `<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>` +
+    `</div>`
+  );
 }

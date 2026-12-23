@@ -1,5 +1,13 @@
 import { Injectable } from "@nestjs/common";
 
+import {
+  chromeCss,
+  chromeFooterHtml,
+  chromeHeaderHtml,
+  chromeWatermarkHtml,
+} from "../../documents/document-chrome.html.js";
+import type { ChromeBody, DocumentChrome } from "../../documents/document-chrome.js";
+
 import type { BillPageSize } from "../dto/billing.dto.js";
 import { code128bBars, code128bModuleCount } from "./code128.js";
 import type { BillDocument, BillLine, BillPayment } from "./bill-document.js";
@@ -54,25 +62,46 @@ import type { BillDocument, BillLine, BillPayment } from "./bill-document.js";
  */
 @Injectable()
 export class BillHtmlService {
-  render(document: BillDocument, pageSize: BillPageSize = "A5"): string {
+  /**
+   * The bill, as a complete self-contained document.
+   *
+   * `chrome` is the laboratory's template, resolved
+   * (docs/UI_IMPLEMENTATION_PLAN.md §AD). **Optional**, and absent this
+   * renders exactly what it rendered before templates existed — which is
+   * what lets `test/bill-document.spec.ts` keep asserting the document it
+   * was written against.
+   *
+   * With chrome, the head and foot come from the template and its
+   * stylesheet is emitted **after** this one, so page size, margins,
+   * palette and typeface override the built-ins. `pageSize` still travels
+   * on the request because it is the stock in the tray at the counter that
+   * asked; the template's page size is what a caller passes when it has no
+   * opinion of its own.
+   */
+  render(document: BillDocument, pageSize: BillPageSize = "A5", chrome?: DocumentChrome): string {
+    const body = chrome?.body;
+
     return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>${escape(document.bill.number)} — ${escape(document.patient.name)}</title>
-<style>${pageRule(pageSize)}${STYLE}</style>
+<style>${pageRule(pageSize)}${STYLE}${chrome === undefined ? "" : chromeCss(chrome)}</style>
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
+${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
+${chrome === undefined ? "" : chromeHeaderHtml(chrome)}
 <main class="sheet">
-  ${head(document)}
-  ${identity(document)}
-  ${facts(document)}
+  ${chrome === undefined ? head(document) : title(chrome)}
+  ${identity(document, body)}
+  ${facts(document, body)}
   ${lines(document)}
-  ${totals(document)}
-  ${payments(document.payments)}
-  ${foot(document)}
+  ${totals(document, body)}
+  ${body?.showPaymentHistory === false ? "" : payments(document.payments, body)}
+  ${chrome === undefined ? foot(document) : note(body)}
 </main>
+${chrome === undefined ? "" : chromeFooterHtml(chrome)}
 </body>
 </html>`;
   }
@@ -107,11 +136,15 @@ function head(document: BillDocument): string {
  * is the standard failure of a bill printed by somebody who only tested it
  * with a scanner.
  */
-function identity(document: BillDocument): string {
+function identity(document: BillDocument, body?: ChromeBody): string {
   return `<section class="identity">
     <div class="code">
-      ${barcodeSvg(document.bill.number)}
-      <p class="code-value">Bill No. ${escape(document.bill.number)}</p>
+      ${
+        body?.showBarcode === false
+          ? ""
+          : `${barcodeSvg(document.bill.number)}
+      <p class="code-value">Bill No. ${escape(document.bill.number)}</p>`
+      }
     </div>
     <dl class="stamp">
       <div><dt>Date</dt><dd>${escape(formatDate(document.bill.raisedAt))}</dd></div>
@@ -121,7 +154,7 @@ function identity(document: BillDocument): string {
 }
 
 /** Who the bill is for, and who sent them. */
-function facts(document: BillDocument): string {
+function facts(document: BillDocument, body?: ChromeBody): string {
   const patient = document.patient;
   const age = patient.ageIsEstimated ? `${patient.age} (stated)` : patient.age;
 
@@ -129,12 +162,20 @@ function facts(document: BillDocument): string {
     ["Name", patient.name],
     ["Age / Sex", `${age} / ${patient.gender}`],
     ["Patient ID", patient.code],
-    // "Self" is a real answer the visit may carry; an unreadable visit is
-    // not the same thing and prints as an em dash.
-    ["Referred by", document.order.referringDoctor ?? "—"],
   ];
 
-  if (patient.phone !== null) rows.push(["Mobile", patient.phone]);
+  if (body?.showReferringDoctor !== false) {
+    // "Self" is a real answer the visit may carry; an unreadable visit is
+    // not the same thing and prints as an em dash.
+    rows.push(["Referred by", document.order.referringDoctor ?? "—"]);
+  }
+
+  // Shown by default here because a bill has always shown it; the template
+  // can withhold it, which `showPatientContact` is for on the other two
+  // documents as well.
+  if (patient.phone !== null && body?.showPatientContact !== false) {
+    rows.push(["Mobile", patient.phone]);
+  }
 
   return `<section class="facts"><dl>
     ${rows
@@ -189,7 +230,7 @@ function lineRow(line: BillLine): string {
  * them and it is noise. The total, the paid and the balance always print,
  * including when they are zero — those three are the point of the document.
  */
-function totals(document: BillDocument): string {
+function totals(document: BillDocument, body?: ChromeBody): string {
   const figures = document.totals;
 
   // Built from the bottom up: the total, then the two rows that explain it
@@ -204,7 +245,9 @@ function totals(document: BillDocument): string {
   if (!isZero(figures.tax)) rows.push(["Tax", money(figures.tax), false]);
 
   rows.push(["Amount paid", money(figures.paid), false]);
-  rows.push(["Balance due", money(figures.balance), true]);
+  if (body?.showBalanceDue !== false) {
+    rows.push(["Balance due", money(figures.balance), true]);
+  }
 
   return `<table class="totals">
     <caption class="sr-only">Bill totals</caption>
@@ -215,17 +258,25 @@ function totals(document: BillDocument): string {
             `<tr class="${strong ? "strong" : ""}"><th scope="row">${escape(label)}</th><td class="amount">${escape(value)}</td></tr>`,
         )
         .join("")}
-      <tr class="words">
+      ${
+        body?.showAmountInWords === false
+          ? ""
+          : `<tr class="words">
         <th scope="row">Amount paid (in words)</th>
         <td>${escape(document.totals.paidInWords)}</td>
-      </tr>
+      </tr>`
+      }
     </tbody>
   </table>`;
 }
 
 /** What was received, and who took it. */
-function payments(received: readonly BillPayment[]): string {
+function payments(received: readonly BillPayment[], body?: ChromeBody): string {
   if (received.length === 0) return "";
+
+  // The header and every row read the same flag, so withholding the column
+  // cannot leave an orphaned heading above cells that moved left.
+  const receivedBy = body?.showReceivedBy !== false;
 
   return `<table class="payments">
     <caption>Payments received</caption>
@@ -234,7 +285,7 @@ function payments(received: readonly BillPayment[]): string {
         <th scope="col">Date</th>
         <th scope="col">Receipt</th>
         <th scope="col">Mode</th>
-        <th scope="col">Received by</th>
+        ${receivedBy ? `<th scope="col">Received by</th>` : ""}
         <th class="amount" scope="col">Amount</th>
       </tr>
     </thead>
@@ -249,7 +300,7 @@ function payments(received: readonly BillPayment[]): string {
                 ? ""
                 : ` <span class="quiet">${escape(payment.reference)}</span>`
             }</td>
-            <td>${escape(payment.receivedBy ?? "—")}</td>
+            ${receivedBy ? `<td>${escape(payment.receivedBy ?? "—")}</td>` : ""}
             <td class="amount">${escape(money(payment.amount))}</td>
           </tr>`,
         )
@@ -410,6 +461,17 @@ function pageRule(pageSize: BillPageSize): string {
 }
 
 const STYLE = `
+  .doc-title {
+    margin: 0 0 2.5mm;
+    font-size: 11pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    text-align: center;
+    color: var(--doc-primary, #16181d);
+  }
+  .foot .disclaimer { font-style: italic; }
+
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -498,3 +560,27 @@ const STYLE = `
   .foot { margin-top: 5mm; padding-top: 2mm; border-top: 0.2pt solid #cccccc; }
   .foot p { margin: 0 0 0.6mm; font-size: 7pt; color: #444444; }
 `;
+
+/**
+ * The bill's heading, when a template supplies the head above it.
+ *
+ * Without chrome the typeset laboratory name *is* the heading, which is
+ * what `head` prints. With chrome the head is the template's, so the sheet
+ * needs a word saying what this piece of paper is.
+ */
+function title(chrome: DocumentChrome): string {
+  return `<h1 class="doc-title">${escape(chrome.title ?? "Bill")}</h1>`;
+}
+
+/** Payment terms and a disclaimer, where the laboratory wrote them. */
+function note(body: ChromeBody | undefined): string {
+  if (body === undefined) return "";
+
+  const parts: string[] = [];
+  if (body.note !== null) parts.push(`<p>${escape(body.note)}</p>`);
+  if (body.disclaimer !== null) {
+    parts.push(`<p class="disclaimer">${escape(body.disclaimer)}</p>`);
+  }
+
+  return parts.length === 0 ? "" : `<section class="foot">${parts.join("")}</section>`;
+}

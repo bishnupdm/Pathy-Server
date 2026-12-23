@@ -15,6 +15,7 @@ import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import { BillingService } from "./billing.service.js";
+import { ReceiptService } from "./document/receipt.service.js";
 import { BillService } from "./document/bill.service.js";
 import { BillRenderQueryDto, CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, } from "./dto/billing.dto.js";
 let InvoicesController = class InvoicesController {
@@ -135,8 +136,10 @@ InvoicesController = __decorate([
 export { InvoicesController };
 let PaymentsController = class PaymentsController {
     billing;
-    constructor(billing) {
+    receipts;
+    constructor(billing, receipts) {
         this.billing = billing;
+        this.receipts = receipts;
     }
     async list(tenant, query) {
         const { rows, meta } = await this.billing.listPayments(tenant, query);
@@ -150,6 +153,20 @@ let PaymentsController = class PaymentsController {
     }
     void(tenant, id) {
         return this.billing.voidPayment(tenant, id);
+    }
+    receipt(tenant, id) {
+        return this.receipts.document(tenant, id);
+    }
+    async receiptPdf(tenant, id, response) {
+        const payment = await this.billing.findPayment(tenant, id);
+        const pdf = await this.receipts.pdfFor(tenant, id);
+        response
+            .status(HttpStatus.OK)
+            .setHeader("Content-Type", "application/pdf")
+            .setHeader("Content-Length", String(pdf.length))
+            .setHeader("Cache-Control", "no-store")
+            .setHeader("Content-Disposition", `inline; filename="receipt-${payment.paymentNumber}.pdf"`)
+            .send(pdf);
     }
 };
 __decorate([
@@ -189,9 +206,29 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", void 0)
 ], PaymentsController.prototype, "void", null);
+__decorate([
+    RequirePermissions("payment:read"),
+    Get(":id/receipt"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], PaymentsController.prototype, "receipt", null);
+__decorate([
+    RequirePermissions("payment:read"),
+    Get(":id/receipt.pdf"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __param(2, Res()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, Object]),
+    __metadata("design:returntype", Promise)
+], PaymentsController.prototype, "receiptPdf", null);
 PaymentsController = __decorate([
     Controller({ path: "payments", version: "1" }),
-    __metadata("design:paramtypes", [BillingService])
+    __metadata("design:paramtypes", [BillingService,
+        ReceiptService])
 ], PaymentsController);
 export { PaymentsController };
 //# sourceMappingURL=billing.controller.js.map

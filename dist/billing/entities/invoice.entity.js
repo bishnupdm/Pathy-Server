@@ -29,6 +29,7 @@ let Invoice = class Invoice extends BaseEntity {
     balanceAmount;
     status;
     version;
+    templateVersionId;
     payments;
 };
 __decorate([
@@ -94,6 +95,10 @@ __decorate([
     Column(VERSION_COLUMN),
     __metadata("design:type", Number)
 ], Invoice.prototype, "version", void 0);
+__decorate([
+    Column({ name: "template_version_id", type: "uuid", nullable: true }),
+    __metadata("design:type", Object)
+], Invoice.prototype, "templateVersionId", void 0);
 __decorate([
     OneToMany(() => Payment, (payment) => payment.invoice),
     __metadata("design:type", Array)

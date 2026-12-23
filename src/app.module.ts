@@ -15,6 +15,7 @@ import { MasterDataModule } from "./master-data/master-data.module.js";
 import { NumberingModule } from "./numbering/numbering.module.js";
 import { OrdersModule } from "./orders/orders.module.js";
 import { PatientsModule } from "./patients/patients.module.js";
+import { DocumentsModule } from "./documents/documents.module.js";
 import { ReportsModule } from "./reports/reports.module.js";
 import { ResultsModule } from "./results/results.module.js";
 import { RolesModule } from "./roles/roles.module.js";
@@ -97,6 +98,7 @@ import { VisitsModule } from "./visits/visits.module.js";
     ResultsModule,
     FilesModule,
     ReportsModule,
+    DocumentsModule,
     ExternalLabsModule,
     DashboardModule,
   ],

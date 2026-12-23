@@ -108,6 +108,23 @@ export class Invoice extends BaseEntity {
   @Column(VERSION_COLUMN)
   version!: number;
 
+  /**
+   * The document template version this was issued under
+   * (docs/UI_IMPLEMENTATION_PLAN.md §AD.3).
+   *
+   * Stamped once, when the record is created, and never rewritten.
+   * Re-rendering reads it, so editing a template later changes what new
+   * documents look like and never what this one looked like — which is the
+   * half of reproducibility that `bill.service.ts`'s "the figures cannot
+   * change" argument does not cover.
+   *
+   * Nullable because every row written before templates existed has none.
+   * A null renders under whatever applies now, which is exactly the
+   * behaviour those rows have always had.
+   */
+  @Column({ name: "template_version_id", type: "uuid", nullable: true })
+  templateVersionId!: string | null;
+
   @OneToMany(() => Payment, (payment) => payment.invoice)
   payments!: Payment[];
 }

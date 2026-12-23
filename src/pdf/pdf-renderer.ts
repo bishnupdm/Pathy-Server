@@ -12,7 +12,31 @@
  * none.
  */
 export interface PdfRenderer {
-  render(html: string): Promise<Buffer>;
+  render(html: string, options?: PdfRenderOptions): Promise<Buffer>;
+}
+
+/**
+ * The one thing a document cannot say for itself.
+ *
+ * Chromium implements `counter(page)` only inside `@page` margin boxes,
+ * which it does not implement either — so "Page 2 of 5" cannot be composed
+ * in the HTML however the stylesheet is written. It is the single reason
+ * this interface takes options at all, and it is deliberately narrow: an
+ * engine draws the number, and the document still decides everything else.
+ *
+ * `document-chrome.html.ts` reserves the strip it is drawn into
+ * (`PAGE_NUMBER_STRIP_MM`), so the two cannot disagree about where the foot
+ * of the page ends.
+ */
+export interface PdfRenderOptions {
+  pageNumbers?: {
+    /** The same stack the document is set in, so the strip matches it. */
+    fontStack: string;
+    /** The document's secondary ink. */
+    color: string;
+    /** Left and right insets, matching the document's own page margins. */
+    insetMm: number;
+  };
 }
 
 /** The injection token. An interface does not survive to runtime. */

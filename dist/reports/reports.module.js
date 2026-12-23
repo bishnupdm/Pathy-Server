@@ -5,6 +5,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
 import { Module } from "@nestjs/common";
+import { DocumentsModule } from "../documents/documents.module.js";
 import { FilesModule } from "../files/files.module.js";
 import { PdfModule } from "../pdf/pdf.module.js";
 import { MasterDataModule } from "../master-data/master-data.module.js";
@@ -28,7 +29,7 @@ let ReportsModule = class ReportsModule {
 };
 ReportsModule = __decorate([
     Module({
-        imports: [FilesModule, MasterDataModule, NumberingModule, PdfModule],
+        imports: [FilesModule, MasterDataModule, NumberingModule, PdfModule, DocumentsModule],
         controllers: [
             ReportsController,
             ReportLifecycleController,

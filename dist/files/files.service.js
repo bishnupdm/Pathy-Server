@@ -15,8 +15,11 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from "@nes
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { StoredFile } from "./entities/file.entity.js";
+import { probeImage } from "./image-probe.js";
 import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"];
+export const MIN_IMAGE_EDGE = 64;
+export const MAX_IMAGE_EDGE = 6000;
 const EXTENSIONS = {
     "image/png": "png",
     "image/jpeg": "jpg",
@@ -91,6 +94,42 @@ let FilesService = class FilesService {
             code: ApiErrorCode.VALIDATION_FAILED,
             message: `That file is a ${mimeType || "unknown type"}. Upload a PNG, JPEG or WebP image.`,
         });
+    }
+    assertImageBytes(mimeType, bytes) {
+        this.assertImage(mimeType);
+        const probed = probeImage(bytes);
+        if (probed === null) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: "That file is not a readable PNG, JPEG or WebP image. " +
+                    "It may be corrupt, or renamed from another format.",
+            });
+        }
+        if (probed.format !== mimeType) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: `That file was sent as ${mimeType} but its contents are ${probed.format}.`,
+            });
+        }
+        const smallest = Math.min(probed.width, probed.height);
+        const largest = Math.max(probed.width, probed.height);
+        if (smallest < MIN_IMAGE_EDGE) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: `That image is ${String(probed.width)} × ${String(probed.height)} pixels, ` +
+                    `which prints blurred. Upload one at least ${String(MIN_IMAGE_EDGE)} pixels on ` +
+                    "its shorter side.",
+            });
+        }
+        if (largest > MAX_IMAGE_EDGE) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: `That image is ${String(probed.width)} × ${String(probed.height)} pixels. ` +
+                    `Resize it to at most ${String(MAX_IMAGE_EDGE)} pixels on its longer side — ` +
+                    "anything larger only makes every document slower to open.",
+            });
+        }
+        return { width: probed.width, height: probed.height };
     }
     keyFor(context, file, fileId) {
         const kind = file.entityType.toLowerCase();
