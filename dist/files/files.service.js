@@ -15,6 +15,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from "@nes
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { StoredFile } from "./entities/file.entity.js";
+import { A4_ASPECT, A4_ASPECT_TOLERANCE } from "../documents/document-types.js";
 import { probeImage } from "./image-probe.js";
 import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"];
@@ -130,6 +131,19 @@ let FilesService = class FilesService {
             });
         }
         return { width: probed.width, height: probed.height };
+    }
+    assertPageShape(mimeType, bytes) {
+        const probed = this.assertImageBytes(mimeType, bytes);
+        const aspect = probed.width / probed.height;
+        if (Math.abs(aspect - A4_ASPECT) > A4_ASPECT_TOLERANCE) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: `That image is ${String(probed.width)} × ${String(probed.height)} pixels, which is ` +
+                    "not an A4 page. A full-page letterhead is printed edge to edge, so it has to be " +
+                    "A4 portrait — 210 × 297, or any size in that proportion.",
+            });
+        }
+        return probed;
     }
     keyFor(context, file, fileId) {
         const kind = file.entityType.toLowerCase();

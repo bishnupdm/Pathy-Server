@@ -279,7 +279,12 @@ export class DocumentsController {
       assertType(documentType),
       query.branchId ?? null,
     );
-    const fileId = query.band === "HEADER" ? template.headerFileId : template.footerFileId;
+    const fileId =
+      query.band === "PAGE"
+        ? template.pageImageFileId
+        : query.band === "HEADER"
+          ? template.headerFileId
+          : template.footerFileId;
 
     if (fileId === null) {
       throw new BadRequestException({

@@ -45,7 +45,7 @@ export interface DraftResolution {
 }
 
 /** Which band an upload is for. */
-export type ImageSlot = "HEADER" | "FOOTER";
+export type ImageSlot = "HEADER" | "FOOTER" | "PAGE";
 
 /**
  * What a new template starts as, per document type.
@@ -243,6 +243,9 @@ export class DocumentTemplatesService {
     if (headerMode === "UPLOAD" && template.headerFileId === null) {
       throw this.needsImage("header");
     }
+    if (headerMode === "FULL_PAGE" && template.pageImageFileId === null) {
+      throw this.needsImage("full-page letterhead");
+    }
     if (footerMode === "UPLOAD" && template.footerFileId === null) {
       throw this.needsImage("footer");
     }
@@ -318,10 +321,19 @@ export class DocumentTemplatesService {
     userId: string | null,
   ): Promise<DocumentTemplateView> {
     const template = await this.editable(context, documentType, branchId);
-    this.files.assertImageBytes(upload.mimeType, upload.bytes);
+
+    // Only the page has a shape it must match; a band takes any readable
+    // image and is fitted into the millimetres it was given.
+    if (slot === "PAGE") this.files.assertPageShape(upload.mimeType, upload.bytes);
+    else this.files.assertImageBytes(upload.mimeType, upload.bytes);
 
     const stored = await this.files.store(context, {
-      entityType: slot === "HEADER" ? "DOCUMENT_HEADER" : "DOCUMENT_FOOTER",
+      entityType:
+        slot === "PAGE"
+          ? "DOCUMENT_PAGE"
+          : slot === "HEADER"
+            ? "DOCUMENT_HEADER"
+            : "DOCUMENT_FOOTER",
       entityId: template.id,
       mimeType: upload.mimeType,
       bytes: upload.bytes,
@@ -335,9 +347,11 @@ export class DocumentTemplatesService {
       // was issued with.
       await templates.update(
         { id: template.id },
-        slot === "HEADER"
-          ? { headerFileId: stored.id, headerMode: "UPLOAD" as const }
-          : { footerFileId: stored.id, footerMode: "UPLOAD" as const },
+        slot === "PAGE"
+          ? { pageImageFileId: stored.id, headerMode: "FULL_PAGE" as const }
+          : slot === "HEADER"
+            ? { headerFileId: stored.id, headerMode: "UPLOAD" as const }
+            : { footerFileId: stored.id, footerMode: "UPLOAD" as const },
       );
 
       const saved = await templates.findByIdOrFail(template.id);
@@ -364,9 +378,11 @@ export class DocumentTemplatesService {
       // to refuse, and it would reserve a band and paint nothing.
       await templates.update(
         { id: template.id },
-        slot === "HEADER"
-          ? { headerFileId: null, headerMode: "BUILT" as const }
-          : { footerFileId: null, footerMode: "BUILT" as const },
+        slot === "PAGE"
+          ? { pageImageFileId: null, headerMode: "BUILT" as const }
+          : slot === "HEADER"
+            ? { headerFileId: null, headerMode: "BUILT" as const }
+            : { footerFileId: null, footerMode: "BUILT" as const },
       );
 
       const saved = await templates.findByIdOrFail(template.id);
@@ -518,6 +534,18 @@ export class DocumentTemplatesService {
       template.headerShowWebsite ? identity.website : null,
     ].filter((part): part is string => part !== null && part !== "");
 
+    /*
+     * A full-page letterhead replaces every band — the artwork already
+     * carries whatever would have gone in them, and a second head drawn
+     * over it would be two heads on one page.
+     *
+     * The bands are still **described**, because their heights are what
+     * keeps body text off the artwork's own head and foot. What changes is
+     * that nothing is painted into them; the renderers read `pageImage`
+     * for that.
+     */
+    const fullPage = template.headerMode === "FULL_PAGE";
+
     const header: SnapshotHeader | null =
       template.headerMode === "NONE"
         ? null
@@ -620,6 +648,7 @@ export class DocumentTemplatesService {
       templateId: template.id,
       templateName: template.name,
       theme: template.theme,
+      pageImageFileId: fullPage ? template.pageImageFileId : null,
       page,
       palette: identity.palette,
       font: identity.font,
@@ -734,6 +763,7 @@ export class DocumentTemplatesService {
       marginLeftMm: margin,
       headerMode: "BUILT" as const,
       headerFileId: null,
+      pageImageFileId: null,
       // Tall enough for the mark beside four contact rows, and for the
       // swept edge beneath them. A5 gets less of both.
       headerHeightMm: a4 ? "38.0" : "28.0",

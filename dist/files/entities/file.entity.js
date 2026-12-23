@@ -16,6 +16,7 @@ export const FILE_ENTITY_TYPES = [
     "TENANT_LOGO",
     "DOCUMENT_HEADER",
     "DOCUMENT_FOOTER",
+    "DOCUMENT_PAGE",
 ];
 let StoredFile = class StoredFile {
     id;

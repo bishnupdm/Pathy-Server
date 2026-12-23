@@ -85,9 +85,10 @@ export class DocumentChromeService {
     context: TenantContext,
     snapshot: TemplateSnapshot,
   ): Promise<DocumentChrome> {
-    const [header, footer] = await Promise.all([
+    const [header, footer, pageImage] = await Promise.all([
       this.header(context, snapshot.header),
       this.footer(context, snapshot.footer),
+      this.dataUri(context, snapshot.pageImageFileId),
     ]);
 
     return {
@@ -101,6 +102,7 @@ export class DocumentChromeService {
       // name is what the laboratory chose; the stack is this software's
       // transcription of it.
       fontStack: FONT_STACKS[snapshot.font] ?? FONT_STACKS.HELVETICA,
+      pageImage,
       header,
       footer,
       body: snapshot.body,

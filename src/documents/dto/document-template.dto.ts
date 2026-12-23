@@ -255,7 +255,8 @@ export class LogoSlotQueryDto {
 
 /** Which band a template image belongs to, and whose template it is. */
 export class ImageBandQueryDto {
-  @IsIn(["HEADER", "FOOTER"]) band!: "HEADER" | "FOOTER";
+  /** `PAGE` is the whole-page letterhead, which is not a band at all. */
+  @IsIn(["HEADER", "FOOTER", "PAGE"]) band!: "HEADER" | "FOOTER" | "PAGE";
 
   @IsOptional() @IsUUID("4") branchId?: string;
 }

@@ -88,8 +88,18 @@ export function pageMargins(chrome: DocumentChrome): {
 } {
   const { page, header, footer } = chrome;
 
-  const headerBand = header !== null && header.repeat ? header.heightMm : 0;
-  const footerBand = footer !== null && footer.repeat ? footer.heightMm : 0;
+  /*
+   * Under a full-page letterhead no band is drawn, but both heights still
+   * reserve their space — the artwork carries its own head and foot, and
+   * body text must not run over them. That is exactly what the "header
+   * height" and "footer height" of a letterhead screen mean.
+   */
+  const whole = chrome.pageImage !== null;
+
+  // Under a whole-page letterhead the reservation is unconditional: the
+  // artwork is on every page, so `repeat` has nothing left to say.
+  const headerBand = header === null ? 0 : whole || header.repeat ? header.heightMm : 0;
+  const footerBand = footer === null ? 0 : whole || footer.repeat ? footer.heightMm : 0;
   const numbers = footer !== null && footer.showPageNumbers ? PAGE_NUMBER_STRIP_MM : 0;
 
   return {
@@ -158,6 +168,15 @@ export function chromeCss(chrome: DocumentChrome): string {
   .doc-band, main, section, header, footer, table { position: relative; z-index: 1; }
 ${chrome.theme === "CURVE" ? curveCss(chrome) : ""}
   .doc-band { box-sizing: border-box; width: 100%; overflow: hidden; }
+  .doc-page-image {
+    position: fixed;
+    top: ${mm(-margins.top)};
+    left: ${mm(-margins.left)};
+    width: ${chrome.page.size === "A4" ? "210mm" : "148mm"};
+    height: ${chrome.page.size === "A4" ? "297mm" : "210mm"};
+    object-fit: fill;
+    z-index: 0;
+  }
   .doc-band img { display: block; width: 100%; height: 100%; }
   .doc-band .doc-identity { margin: 0; }
   .doc-band p { margin: 0; }
@@ -209,6 +228,9 @@ ${
 export function chromeHeaderHtml(chrome: DocumentChrome): string {
   const header = chrome.header;
   if (header === null) return "";
+  // The page's own artwork is the head. Drawing a band over it would be
+  // two heads on one page.
+  if (chrome.pageImage !== null) return "";
 
   if (header.mode === "UPLOAD" || header.image !== null) {
     return `<header class="doc-band doc-header">
@@ -251,6 +273,7 @@ export function chromeHeaderHtml(chrome: DocumentChrome): string {
 export function chromeFooterHtml(chrome: DocumentChrome): string {
   const footer = chrome.footer;
   if (footer === null) return "";
+  if (chrome.pageImage !== null) return "";
 
   if (footer.mode === "UPLOAD" && footer.image !== null) {
     return `<footer class="doc-band doc-footer">
@@ -531,6 +554,15 @@ function curveFooterHtml(chrome: DocumentChrome, footer: ChromeFooter): string {
  * section above it — a watermark that painted over a reference range would
  * be worse than no watermark at all.
  */
+export function chromePageImageHtml(chrome: DocumentChrome): string {
+  if (chrome.pageImage === null) return "";
+
+  // `position: fixed`, so a printing engine paints it on **every** page —
+  // the same mechanism a repeating band uses. Full bleed: the artwork was
+  // designed as the page, so it is not inset by the document's margins.
+  return `<img class="doc-page-image" src="${escapeHtml(chrome.pageImage)}" alt="" />`;
+}
+
 export function chromeWatermarkHtml(chrome: DocumentChrome): string {
   if (!chrome.body.showWatermark) return "";
 

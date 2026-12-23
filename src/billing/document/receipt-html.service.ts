@@ -4,6 +4,7 @@ import {
   chromeCss,
   chromeFooterHtml,
   chromeHeaderHtml,
+  chromePageImageHtml,
   chromeWatermarkHtml,
   escapeHtml,
 } from "../../documents/document-chrome.html.js";
@@ -49,6 +50,7 @@ export class ReceiptHtmlService {
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escapeHtml(document.watermark)}</div>`}
+${chromePageImageHtml(chrome)}
 ${chromeWatermarkHtml(chrome)}
 ${chromeHeaderHtml(chrome)}
 <main class="sheet">

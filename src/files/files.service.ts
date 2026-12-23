@@ -8,6 +8,7 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { StoredFile } from "./entities/file.entity.js";
 import type { FileEntityType } from "./entities/file.entity.js";
+import { A4_ASPECT, A4_ASPECT_TOLERANCE } from "../documents/document-types.js";
 import { probeImage } from "./image-probe.js";
 import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
 import type { StorageProvider } from "./storage/storage-provider.js";
@@ -269,6 +270,36 @@ export class FilesService {
     }
 
     return { width: probed.width, height: probed.height };
+  }
+
+  /**
+   * Refuse artwork that is not shaped like the page it will cover.
+   *
+   * A whole-page letterhead is painted over the sheet edge to edge, so one
+   * that is not A4-shaped is stretched — and a laboratory discovers that
+   * on paper, after it has already issued something. The tolerance is
+   * loose enough that an export at 1240 × 1754 or 2480 × 3508 passes, and
+   * tight enough that a slide, a logo or a landscape scan does not.
+   *
+   * It is a separate call from `assertImageBytes` because it is a separate
+   * question: the band uploads take any readable image, and only the page
+   * has a shape it must match.
+   */
+  assertPageShape(mimeType: string, bytes: Buffer): { width: number; height: number } {
+    const probed = this.assertImageBytes(mimeType, bytes);
+    const aspect = probed.width / probed.height;
+
+    if (Math.abs(aspect - A4_ASPECT) > A4_ASPECT_TOLERANCE) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message:
+          `That image is ${String(probed.width)} × ${String(probed.height)} pixels, which is ` +
+          "not an A4 page. A full-page letterhead is printed edge to edge, so it has to be " +
+          "A4 portrait — 210 × 297, or any size in that proportion.",
+      });
+    }
+
+    return probed;
   }
 
   private keyFor(context: TenantContext, file: StorableFile, fileId: string): string {

@@ -1,3 +1,5 @@
+import { deflateSync } from "node:zlib";
+
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { VersioningType } from "@nestjs/common";
 import type { INestApplication } from "@nestjs/common";
@@ -17,6 +19,7 @@ import type { TenantFixture, TokenResponse } from "./fixtures.js";
 interface TemplateRow {
   id: string;
   theme: string;
+  pageImageFileId: string | null;
   branchId: string | null;
   documentType: string;
   name: string;
@@ -42,11 +45,12 @@ interface BrandingRow {
 
 interface ChromeRow {
   theme: string;
+  pageImage: string | null;
   page: { size: string; marginTopMm: number };
   palette: { primary: string; secondary: string; text: string; accent: string };
   fontStack: string;
   header: { mode: string; theme: string; name: string; heightMm: number } | null;
-  footer: { theme: string; lines: string[]; showPageNumbers: boolean } | null;
+  footer: { theme: string; heightMm: number; lines: string[]; showPageNumbers: boolean } | null;
   body: { showReferenceRanges: boolean };
   title: string | null;
 }
@@ -78,6 +82,60 @@ const PNG_2X2 = Buffer.from(
     "DAZBAEUqAQMhHbFwAAAAAElFTkSuQmCC",
   "base64",
 );
+
+/**
+ * A real PNG of any size, built here rather than kept as a fixture.
+ *
+ * The suite needs several shapes — A4-proportioned, landscape, far too
+ * small — and a binary asset per shape is a set of files nobody can read
+ * in a diff. This is the minimal encoder: signature, IHDR, one deflated
+ * IDAT, IEND, with a correct CRC on each chunk. `probeImage` reads these
+ * same bytes, so a mistake here fails loudly rather than weakening a
+ * check.
+ */
+function pngOf(width: number, height: number): Buffer {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    // One filter byte per scanline, then RGB triples. The colour is
+    // irrelevant; only the dimensions are under test.
+    raw[y * (width * 3 + 1)] = 0;
+  }
+
+  const table: number[] = [];
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+
+  const crc = (buffer: Buffer): number => {
+    let c = 0xffffffff;
+    for (const byte of buffer) c = (table[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc(body));
+    return Buffer.concat([length, body, checksum]);
+  };
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw, { level: 9 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 /**
  * Document templates — `docs/UI_IMPLEMENTATION_PLAN.md` §AD.
@@ -826,6 +884,85 @@ describe("document templates", () => {
 
       const chrome = await chromeFor("REPORT");
       expect(JSON.stringify(chrome.header)).not.toContain("x.test");
+    });
+  });
+
+  // --------------------------------------------- the full-page letterhead
+
+  describe("a whole-page letterhead", () => {
+    /** A4-shaped: 210 × 297 in proportion, well above the size floor. */
+    const PNG_A4 = pngOf(210, 297);
+
+    it("is taken as one image, and switches the document to it", async () => {
+      const updated = dataOf<TemplateRow>(
+        await request(httpServer(app))
+          .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+          .set(auth(token))
+          .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+          .expect(200),
+      );
+
+      expect(updated.pageImageFileId).not.toBeNull();
+      expect(updated.headerMode).toBe("FULL_PAGE");
+    });
+
+    it("refuses artwork that is not shaped like the page", async () => {
+      // It will be printed edge to edge, so a shape that is not A4 is
+      // stretched — and a laboratory finds that out on paper.
+      const response = await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", pngOf(300, 200), { filename: "wide.png", contentType: "image/png" })
+        .expect(400);
+
+      expect(JSON.stringify(response.body)).toContain("not an A4 page");
+    });
+
+    it("draws no band, and still keeps their heights clear", async () => {
+      await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+        .expect(200);
+
+      const chrome = await chromeFor("REPORT");
+
+      // The artwork carries its own head and foot. The heights survive so
+      // body text cannot run over them — which is the whole of what a
+      // letterhead screen's "header height" means.
+      expect(chrome.pageImage).toMatch(/^data:image\/png;base64,/);
+      expect(chrome.header?.heightMm).toBe(38);
+      expect(chrome.footer?.heightMm).toBe(26);
+    });
+
+    it("gives the bands back when the mode is switched away", async () => {
+      await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+        .expect(200);
+
+      await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ headerMode: "BUILT" })
+        .expect(200);
+
+      // The artwork is kept, not discarded — switching back must not mean
+      // uploading it again.
+      const template = await templateOf("REPORT");
+      expect(template.pageImageFileId).not.toBeNull();
+      expect((await chromeFor("REPORT")).pageImage).toBeNull();
+    });
+
+    it("refuses the mode with no artwork behind it", async () => {
+      const response = await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ headerMode: "FULL_PAGE" })
+        .expect(400);
+
+      expect(JSON.stringify(response.body)).toContain("full-page letterhead");
     });
   });
 

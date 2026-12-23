@@ -6,7 +6,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 import { Injectable } from "@nestjs/common";
 import { code128bBars, code128bModuleCount } from "../billing/document/code128.js";
-import { chromeCss, chromeFooterHtml, chromeHeaderHtml, chromeWatermarkHtml, } from "../documents/document-chrome.html.js";
+import { chromeCss, chromeFooterHtml, chromeHeaderHtml, chromePageImageHtml, chromeWatermarkHtml, } from "../documents/document-chrome.html.js";
 const FLAG_LABEL = {
     NORMAL: "",
     LOW: "Low",
@@ -41,6 +41,7 @@ let ReportHtmlService = class ReportHtmlService {
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
+${chrome === undefined ? "" : chromePageImageHtml(chrome)}
 ${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
 ${chrome === undefined ? this.letterhead(document) : chromeHeaderHtml(chrome)}
 ${this.patientBlock(document, body)}

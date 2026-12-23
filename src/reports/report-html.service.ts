@@ -5,6 +5,7 @@ import {
   chromeCss,
   chromeFooterHtml,
   chromeHeaderHtml,
+  chromePageImageHtml,
   chromeWatermarkHtml,
 } from "../documents/document-chrome.html.js";
 import type { ChromeBody, DocumentChrome } from "../documents/document-chrome.js";
@@ -108,6 +109,7 @@ export class ReportHtmlService {
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
+${chrome === undefined ? "" : chromePageImageHtml(chrome)}
 ${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
 ${chrome === undefined ? this.letterhead(document) : chromeHeaderHtml(chrome)}
 ${this.patientBlock(document, body)}

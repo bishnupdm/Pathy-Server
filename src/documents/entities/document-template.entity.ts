@@ -122,6 +122,16 @@ export class DocumentTemplate extends BaseEntity {
   @Column({ name: "header_height_mm", type: "numeric", precision: 5, scale: 1, default: 30 })
   headerHeightMm!: string;
 
+  /**
+   * The whole-page letterhead, for `FULL_PAGE`.
+   *
+   * Its own column rather than a reuse of `header_file_id`: this artwork
+   * is not a header, it is the page. A laboratory that has both keeps
+   * both, and `band=HEADER` keeps meaning the band.
+   */
+  @Column({ name: "page_image_file_id", type: "uuid", nullable: true })
+  pageImageFileId!: string | null;
+
   @Column({ name: "header_fit", type: "varchar", length: 10, default: "CONTAIN" })
   headerFit!: ImageFit;
 

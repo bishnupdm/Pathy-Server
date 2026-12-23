@@ -32,8 +32,19 @@ export type DocumentType = (typeof DOCUMENT_TYPES)[number];
  * The third is not an oversight and must not be removed: a lab feeding
  * pre-printed sheets through the printer needs the header height reserved
  * and nothing drawn in it, and "upload a blank image" is not an answer.
+ *
+ * `FULL_PAGE` is the fourth, and it is a **page**, not a band: one A4
+ * image carrying head, watermark and foot together, painted behind the
+ * whole sheet. A laboratory that already has designed artwork should not
+ * have to cut it in half to use it. Under it the band heights stop being
+ * places to draw and become places to keep clear — see
+ * `A4_ASPECT` for what such an image is checked against.
+ *
+ * Only `header_mode` takes it. The footer has no separate say once the
+ * artwork covers the page, and a second mode to keep in step with the
+ * first would be a second place to ask what this document looks like.
  */
-export const CHROME_MODES = ["NONE", "BUILT", "UPLOAD"] as const;
+export const CHROME_MODES = ["NONE", "BUILT", "UPLOAD", "FULL_PAGE"] as const;
 export type ChromeMode = (typeof CHROME_MODES)[number];
 
 /** How an uploaded header or footer image fills the band reserved for it. */
@@ -120,3 +131,15 @@ export const BAND_HEIGHT_MM = { min: 0, max: 80 } as const;
 export const CURVE_DEFAULT_PRIMARY = "#0f3c4c";
 export const CURVE_DEFAULT_ACCENT = "#17b3a3";
 export const MARGIN_MM = { min: 3, max: 40 } as const;
+
+/**
+ * What a full-page letterhead is measured against.
+ *
+ * A4 is 210 × 297, so a portrait page is 0.7071 wide for every 1 tall. The
+ * tolerance is deliberately loose: artwork exported at 1240 × 1754 or
+ * 2480 × 3508 lands within a fraction of a percent, while a slide, a logo
+ * or a landscape scan does not come close. Refusing those early is kinder
+ * than letting a laboratory discover the stretch on paper.
+ */
+export const A4_ASPECT = 210 / 297;
+export const A4_ASPECT_TOLERANCE = 0.03;

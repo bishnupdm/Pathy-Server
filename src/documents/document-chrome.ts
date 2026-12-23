@@ -40,6 +40,16 @@ export interface DocumentChrome {
   palette: ChromePalette;
   /** A CSS font stack, already chosen from the closed list. */
   fontStack: string;
+  /**
+   * A whole-page letterhead, inlined. Null unless the header mode is
+   * `FULL_PAGE`.
+   *
+   * It is a property of the **page**, not of a band: it is painted behind
+   * the entire sheet and repeats on every one, and when it is present no
+   * band is drawn at all. The band heights still reserve their space, so
+   * body text cannot run over the artwork's own head and foot.
+   */
+  pageImage: string | null;
   /** Null when the document has no head — pre-printed stationery. */
   header: ChromeHeader | null;
   footer: ChromeFooter | null;
@@ -168,6 +178,8 @@ export interface TemplateSnapshot {
   palette: ChromePalette;
   font: DocumentFont;
   theme: DocumentTheme;
+  /** The whole-page letterhead's file id, for `FULL_PAGE`. */
+  pageImageFileId: string | null;
   header: SnapshotHeader | null;
   footer: SnapshotFooter | null;
   body: ChromeBody;

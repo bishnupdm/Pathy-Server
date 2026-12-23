@@ -30,6 +30,7 @@ export const FILE_ENTITY_TYPES = [
   "TENANT_LOGO",
   "DOCUMENT_HEADER",
   "DOCUMENT_FOOTER",
+  "DOCUMENT_PAGE",
 ] as const;
 export type FileEntityType = (typeof FILE_ENTITY_TYPES)[number];
 
