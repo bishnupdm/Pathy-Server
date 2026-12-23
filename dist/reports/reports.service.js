@@ -14,6 +14,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { DocumentChromeService } from "../documents/document-chrome.service.js";
 import { pdfOptionsFor } from "../documents/document-chrome.html.js";
 import { Order } from "../orders/entities/order.entity.js";
+import { Report } from "./entities/report.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
@@ -34,11 +35,24 @@ let ReportsService = class ReportsService {
     }
     async preview(context, orderId) {
         const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
-        const [document, chrome] = await Promise.all([
+        const [document, chrome, report] = await Promise.all([
             this.documents.forOrder(context, orderId, { watermark: PREVIEW_WATERMARK }),
             this.chrome.forBranch(context, order.branchId, "REPORT"),
+            this.reportFor(context, orderId),
         ]);
-        return { ...document, chrome };
+        return { ...document, report, chrome };
+    }
+    async reportFor(context, orderId) {
+        const report = await this.repositories
+            .for(Report, context)
+            .findOne({ where: { orderId }, relations: { currentVersion: true } });
+        if (report === null)
+            return null;
+        return {
+            number: report.reportNumber,
+            version: report.currentVersion?.versionNumber ?? 1,
+            releasedAt: null,
+        };
     }
     async previewPdf(context, orderId) {
         const { chrome, ...document } = await this.preview(context, orderId);

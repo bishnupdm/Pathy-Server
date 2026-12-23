@@ -573,6 +573,41 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
     });
   });
 
+  // --------------------------------------------------------------- preview
+
+  describe("the live preview", () => {
+    it("names the report an order already carries", async () => {
+      const order = await verifiedOrder();
+
+      const before = dataOf<{ report: unknown }>(
+        await request(httpServer(app))
+          .get(`/api/v1/orders/${order.id}/report/preview`)
+          .set(auth(token))
+          .expect(200),
+      );
+      // Nothing has been generated, so there is no number to print.
+      expect(before.report).toBeNull();
+
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+
+      const after = dataOf<{ report: { number: string; version: number } | null }>(
+        await request(httpServer(app))
+          .get(`/api/v1/orders/${order.id}/report/preview`)
+          .set(auth(token))
+          .expect(200),
+      );
+
+      // The report screen draws its live document from this endpoint. It
+      // answered null whether or not a report existed, so a screen sitting
+      // on REP-… printed a page with no report number on it.
+      expect(after.report).not.toBeNull();
+      expect(after.report?.number).toBe(generated.report.reportNumber);
+      // The current version, never a guess at the next one: regenerating
+      // reuses it rather than advancing it.
+      expect(after.report?.version).toBe(generated.versions[0]?.versionNumber);
+    });
+  });
+
   // --------------------------------------------------------------- release
 
   describe("release", () => {

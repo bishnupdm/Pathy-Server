@@ -4,6 +4,7 @@ import { DocumentChromeService } from "../documents/document-chrome.service.js";
 import type { DocumentChrome } from "../documents/document-chrome.js";
 import { pdfOptionsFor } from "../documents/document-chrome.html.js";
 import { Order } from "../orders/entities/order.entity.js";
+import { Report } from "./entities/report.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { ReportDocumentService } from "./report-document.service.js";
@@ -76,12 +77,45 @@ export class ReportsService {
   async preview(context: TenantContext, orderId: string): Promise<ReportPreviewView> {
     const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
 
-    const [document, chrome] = await Promise.all([
+    const [document, chrome, report] = await Promise.all([
       this.documents.forOrder(context, orderId, { watermark: PREVIEW_WATERMARK }),
       this.chrome.forBranch(context, order.branchId, "REPORT"),
+      this.reportFor(context, orderId),
     ]);
 
-    return { ...document, chrome };
+    return { ...document, report, chrome };
+  }
+
+  /**
+   * The report identity this order would print under, or null.
+   *
+   * A preview of an order nobody has generated carries no number, because
+   * nothing was stored (Phase 12.1) — that case is unchanged. But an order
+   * that **already has a report** has one, and the report screen draws its
+   * live document from this endpoint: leaving it null printed a page with
+   * no report number beside an order that has carried one for days.
+   *
+   * The figures mirror `ReportLifecycleService.generate` exactly — the
+   * stored number and the current version, never a guess at the next one,
+   * because regenerating reuses that version rather than advancing it. The
+   * release date stays null: `reportedAt` is stamped by a release, and this
+   * is a rendering of now rather than a released document.
+   */
+  private async reportFor(
+    context: TenantContext,
+    orderId: string,
+  ): Promise<ReportDocument["report"]> {
+    const report = await this.repositories
+      .for(Report, context)
+      .findOne({ where: { orderId }, relations: { currentVersion: true } });
+
+    if (report === null) return null;
+
+    return {
+      number: report.reportNumber,
+      version: report.currentVersion?.versionNumber ?? 1,
+      releasedAt: null,
+    };
   }
 
   async previewPdf(context: TenantContext, orderId: string): Promise<Buffer> {
