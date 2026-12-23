@@ -3,6 +3,8 @@ import { Injectable } from "@nestjs/common";
 import {
   chromeCss,
   chromeFooterHtml,
+  chromeFrameClose,
+  chromeFrameOpen,
   chromeHeaderHtml,
   chromePageImageHtml,
   chromeWatermarkHtml,
@@ -93,6 +95,7 @@ export class BillHtmlService {
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
 ${chrome === undefined ? "" : chromePageImageHtml(chrome)}
 ${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
+${chrome === undefined ? "" : chromeFrameOpen(chrome)}
 ${chrome === undefined ? "" : chromeHeaderHtml(chrome)}
 <main class="sheet">
   ${chrome === undefined ? head(document) : title(chrome)}
@@ -104,6 +107,7 @@ ${chrome === undefined ? "" : chromeHeaderHtml(chrome)}
   ${chrome === undefined ? foot(document) : note(body)}
 </main>
 ${chrome === undefined ? "" : chromeFooterHtml(chrome)}
+${chrome === undefined ? "" : chromeFrameClose(chrome)}
 </body>
 </html>`;
   }

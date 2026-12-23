@@ -4,6 +4,8 @@ import { code128bBars, code128bModuleCount } from "../billing/document/code128.j
 import {
   chromeCss,
   chromeFooterHtml,
+  chromeFrameClose,
+  chromeFrameOpen,
   chromeHeaderHtml,
   chromePageImageHtml,
   chromeWatermarkHtml,
@@ -111,6 +113,7 @@ export class ReportHtmlService {
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
 ${chrome === undefined ? "" : chromePageImageHtml(chrome)}
 ${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
+${chrome === undefined ? "" : chromeFrameOpen(chrome)}
 ${chrome === undefined ? this.letterhead(document) : chromeHeaderHtml(chrome)}
 ${this.patientBlock(document, body)}
 <main>
@@ -129,6 +132,7 @@ ${
       : `<footer class="note">${paragraphs(document.branch.footer)}</footer>`
     : chromeFooterHtml(chrome)
 }
+${chrome === undefined ? "" : chromeFrameClose(chrome)}
 </body>
 </html>`;
   }

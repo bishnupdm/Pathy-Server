@@ -3,6 +3,8 @@ import { Injectable } from "@nestjs/common";
 import {
   chromeCss,
   chromeFooterHtml,
+  chromeFrameClose,
+  chromeFrameOpen,
   chromeHeaderHtml,
   chromePageImageHtml,
   chromeWatermarkHtml,
@@ -52,6 +54,7 @@ export class ReceiptHtmlService {
 ${document.watermark === null ? "" : `<div class="watermark">${escapeHtml(document.watermark)}</div>`}
 ${chromePageImageHtml(chrome)}
 ${chromeWatermarkHtml(chrome)}
+${chromeFrameOpen(chrome)}
 ${chromeHeaderHtml(chrome)}
 <main class="sheet">
   <h1 class="title">${escapeHtml(title)}</h1>
@@ -62,6 +65,7 @@ ${chromeHeaderHtml(chrome)}
   ${note(chrome)}
 </main>
 ${chromeFooterHtml(chrome)}
+${chromeFrameClose(chrome)}
 </body>
 </html>`;
   }

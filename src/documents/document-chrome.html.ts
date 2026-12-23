@@ -119,6 +119,13 @@ export function pageMargins(chrome: DocumentChrome): {
  */
 export function pdfOptionsFor(chrome: DocumentChrome): PdfRenderOptions {
   if (chrome.footer === null || !chrome.footer.showPageNumbers) return {};
+  /*
+   * A whole-page letterhead sets the page margins to zero, and the
+   * engine's own footer template is drawn **into** a margin — with none
+   * there is nowhere to put it. So a full-bleed document carries no page
+   * number rather than one painted over the artwork.
+   */
+  if (chrome.pageImage !== null) return {};
 
   return {
     pageNumbers: {
@@ -139,13 +146,28 @@ export function pdfOptionsFor(chrome: DocumentChrome): PdfRenderOptions {
 export function chromeCss(chrome: DocumentChrome): string {
   const margins = pageMargins(chrome);
   const { header, footer, palette } = chrome;
+  const whole = chrome.pageImage !== null;
 
   const numbers = footer !== null && footer.showPageNumbers ? PAGE_NUMBER_STRIP_MM : 0;
 
   return `
   @page {
     size: ${chrome.page.size} portrait;
-    margin: ${mm(margins.top)} ${mm(margins.right)} ${mm(margins.bottom)} ${mm(margins.left)};
+    /*
+     * A whole-page letterhead takes the page margins to **zero**.
+     *
+     * Measured: with any @page margin, Chromium clips a position:fixed
+     * element to the page's content box, so artwork can never
+     * reach the paper's edge. With no margin it bleeds correctly — and
+     * nothing is left to keep the body out of the artwork's own head and
+     * foot, which is what .doc-frame below is for
+     * (docs/UI_IMPLEMENTATION_PLAN.md §AF.2).
+     */
+    margin: ${
+      whole
+        ? "0"
+        : `${mm(margins.top)} ${mm(margins.right)} ${mm(margins.bottom)} ${mm(margins.left)}`
+    };
   }
   :root {
     --doc-primary: ${palette.primary};
@@ -166,12 +188,29 @@ export function chromeCss(chrome: DocumentChrome): string {
     z-index: 0;
   }
   .doc-band, main, section, header, footer, table { position: relative; z-index: 1; }
+${
+  !whole
+    ? ""
+    : `  /*
+   * The frame that reserves a zone on **every** page.
+   *
+   * A printing engine repeats thead and tfoot on each page it
+   * breaks across, so two spacer rows hold the head and the foot clear
+   * without anything here having to know how many pages there are or
+   * where the breaks fall. That is what replaces the page margins the
+   * full-bleed artwork had to give up.
+   */
+  .doc-frame { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
+  .doc-frame > thead > tr > td { height: ${mm(margins.top)}; padding: 0; }
+  .doc-frame > tfoot > tr > td { height: ${mm(margins.bottom)}; padding: 0; }
+  .doc-frame-body { padding: 0 ${mm(margins.right)} 0 ${mm(margins.left)}; vertical-align: top; }`
+}
 ${chrome.theme === "CURVE" ? curveCss(chrome) : ""}
   .doc-band { box-sizing: border-box; width: 100%; overflow: hidden; }
   .doc-page-image {
     position: fixed;
-    top: ${mm(-margins.top)};
-    left: ${mm(-margins.left)};
+    top: 0;
+    left: 0;
     width: ${chrome.page.size === "A4" ? "210mm" : "148mm"};
     height: ${chrome.page.size === "A4" ? "297mm" : "210mm"};
     object-fit: fill;
@@ -554,6 +593,34 @@ function curveFooterHtml(chrome: DocumentChrome, footer: ChromeFooter): string {
  * section above it — a watermark that painted over a reference range would
  * be worse than no watermark at all.
  */
+/**
+ * The frame a whole-page letterhead needs, opened and closed around the
+ * document's own body (docs/UI_IMPLEMENTATION_PLAN.md §AF.2).
+ *
+ * Two functions rather than one wrapper because each document composes
+ * its own body and nothing here should have to know the shape of a
+ * report, a bill or a receipt.
+ *
+ * Both answer with nothing when there is no page artwork, so a document
+ * that calls them unconditionally is unchanged without one — which is how
+ * every other chrome helper behaves.
+ */
+export function chromeFrameOpen(chrome: DocumentChrome): string {
+  if (chrome.pageImage === null) return "";
+
+  // The spacer rows carry no content: their height is the whole point,
+  // and `thead` / `tfoot` are what make a printing engine repeat them.
+  return `<table class="doc-frame">
+  <thead><tr><td></td></tr></thead>
+  <tfoot><tr><td></td></tr></tfoot>
+  <tbody><tr><td class="doc-frame-body">`;
+}
+
+export function chromeFrameClose(chrome: DocumentChrome): string {
+  if (chrome.pageImage === null) return "";
+  return `</td></tr></tbody></table>`;
+}
+
 export function chromePageImageHtml(chrome: DocumentChrome): string {
   if (chrome.pageImage === null) return "";
 
