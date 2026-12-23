@@ -37,13 +37,24 @@ import type { ChromeFooter, ChromeHeader, ChromePalette } from "./document-chrom
  */
 export const CURVE_HEADER_VIEWBOX = "0 0 100 100";
 
-/** The deep field — full bleed at the right, swept away to the left. */
-export const CURVE_HEADER_FIELD = "M100,0 L100,100 L34,100 C58,76 72,44 70,0 Z";
+/**
+ * How much of the band's width the corner decoration may occupy.
+ *
+ * Content is padded away from it by the same amount, and **the two move
+ * together**. The first version of this swept across the right half of the
+ * band and the contact column landed on top of it — a laboratory's own
+ * address printed illegibly on its own letterhead. Raising this without
+ * raising the padding puts the text back under the artwork.
+ */
+export const DECOR_WIDTH_PERCENT = 24;
 
-/** The lighter sweep that sits over the field. */
-export const CURVE_HEADER_SWEEP = "M100,0 L100,86 L46,86 C68,62 80,34 79,0 Z";
+/** The teal sweep — the larger shape, filling the corner. */
+export const CURVE_HEADER_SWEEP = "M100,0 L100,100 L62,100 C78,70 86,38 84,0 Z";
 
-/** The rule along the bottom of the header band, as a fraction of its height. */
+/** The deep wedge along its leading edge. */
+export const CURVE_HEADER_FIELD = "M100,0 L100,26 C86,44 78,70 74,100 L62,100 C78,70 86,38 84,0 Z";
+
+/** The rule along the bottom of the header band. */
 export const CURVE_HEADER_RULE_MM = 0.9;
 
 /**
@@ -54,9 +65,18 @@ export const CURVE_HEADER_RULE_MM = 0.9;
  */
 export const CURVE_FOOTER_VIEWBOX = "0 0 100 100";
 
-export const CURVE_FOOTER_FIELD = "M0,100 L100,100 L100,34 C64,54 28,62 0,52 Z";
+/**
+ * How much of the footer band the curved base takes, from the bottom.
+ *
+ * The badges sit in what is left. The first version drew the curve across
+ * the whole band and the badge text was swallowed by it — the same defect
+ * as the header's, at the other end of the page.
+ */
+export const FOOTER_BASE_PERCENT = 48;
 
-export const CURVE_FOOTER_SWEEP = "M0,100 L100,100 L100,58 C66,74 30,80 0,72 Z";
+export const CURVE_FOOTER_FIELD = "M0,100 L100,100 L100,16 C68,40 30,48 0,36 Z";
+
+export const CURVE_FOOTER_SWEEP = "M0,100 L100,100 L100,42 C70,60 32,66 0,56 Z";
 
 /**
  * The four facts the header's contact column lists, in print order.

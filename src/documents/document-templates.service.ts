@@ -7,13 +7,42 @@ import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { FilesService } from "../files/files.service.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
-import { BrandingService } from "./branding.service.js";
-import type { ChromeBody, ChromePage, SnapshotFooter, SnapshotHeader } from "./document-chrome.js";
+import { Branch } from "../branch/entities/branch.entity.js";
+import { BrandingService, CURVE_PALETTE, DEFAULT_PALETTE } from "./branding.service.js";
+import type {
+  ChromeBody,
+  ChromePage,
+  ChromePalette,
+  SnapshotFooter,
+  SnapshotHeader,
+} from "./document-chrome.js";
 import type { TemplateSnapshot } from "./document-chrome.js";
 import type { DocumentType, PageSize } from "./document-types.js";
 import { DocumentTemplateVersion } from "./entities/document-template-version.entity.js";
 import { DocumentTemplate } from "./entities/document-template.entity.js";
+import type { LabBranding } from "./entities/lab-branding.entity.js";
 import type { UpdateDocumentTemplateDto } from "./dto/document-template.dto.js";
+
+/**
+ * What the editor needs to resolve a draft locally.
+ *
+ * The **branch side** of the precedence — the values that beat the
+ * laboratory's and that this screen cannot edit — plus what an unset
+ * colour falls back to per theme. Both are constants for the session,
+ * which is the whole reason the editor need not ask again per keystroke.
+ */
+export interface DraftResolution {
+  branch: {
+    legalName: string | null;
+    name: string;
+    phone: string | null;
+    email: string | null;
+    address: string | null;
+    accreditationNumber: string | null;
+    footerText: string | null;
+  };
+  fallback: { CLASSIC: ChromePalette; CURVE: ChromePalette };
+}
 
 /** Which band an upload is for. */
 export type ImageSlot = "HEADER" | "FOOTER";
@@ -394,6 +423,50 @@ export class DocumentTemplatesService {
     return written.id;
   }
 
+  /**
+   * The facts an editor needs to resolve a draft without asking again.
+   *
+   * ## Why this exists
+   *
+   * The editor used to POST every keystroke and have the server resolve
+   * it. That is two DB reads and a base64 of every image — the logo
+   * re-encoded on each character — and it leaves the preview a round trip
+   * behind the typing, which is the opposite of what a live preview is
+   * for.
+   *
+   * What the server actually decides is **precedence**: a branch's legal
+   * name, address, phone, email, accreditation and letterhead beat the
+   * laboratory's, and none of those is editable on this screen. So the
+   * precedence is a constant for the whole session, not a question to ask
+   * per character. Stated once, the browser can apply the remaining edits
+   * itself.
+   *
+   * The server stays the authority: a save re-resolves through
+   * `snapshotOf`, and the editor reloads from it. Anything the browser got
+   * wrong is corrected the moment it is saved — and never reaches a
+   * document, because a document is only ever rendered from `snapshotOf`.
+   */
+  async resolutionFor(context: TenantContext, branchId: string): Promise<DraftResolution> {
+    // The branch row itself, not `BrandingService.resolve`'s output: that
+    // hands back values already merged, and what an editor needs is the
+    // *unmerged* branch side so it can tell "the branch beats whatever I
+    // type" from "my typing is what shows".
+    const branch = await this.repositories.for(Branch, context).findByIdOrFail(branchId);
+
+    return {
+      branch: {
+        legalName: branch.legalName,
+        name: branch.name,
+        phone: branch.phone,
+        email: branch.email,
+        address: branch.address,
+        accreditationNumber: branch.accreditationNumber,
+        footerText: branch.reportFooter,
+      },
+      fallback: { CLASSIC: DEFAULT_PALETTE, CURVE: CURVE_PALETTE },
+    };
+  }
+
   /** A stored snapshot, for re-rendering a document as it was issued. */
   async snapshotOfVersion(context: TenantContext, versionId: string): Promise<TemplateSnapshot> {
     const version = await this.repositories
@@ -414,7 +487,11 @@ export class DocumentTemplatesService {
    * the tenant's empty branding row on first use, which is idempotent and
    * means nothing if the caller's transaction later rolls back.
    */
-  async snapshotOf(context: TenantContext, template: DocumentTemplate): Promise<TemplateSnapshot> {
+  async snapshotOf(
+    context: TenantContext,
+    template: DocumentTemplate,
+    brandingOverrides: Partial<LabBranding> = {},
+  ): Promise<TemplateSnapshot> {
     // A branch override resolves against its own branch; the tenant default
     // has no branch of its own, so it resolves against the one the caller
     // is acting in — which is what a preview of the default should show.
@@ -427,7 +504,12 @@ export class DocumentTemplatesService {
       });
     }
 
-    const identity = await this.branding.resolve(context, branchId, template.theme);
+    const identity = await this.branding.resolve(
+      context,
+      branchId,
+      template.theme,
+      brandingOverrides,
+    );
 
     const contact = [
       identity.phone,
@@ -668,7 +750,7 @@ export class DocumentTemplatesService {
       footerMode: "BUILT" as const,
       footerFileId: null,
       // The accreditation strip and the curved base under it.
-      footerHeightMm: a4 ? "20.0" : "15.0",
+      footerHeightMm: a4 ? "26.0" : "19.0",
       footerFit: "CONTAIN" as const,
       footerAlign: "CENTER" as const,
       footerShowContact: false,

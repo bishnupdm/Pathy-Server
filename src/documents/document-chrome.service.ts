@@ -76,6 +76,11 @@ export class DocumentChromeService {
 
   // ------------------------------------------------------------- internals
 
+  /** Inline a snapshot's images. Public for the draft-preview route. */
+  async fromSnapshot(context: TenantContext, snapshot: TemplateSnapshot): Promise<DocumentChrome> {
+    return this.inline(context, snapshot);
+  }
+
   private async inline(
     context: TenantContext,
     snapshot: TemplateSnapshot,

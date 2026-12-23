@@ -9,6 +9,8 @@ import {
   CURVE_HEADER_RULE_MM,
   CURVE_HEADER_SWEEP,
   CURVE_HEADER_VIEWBOX,
+  DECOR_WIDTH_PERCENT,
+  FOOTER_BASE_PERCENT,
   WATERMARK_PATH,
   WATERMARK_VIEWBOX,
   badges,
@@ -299,10 +301,15 @@ function curveCss(chrome: DocumentChrome): string {
   .curve-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6mm;
+    justify-content: flex-start;
+    gap: 8mm;
     border-bottom: none;
+    /* Content stops where the artwork starts. These two numbers are one
+       decision — see DECOR_WIDTH_PERCENT. */
+    padding-right: ${String(DECOR_WIDTH_PERCENT)}%;
   }
+  /* The corner decoration, and only the corner. */
+  .curve-header .curve-field { left: auto; width: ${String(DECOR_WIDTH_PERCENT + 6)}%; }
 ${
   header === null
     ? ""
@@ -344,7 +351,7 @@ ${
   .curve-contact {
     position: relative;
     z-index: 1;
-    margin: 0;
+    margin: 0 0 0 auto;
     padding: 0;
     list-style: none;
     display: flex;
@@ -359,10 +366,22 @@ ${
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 0.8mm;
     border-top: none;
+    /* The badges sit above the base, never on it.
+     *
+     * In millimetres, **not** a percentage: CSS resolves percentage
+     * padding against the containing block's *width* even on the block
+     * axis, so 48% of a 186mm-wide band was 89mm of padding inside a
+     * 26mm one — which pushed the badges clean out of the band. The base
+     * height below is a percentage because that is an absolutely
+     * positioned element's height, which does resolve against the height.
+     */
+    padding-top: 1.6mm;
+    padding-bottom: ${footer === null ? "0" : ((footer.heightMm * FOOTER_BASE_PERCENT) / 100).toFixed(1)}mm;
   }
+  .curve-footer .curve-field { top: auto; height: ${String(FOOTER_BASE_PERCENT)}%; }
 ${
   footer === null
     ? ""
@@ -392,8 +411,8 @@ ${
      three items in one strip rather than three separate marks. */
   .curve-badges li + li { border-left: 0.2mm solid ${withAlpha(chrome.palette.accent, 0.45)}; padding-left: 7mm; }
   .curve-badges li { display: flex; align-items: center; gap: 2mm; }
-  .curve-badges b { display: block; font-size: 7.5pt; font-weight: 700; color: ${chrome.palette.primary}; }
-  .curve-badges i { display: block; font-size: 7.5pt; font-style: normal; font-weight: 700; color: ${chrome.palette.primary}; }
+  .curve-badges b { display: block; font-size: 7.5pt; font-weight: 700; line-height: 1.15; color: ${chrome.palette.primary}; white-space: nowrap; }
+  .curve-badges i { display: block; font-size: 7.5pt; font-style: normal; font-weight: 700; line-height: 1.15; color: ${chrome.palette.primary}; white-space: nowrap; }
   .curve-foot-contact { position: relative; z-index: 1; margin: 0; font-size: 7pt; color: ${chrome.palette.secondary}; }
   .curve-foot-note { position: relative; z-index: 1; margin: 0; font-size: 6.5pt; font-style: italic; color: ${chrome.palette.secondary}; }
 `;
@@ -437,8 +456,12 @@ function curveHeaderHtml(chrome: DocumentChrome, header: ChromeHeader): string {
 
   return `<header class="doc-band doc-header curve-header">
   <svg class="curve-field" viewBox="${CURVE_HEADER_VIEWBOX}" preserveAspectRatio="none" aria-hidden="true">
-    <path d="${CURVE_HEADER_FIELD}" fill="${escapeHtml(ink.field)}" />
+    <!-- Sweep first, wedge over it: the teal is the larger shape and the
+         deep wedge reads as its leading edge. Reversing these hides the
+         wedge entirely, and the browser's mirror draws them in this same
+         order — a difference here would be two different letterheads. -->
     <path d="${CURVE_HEADER_SWEEP}" fill="${escapeHtml(ink.sweep)}" />
+    <path d="${CURVE_HEADER_FIELD}" fill="${escapeHtml(ink.field)}" />
   </svg>
   <div class="curve-identity">
     ${mark}
@@ -491,6 +514,7 @@ function curveFooterHtml(chrome: DocumentChrome, footer: ChromeFooter): string {
 
   return `<footer class="doc-band doc-footer curve-footer">
   <svg class="curve-field" viewBox="${CURVE_FOOTER_VIEWBOX}" preserveAspectRatio="none" aria-hidden="true">
+    <!-- Sweep first, field over it — the same order as the header. -->
     <path d="${CURVE_FOOTER_SWEEP}" fill="${escapeHtml(ink.sweep)}" />
     <path d="${CURVE_FOOTER_FIELD}" fill="${escapeHtml(ink.field)}" />
   </svg>

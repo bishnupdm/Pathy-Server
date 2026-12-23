@@ -221,15 +221,27 @@ export class BrandingService {
    * needs "who is this laboratory, here" calls this rather than reading
    * either table — two readers with two fallback orders is two documents.
    */
+  /**
+   * `overrides` are unsaved edits from a draft preview.
+   *
+   * Applied over the stored row **here**, so a preview of something nobody
+   * has saved still resolves through the one resolver. The browser could
+   * have folded them in itself and would then be deciding which of a
+   * branch's or a tenant's values wins — a second answer to a question
+   * this method exists to have one answer to.
+   */
   async resolve(
     context: TenantContext,
     branchId: string,
     theme: DocumentTheme = "CLASSIC",
+    overrides: Partial<LabBranding> = {},
   ): Promise<ResolvedIdentity> {
-    const [branding, branch] = await Promise.all([
+    const [stored, branch] = await Promise.all([
       this.row(context),
       this.repositories.for(Branch, context).findByIdOrFail(branchId),
     ]);
+
+    const branding = { ...stored, ...overrides };
 
     const font = branding.fontFamily;
     // The theme decides only what an *unset* colour falls back to. A
