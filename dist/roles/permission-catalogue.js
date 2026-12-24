@@ -61,8 +61,8 @@ export function isKnownPermission(code) {
 }
 export const DEFAULT_ROLES = [
     {
-        name: "Laboratory Administrator",
-        description: "Manages laboratory configuration, users, roles and branches",
+        name: "Account owner",
+        description: "Owns this laboratory account and holds every permission",
         permissions: PERMISSION_CODES,
     },
     {

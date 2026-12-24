@@ -17,6 +17,7 @@ let TenantMembership = class TenantMembership extends BaseEntity {
     userId;
     user;
     status;
+    isOwner;
 };
 __decorate([
     Column({ name: "tenant_id", type: "uuid" }),
@@ -40,6 +41,10 @@ __decorate([
     Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" }),
     __metadata("design:type", String)
 ], TenantMembership.prototype, "status", void 0);
+__decorate([
+    Column({ name: "is_owner", type: "boolean", default: false }),
+    __metadata("design:type", Boolean)
+], TenantMembership.prototype, "isOwner", void 0);
 TenantMembership = __decorate([
     Entity("tenant_memberships"),
     Index("uq_tenant_memberships_tenant_user", ["tenantId", "userId"], { unique: true }),

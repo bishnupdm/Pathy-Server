@@ -14,6 +14,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException,
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Repository } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
 import { Permission } from "./entities/permission.entity.js";
 import { Role } from "./entities/role.entity.js";
@@ -24,12 +25,14 @@ let RolesService = class RolesService {
     permissions;
     rolePermissions;
     membershipRoles;
+    memberships;
     dataSource;
-    constructor(roles, permissions, rolePermissions, membershipRoles, dataSource) {
+    constructor(roles, permissions, rolePermissions, membershipRoles, memberships, dataSource) {
         this.roles = roles;
         this.permissions = permissions;
         this.rolePermissions = rolePermissions;
         this.membershipRoles = membershipRoles;
+        this.memberships = memberships;
         this.dataSource = dataSource;
     }
     async list(context) {
@@ -108,9 +111,9 @@ let RolesService = class RolesService {
         return { membershipId, roleIds };
     }
     async validateMembershipRoles(context, membershipId, roleIds) {
-        const roles = await this.roles.find({
-            where: { id: In(roleIds.length > 0 ? roleIds : [""]), tenantId: context.tenantId },
-        });
+        const roles = roleIds.length === 0
+            ? []
+            : await this.roles.find({ where: { id: In(roleIds), tenantId: context.tenantId } });
         if (roles.length !== roleIds.length) {
             throw new NotFoundException({
                 code: ApiErrorCode.NOT_FOUND,
@@ -119,6 +122,7 @@ let RolesService = class RolesService {
         }
         if (membershipId === null)
             return;
+        await this.assertNotOwner(context, membershipId);
         this.assertNotRemovingOwnRoleManagement(context, null, await this.codesFor(roleIds), membershipId);
     }
     async replaceMembershipRoles(manager, context, membershipId, roleIds) {
@@ -127,6 +131,24 @@ let RolesService = class RolesService {
         if (roleIds.length === 0)
             return;
         await repository.save(roleIds.map((roleId) => repository.create({ tenantId: context.tenantId, membershipId, roleId })));
+    }
+    async assertNotOwner(context, membershipId) {
+        const membership = await this.memberships.findOne({
+            where: { id: membershipId, tenantId: context.tenantId },
+        });
+        if (!membership) {
+            throw new NotFoundException({
+                code: ApiErrorCode.NOT_FOUND,
+                message: "Member not found.",
+            });
+        }
+        if (membership.isOwner) {
+            throw new BadRequestException({
+                code: ApiErrorCode.CONFLICT,
+                message: "The account owner's roles cannot be changed. They hold every permission by " +
+                    "owning this laboratory account, which is not something a role grants.",
+            });
+        }
     }
     async catalogue() {
         return this.permissions.find({ order: { code: "ASC" } });
@@ -208,7 +230,9 @@ RolesService = __decorate([
     __param(1, InjectRepository(Permission)),
     __param(2, InjectRepository(RolePermission)),
     __param(3, InjectRepository(MembershipRole)),
+    __param(4, InjectRepository(TenantMembership)),
     __metadata("design:paramtypes", [Repository,
+        Repository,
         Repository,
         Repository,
         Repository,

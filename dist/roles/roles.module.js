@@ -15,12 +15,15 @@ import { PermissionService } from "./permission.service.js";
 import { PermissionsController } from "./permissions.controller.js";
 import { RolesController } from "./roles.controller.js";
 import { RolesService } from "./roles.service.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 let RolesModule = class RolesModule {
 };
 RolesModule = __decorate([
     Global(),
     Module({
-        imports: [TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole])],
+        imports: [
+            TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole, TenantMembership]),
+        ],
         controllers: [RolesController, PermissionsController],
         providers: [PermissionService, RolesService, PermissionGuard],
         exports: [PermissionService, RolesService, PermissionGuard],

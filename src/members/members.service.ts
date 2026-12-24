@@ -311,6 +311,28 @@ export class MembersService {
       });
     }
 
+    /**
+     * The account owner's access is not withdrawable.
+     *
+     * The guard above keeps an administrator from locking *themselves* out;
+     * this one keeps a laboratory from losing the one membership that holds
+     * every permission by construction. Ownership is not transferable yet,
+     * so there would be no way back: with the owner retired, nothing could
+     * restore a `role:manage` grant somebody had meanwhile removed.
+     *
+     * It is checked on the owner's row rather than on the caller's, so it
+     * refuses an owner's own attempt too — which the guard above has already
+     * done, and which stays true if ownership ever becomes transferable.
+     */
+    if (membership.isOwner) {
+      throw new BadRequestException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          "The account owner's access cannot be changed. They own this laboratory account, " +
+          "so withdrawing it would leave nobody able to restore anyone else's.",
+      });
+    }
+
     await this.memberships(context).update({ id: membership.id }, { status });
 
     return this.findOne(context, membershipId);
@@ -542,6 +564,7 @@ export class MembersService {
       phone: membership.user.phone,
       status: membership.status,
       accountStatus: membership.user.status,
+      isOwner: membership.isOwner,
       roles: rolesBy.get(membership.id) ?? [],
       branches: branchesBy.get(membership.id) ?? [],
       createdAt: membership.createdAt.toISOString(),

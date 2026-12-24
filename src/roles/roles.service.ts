@@ -9,6 +9,7 @@ import { DataSource, In, Repository } from "typeorm";
 import type { EntityManager } from "typeorm";
 
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
 import { Permission } from "./entities/permission.entity.js";
@@ -38,6 +39,8 @@ export class RolesService {
     private readonly rolePermissions: Repository<RolePermission>,
     @InjectRepository(MembershipRole)
     private readonly membershipRoles: Repository<MembershipRole>,
+    @InjectRepository(TenantMembership)
+    private readonly memberships: Repository<TenantMembership>,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -213,9 +216,19 @@ export class RolesService {
     membershipId: string | null,
     roleIds: string[],
   ): Promise<void> {
-    const roles = await this.roles.find({
-      where: { id: In(roleIds.length > 0 ? roleIds : [""]), tenantId: context.tenantId },
-    });
+    /**
+     * An empty list is not a query.
+     *
+     * It used to be one, against the sentinel id `""` — which PostgreSQL
+     * refuses to cast to `uuid`, so clearing a member's roles and inviting
+     * somebody with none both answered **500**. There is nothing to look
+     * up: no role ids means no roles to find, and "every id resolved" is
+     * trivially true.
+     */
+    const roles =
+      roleIds.length === 0
+        ? []
+        : await this.roles.find({ where: { id: In(roleIds), tenantId: context.tenantId } });
 
     if (roles.length !== roleIds.length) {
       throw new NotFoundException({
@@ -225,6 +238,8 @@ export class RolesService {
     }
 
     if (membershipId === null) return;
+
+    await this.assertNotOwner(context, membershipId);
 
     this.assertNotRemovingOwnRoleManagement(
       context,
@@ -257,6 +272,43 @@ export class RolesService {
         repository.create({ tenantId: context.tenantId, membershipId, roleId }),
       ),
     );
+  }
+
+  /**
+   * The account owner's roles are not editable.
+   *
+   * Their authority comes from `tenant_memberships.is_owner` rather than
+   * from any grant, so a role change here could not reduce it — but it would
+   * make a screen that offers an edit which changes nothing, and it would
+   * let an administrator strip the owner of the `Account owner` label the
+   * members list reads. Both are refused, in the one place every assignment
+   * passes through: `setMembershipRoles` and the invitation path share this
+   * validation.
+   *
+   * Read through the plain repository with the tenant in the predicate — a
+   * membership from another laboratory simply does not match, and is
+   * reported as not found rather than as forbidden (`AGENTS.md`).
+   */
+  private async assertNotOwner(context: TenantContext, membershipId: string): Promise<void> {
+    const membership = await this.memberships.findOne({
+      where: { id: membershipId, tenantId: context.tenantId },
+    });
+
+    if (!membership) {
+      throw new NotFoundException({
+        code: ApiErrorCode.NOT_FOUND,
+        message: "Member not found.",
+      });
+    }
+
+    if (membership.isOwner) {
+      throw new BadRequestException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          "The account owner's roles cannot be changed. They hold every permission by " +
+          "owning this laboratory account, which is not something a role grants.",
+      });
+    }
   }
 
   async catalogue(): Promise<Permission[]> {

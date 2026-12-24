@@ -155,6 +155,13 @@ let MembersService = class MembersService {
                     "so that a mistake never locks the person making it out.",
             });
         }
+        if (membership.isOwner) {
+            throw new BadRequestException({
+                code: ApiErrorCode.CONFLICT,
+                message: "The account owner's access cannot be changed. They own this laboratory account, " +
+                    "so withdrawing it would leave nobody able to restore anyone else's.",
+            });
+        }
         await this.memberships(context).update({ id: membership.id }, { status });
         return this.findOne(context, membershipId);
     }
@@ -274,6 +281,7 @@ let MembersService = class MembersService {
             phone: membership.user.phone,
             status: membership.status,
             accountStatus: membership.user.status,
+            isOwner: membership.isOwner,
             roles: rolesBy.get(membership.id) ?? [],
             branches: branchesBy.get(membership.id) ?? [],
             createdAt: membership.createdAt.toISOString(),

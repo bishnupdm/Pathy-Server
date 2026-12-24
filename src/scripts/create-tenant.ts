@@ -1,5 +1,5 @@
 /**
- * Provisions a laboratory and its first administrator.
+ * Provisions a laboratory and its account owner.
  *
  *   npm run tenant:create --workspace labman-server -- <code> <name> <admin-email>
  *
@@ -10,10 +10,11 @@
  *
  * It also solves a bootstrap problem. Role management requires `role:manage`,
  * so a laboratory with no roles has nobody who can create one. This creates
- * the default roles from `docs/PRD.md` §4 and gives the named user the
- * administrator role.
+ * the default roles from `docs/PRD.md` §4 and makes the named user the
+ * **account owner**: one membership per laboratory that holds every
+ * permission by construction, whose access nobody can withdraw or edit.
  *
- * The admin user must already exist (`npm run user:create`). Refuses to run
+ * The owner's user account must already exist (`npm run user:create`). Refuses to run
  * with NODE_ENV=production.
  */
 import { In } from "typeorm";
@@ -30,7 +31,7 @@ import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js
 import { Tenant } from "../tenant/entities/tenant.entity.js";
 import { User } from "../users/entities/user.entity.js";
 
-const ADMIN_ROLE = "Laboratory Administrator";
+const OWNER_ROLE = "Account owner";
 
 async function main(): Promise<void> {
   if (process.env.NODE_ENV === "production") {
@@ -88,14 +89,21 @@ async function main(): Promise<void> {
         if (grants.length > 0) await manager.getRepository(RolePermission).save(grants);
       }
 
-      const membership = await manager
-        .getRepository(TenantMembership)
-        .save({ tenantId: tenant.id, userId: user.id, status: "ACTIVE" as const });
+      // The first member owns the account: they hold every permission from
+      // this column rather than from the role below, and nobody can withdraw
+      // or edit their access (migration `AccountOwner1760198400000`). The
+      // role is assigned too, because it is the label the members list reads.
+      const membership = await manager.getRepository(TenantMembership).save({
+        tenantId: tenant.id,
+        userId: user.id,
+        status: "ACTIVE" as const,
+        isOwner: true,
+      });
 
       await manager.getRepository(MembershipRole).save({
         tenantId: tenant.id,
         membershipId: membership.id,
-        roleId: roleIdByName.get(ADMIN_ROLE),
+        roleId: roleIdByName.get(OWNER_ROLE),
       });
 
       await manager.getRepository(BranchMembership).save({
@@ -105,13 +113,13 @@ async function main(): Promise<void> {
       });
 
       const granted = await manager.getRepository(RolePermission).count({
-        where: { roleId: In([roleIdByName.get(ADMIN_ROLE) ?? ""]) },
+        where: { roleId: In([roleIdByName.get(OWNER_ROLE) ?? ""]) },
       });
 
       console.log(`Created tenant ${tenantCode} (${tenant.id})`);
       console.log(`  branch      MAIN (${branch.id})`);
       console.log(`  roles       ${DEFAULT_ROLES.length} default roles`);
-      console.log(`  admin       ${email} → ${ADMIN_ROLE} (${String(granted)} permissions)`);
+      console.log(`  owner       ${email} → ${OWNER_ROLE} (${String(granted)} permissions)`);
     });
   } finally {
     await dataSource.destroy();

@@ -10,6 +10,7 @@ import { PermissionService } from "./permission.service.js";
 import { PermissionsController } from "./permissions.controller.js";
 import { RolesController } from "./roles.controller.js";
 import { RolesService } from "./roles.service.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 
 /**
  * Roles and permissions (docs/PHASES.md §11).
@@ -22,7 +23,13 @@ import { RolesService } from "./roles.service.js";
  */
 @Global()
 @Module({
-  imports: [TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole])],
+  // `TenantMembership` is registered here as well as in `TenantModule`:
+  // role assignment has to ask whether its target owns the account before it
+  // writes (`assertNotOwner`). `forFeature` is per-module by design, and the
+  // repository it yields is the same one.
+  imports: [
+    TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole, TenantMembership]),
+  ],
   controllers: [RolesController, PermissionsController],
   providers: [PermissionService, RolesService, PermissionGuard],
   exports: [PermissionService, RolesService, PermissionGuard],

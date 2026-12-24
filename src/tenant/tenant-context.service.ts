@@ -57,9 +57,15 @@ export class TenantContextService {
     // (docs/MULTI_TENANCY.md §28).
     if (membership.tenant.status !== "ACTIVE") return null;
 
+    // The account owner holds everything, from the membership row rather
+    // than from role grants — see `PermissionService.ownerPermissions`. It
+    // is resolved here, beside the two status checks above, because this is
+    // the one place a request's authority is assembled.
     const [branches, permissions] = await Promise.all([
       this.activeBranchGrants(membership.id, membership.tenantId),
-      this.permissions.permissionsFor(membership.id, membership.tenantId),
+      membership.isOwner
+        ? Promise.resolve(this.permissions.ownerPermissions())
+        : this.permissions.permissionsFor(membership.id, membership.tenantId),
     ]);
 
     return {

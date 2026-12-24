@@ -33,4 +33,19 @@ export class TenantMembership extends BaseEntity {
 
   @Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" })
   status!: AccountStatus;
+
+  /**
+   * Whether this membership owns the laboratory account.
+   *
+   * One per tenant, enforced by a partial unique index
+   * (`uq_tenant_memberships_owner`). The owner holds **every** permission in
+   * the catalogue, resolved from this column on each request rather than
+   * from their role grants, and their access cannot be withdrawn or edited
+   * by anybody — `MembersService` and `RolesService` both refuse. The
+   * `Account owner` role beside it is the label an administrator reads; this
+   * is what confers the authority, because nothing may be gated on a role's
+   * name (migration `AccountOwner1760198400000`).
+   */
+  @Column({ name: "is_owner", type: "boolean", default: false })
+  isOwner!: boolean;
 }

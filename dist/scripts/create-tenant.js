@@ -10,7 +10,7 @@ import { DEFAULT_ROLES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../tenant/entities/tenant.entity.js";
 import { User } from "../users/entities/user.entity.js";
-const ADMIN_ROLE = "Laboratory Administrator";
+const OWNER_ROLE = "Account owner";
 async function main() {
     if (process.env.NODE_ENV === "production") {
         throw new Error("create-tenant is a development tool and will not run in production.");
@@ -57,13 +57,16 @@ async function main() {
                 if (grants.length > 0)
                     await manager.getRepository(RolePermission).save(grants);
             }
-            const membership = await manager
-                .getRepository(TenantMembership)
-                .save({ tenantId: tenant.id, userId: user.id, status: "ACTIVE" });
+            const membership = await manager.getRepository(TenantMembership).save({
+                tenantId: tenant.id,
+                userId: user.id,
+                status: "ACTIVE",
+                isOwner: true,
+            });
             await manager.getRepository(MembershipRole).save({
                 tenantId: tenant.id,
                 membershipId: membership.id,
-                roleId: roleIdByName.get(ADMIN_ROLE),
+                roleId: roleIdByName.get(OWNER_ROLE),
             });
             await manager.getRepository(BranchMembership).save({
                 tenantId: tenant.id,
@@ -71,12 +74,12 @@ async function main() {
                 branchId: branch.id,
             });
             const granted = await manager.getRepository(RolePermission).count({
-                where: { roleId: In([roleIdByName.get(ADMIN_ROLE) ?? ""]) },
+                where: { roleId: In([roleIdByName.get(OWNER_ROLE) ?? ""]) },
             });
             console.log(`Created tenant ${tenantCode} (${tenant.id})`);
             console.log(`  branch      MAIN (${branch.id})`);
             console.log(`  roles       ${DEFAULT_ROLES.length} default roles`);
-            console.log(`  admin       ${email} → ${ADMIN_ROLE} (${String(granted)} permissions)`);
+            console.log(`  owner       ${email} → ${OWNER_ROLE} (${String(granted)} permissions)`);
         });
     }
     finally {

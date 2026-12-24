@@ -15,6 +15,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
+import { PERMISSION_CODES } from "./permission-catalogue.js";
 let PermissionService = class PermissionService {
     membershipRoles;
     constructor(membershipRoles) {
@@ -31,6 +32,9 @@ let PermissionService = class PermissionService {
             .distinct(true)
             .getRawMany();
         return new Set(rows.map((row) => row.code));
+    }
+    ownerPermissions() {
+        return new Set(PERMISSION_CODES);
     }
     has(context, ...required) {
         return required.every((code) => context.permissions.has(code));

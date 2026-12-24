@@ -42,6 +42,16 @@ export interface MemberView {
    * it (docs/PRD.md §4).
    */
   readonly accountStatus: AccountStatus;
+  /**
+   * Whether this membership owns the laboratory account.
+   *
+   * One member per laboratory has it. They hold every permission, their
+   * roles cannot be edited and their access cannot be withdrawn — so a
+   * screen renders ownership instead of the controls it would otherwise
+   * offer, rather than offering controls the server refuses
+   * (docs/DESIGN.md §64).
+   */
+  readonly isOwner: boolean;
   readonly roles: readonly MemberRoleView[];
   readonly branches: readonly MemberBranchView[];
   readonly createdAt: string;

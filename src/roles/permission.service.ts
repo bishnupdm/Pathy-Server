@@ -5,6 +5,7 @@ import { Repository } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
+import { PERMISSION_CODES } from "./permission-catalogue.js";
 
 @Injectable()
 export class PermissionService {
@@ -41,6 +42,25 @@ export class PermissionService {
       .getRawMany();
 
     return new Set(rows.map((row) => row.code));
+  }
+
+  /**
+   * What the account owner holds: the whole catalogue.
+   *
+   * Not a role lookup. The owner's authority is
+   * `tenant_memberships.is_owner`, so it cannot be edited away by an
+   * administrator unchecking boxes, deleted with a role, or lost because
+   * somebody renamed one — and a laboratory therefore always has one person
+   * who can put the rest back. Resolved per request like every other
+   * permission set, never cached and never carried in a token
+   * (docs/MULTI_TENANCY.md §19).
+   *
+   * A fresh `Set` each call: `TenantContext.permissions` is handed to a
+   * request and a shared one would make two requests able to edit each
+   * other's authority.
+   */
+  ownerPermissions(): Set<string> {
+    return new Set(PERMISSION_CODES);
   }
 
   /** True only if every required code is held. */

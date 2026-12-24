@@ -42,7 +42,9 @@ let TenantContextService = class TenantContextService {
             return null;
         const [branches, permissions] = await Promise.all([
             this.activeBranchGrants(membership.id, membership.tenantId),
-            this.permissions.permissionsFor(membership.id, membership.tenantId),
+            membership.isOwner
+                ? Promise.resolve(this.permissions.ownerPermissions())
+                : this.permissions.permissionsFor(membership.id, membership.tenantId),
         ]);
         return {
             tenantId: membership.tenantId,

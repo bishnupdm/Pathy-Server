@@ -138,8 +138,12 @@ export function isKnownPermission(code: string): boolean {
  * laboratory can edit, delete or replace any of these. They exist so a new
  * tenant is usable immediately rather than needing every role built by hand.
  *
- * `LABORATORY_ADMINISTRATOR` is the only one granted `role:manage`, which is
- * what makes it the role that can change all the others.
+ * `Account owner` is the only one granted `role:manage`, which is what makes
+ * it the role that can change all the others. It is also the role the
+ * laboratory's owner holds — but the owner's authority comes from
+ * `tenant_memberships.is_owner`, not from this grant: nothing may be gated
+ * on a role's name, and a role is editable while ownership is not
+ * (migration `AccountOwner1760198400000`).
  */
 export const DEFAULT_ROLES: readonly {
   name: string;
@@ -147,8 +151,8 @@ export const DEFAULT_ROLES: readonly {
   permissions: readonly string[];
 }[] = [
   {
-    name: "Laboratory Administrator",
-    description: "Manages laboratory configuration, users, roles and branches",
+    name: "Account owner",
+    description: "Owns this laboratory account and holds every permission",
     // Everything: this is the role that bootstraps the rest.
     permissions: PERMISSION_CODES,
   },
