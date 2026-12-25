@@ -120,6 +120,16 @@ describe("role management API", () => {
   });
 
   it("refuses to delete a role that is still assigned", async () => {
+    // The fixture stopped assigning its role when access moved to
+    // per-member grants (migration `PerMemberPermissions`), so the
+    // assignment this guard is about is written here. The guard itself is
+    // unchanged: a role somebody still holds is not deleted out from under
+    // them, even though holding one now grants nothing.
+    await dataSource.query(
+      `INSERT INTO membership_roles (tenant_id, membership_id, role_id) VALUES ($1, $2, $3)`,
+      [alpha.tenant.id, alpha.membership.id, alpha.role.id],
+    );
+
     const response = await request(httpServer(app))
       .delete(`/api/v1/roles/${alpha.role.id}`)
       .set("Authorization", `Bearer ${adminToken}`)

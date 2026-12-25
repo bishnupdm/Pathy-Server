@@ -6,6 +6,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 import { Global, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
+import { MembershipPermission } from "./entities/membership-permission.entity.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
 import { Permission } from "./entities/permission.entity.js";
 import { Role } from "./entities/role.entity.js";
@@ -22,7 +23,14 @@ RolesModule = __decorate([
     Global(),
     Module({
         imports: [
-            TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole, TenantMembership]),
+            TypeOrmModule.forFeature([
+                Role,
+                Permission,
+                RolePermission,
+                MembershipRole,
+                MembershipPermission,
+                TenantMembership,
+            ]),
         ],
         controllers: [RolesController, PermissionsController],
         providers: [PermissionService, RolesService, PermissionGuard],

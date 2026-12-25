@@ -1,11 +1,5 @@
 import type { AccountStatus } from "../database/entities/status.js";
 
-/** A role a member holds, named for display. */
-export interface MemberRoleView {
-  readonly id: string;
-  readonly name: string;
-}
-
 /** A branch a member may act in, named for display. */
 export interface MemberBranchView {
   readonly id: string;
@@ -46,13 +40,24 @@ export interface MemberView {
    * Whether this membership owns the laboratory account.
    *
    * One member per laboratory has it. They hold every permission, their
-   * roles cannot be edited and their access cannot be withdrawn — so a
-   * screen renders ownership instead of the controls it would otherwise
+   * permissions cannot be configured and their access cannot be withdrawn —
+   * so a screen renders ownership instead of the controls it would otherwise
    * offer, rather than offering controls the server refuses
    * (docs/DESIGN.md §64).
    */
   readonly isOwner: boolean;
-  readonly roles: readonly MemberRoleView[];
+  /**
+   * The permission codes this member holds, granted directly to the
+   * membership (`membership_permissions`, migration `PerMemberPermissions`).
+   *
+   * It was a list of **role names** until 2026-12-25. Access is configured
+   * per employee now, so this carries the codes themselves — the same
+   * strings `@RequirePermissions` names and `permission-catalogue.ts`
+   * defines, so a screen groups and counts the thing the server actually
+   * checks. For the **account owner** it is the whole catalogue, answered
+   * from their column rather than from rows they do not have.
+   */
+  readonly permissions: readonly string[];
   readonly branches: readonly MemberBranchView[];
   readonly createdAt: string;
 }

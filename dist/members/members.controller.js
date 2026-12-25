@@ -14,7 +14,7 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patc
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
-import { InviteMemberDto, MemberQueryDto, SetMemberBranchesDto, SetMemberStatusDto, UpdateMemberDto, } from "./dto/member.dto.js";
+import { InviteMemberDto, MemberQueryDto, SetMemberBranchesDto, SetMemberPermissionsDto, SetMemberStatusDto, UpdateMemberDto, } from "./dto/member.dto.js";
 import { MembersService } from "./members.service.js";
 let MembersController = class MembersController {
     members;
@@ -36,6 +36,9 @@ let MembersController = class MembersController {
     }
     setStatus(tenant, membershipId, dto) {
         return this.members.setStatus(tenant, membershipId, dto.status);
+    }
+    setPermissions(tenant, membershipId, dto) {
+        return this.members.setPermissions(tenant, membershipId, dto.permissions);
     }
     setBranches(tenant, membershipId, dto) {
         return this.members.setBranches(tenant, membershipId, dto.branchIds);
@@ -92,6 +95,16 @@ __decorate([
     __metadata("design:paramtypes", [Object, String, SetMemberStatusDto]),
     __metadata("design:returntype", void 0)
 ], MembersController.prototype, "setStatus", null);
+__decorate([
+    RequirePermissions("user:manage"),
+    Put(":membershipId/permissions"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("membershipId", ParseUUIDPipe)),
+    __param(2, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String, SetMemberPermissionsDto]),
+    __metadata("design:returntype", void 0)
+], MembersController.prototype, "setPermissions", null);
 __decorate([
     RequirePermissions("user:manage"),
     Put(":membershipId/branches"),

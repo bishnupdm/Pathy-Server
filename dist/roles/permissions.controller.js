@@ -8,7 +8,6 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Controller, Get } from "@nestjs/common";
-import { RequirePermissions } from "./decorators/require-permissions.decorator.js";
 import { RolesService } from "./roles.service.js";
 let PermissionsController = class PermissionsController {
     rolesService;
@@ -26,7 +25,6 @@ let PermissionsController = class PermissionsController {
     }
 };
 __decorate([
-    RequirePermissions("role:read"),
     Get(),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),

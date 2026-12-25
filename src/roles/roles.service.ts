@@ -6,7 +6,6 @@ import {
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Repository } from "typeorm";
-import type { EntityManager } from "typeorm";
 
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
@@ -178,138 +177,21 @@ export class RolesService {
   }
 
   /**
-   * Replace the roles held by one membership.
+   * **Membership assignment lives in `MembersService` now, as permissions.**
    *
-   * Both the membership and every role are matched within the caller's
-   * tenant, so this cannot grant one laboratory's role to another's member —
-   * and the composite foreign keys from Phase 2 would refuse the write even
-   * if this check were removed.
+   * `setMembershipRoles`, `validateMembershipRoles` and
+   * `replaceMembershipRoles` were removed on 2026-12-25: a laboratory
+   * configures each employee's permissions directly
+   * (`PUT /members/:membershipId/permissions`, migration
+   * `PerMemberPermissions`), and `PermissionService.permissionsFor` no
+   * longer reads a role at all. Keeping them would have left three callable
+   * methods that write rows nothing resolves — the kind of success that
+   * grants nothing.
+   *
+   * What this service still owns is what a **role is**: creating one,
+   * renaming it, and replacing its permission set. Those routes and the
+   * `role:*` codes are untouched.
    */
-  async setMembershipRoles(
-    context: TenantContext,
-    membershipId: string,
-    roleIds: string[],
-  ): Promise<{ membershipId: string; roleIds: string[] }> {
-    await this.validateMembershipRoles(context, membershipId, roleIds);
-
-    await this.dataSource.transaction(async (manager) => {
-      await this.replaceMembershipRoles(manager, context, membershipId, roleIds);
-    });
-
-    return { membershipId, roleIds };
-  }
-
-  /**
-   * The checks `setMembershipRoles` makes before it writes anything.
-   *
-   * Separated so that inviting a member can assign roles inside the same
-   * transaction that creates the membership, without a second copy of these
-   * rules.
-   *
-   * `membershipId` is null when the membership does not exist yet. The
-   * lockout guard is then skipped rather than evaluated against nothing: a
-   * membership being created cannot be the caller's own, so there is no way
-   * for an invitation to strip the inviter's role management.
-   */
-  async validateMembershipRoles(
-    context: TenantContext,
-    membershipId: string | null,
-    roleIds: string[],
-  ): Promise<void> {
-    /**
-     * An empty list is not a query.
-     *
-     * It used to be one, against the sentinel id `""` — which PostgreSQL
-     * refuses to cast to `uuid`, so clearing a member's roles and inviting
-     * somebody with none both answered **500**. There is nothing to look
-     * up: no role ids means no roles to find, and "every id resolved" is
-     * trivially true.
-     */
-    const roles =
-      roleIds.length === 0
-        ? []
-        : await this.roles.find({ where: { id: In(roleIds), tenantId: context.tenantId } });
-
-    if (roles.length !== roleIds.length) {
-      throw new NotFoundException({
-        code: ApiErrorCode.NOT_FOUND,
-        message: "One or more roles were not found.",
-      });
-    }
-
-    if (membershipId === null) return;
-
-    await this.assertNotOwner(context, membershipId);
-
-    this.assertNotRemovingOwnRoleManagement(
-      context,
-      null,
-      await this.codesFor(roleIds),
-      membershipId,
-    );
-  }
-
-  /**
-   * Replace a membership's roles on a transaction already in progress.
-   *
-   * Call `validateMembershipRoles` first — this writes without checking, so
-   * that the caller decides where the validation sits relative to its own
-   * work.
-   */
-  async replaceMembershipRoles(
-    manager: EntityManager,
-    context: TenantContext,
-    membershipId: string,
-    roleIds: string[],
-  ): Promise<void> {
-    const repository = manager.getRepository(MembershipRole);
-    await repository.delete({ membershipId, tenantId: context.tenantId });
-
-    if (roleIds.length === 0) return;
-
-    await repository.save(
-      roleIds.map((roleId) =>
-        repository.create({ tenantId: context.tenantId, membershipId, roleId }),
-      ),
-    );
-  }
-
-  /**
-   * The account owner's roles are not editable.
-   *
-   * Their authority comes from `tenant_memberships.is_owner` rather than
-   * from any grant, so a role change here could not reduce it — but it would
-   * make a screen that offers an edit which changes nothing, and it would
-   * let an administrator strip the owner of the `Account owner` label the
-   * members list reads. Both are refused, in the one place every assignment
-   * passes through: `setMembershipRoles` and the invitation path share this
-   * validation.
-   *
-   * Read through the plain repository with the tenant in the predicate — a
-   * membership from another laboratory simply does not match, and is
-   * reported as not found rather than as forbidden (`AGENTS.md`).
-   */
-  private async assertNotOwner(context: TenantContext, membershipId: string): Promise<void> {
-    const membership = await this.memberships.findOne({
-      where: { id: membershipId, tenantId: context.tenantId },
-    });
-
-    if (!membership) {
-      throw new NotFoundException({
-        code: ApiErrorCode.NOT_FOUND,
-        message: "Member not found.",
-      });
-    }
-
-    if (membership.isOwner) {
-      throw new BadRequestException({
-        code: ApiErrorCode.CONFLICT,
-        message:
-          "The account owner's roles cannot be changed. They hold every permission by " +
-          "owning this laboratory account, which is not something a role grants.",
-      });
-    }
-  }
 
   async catalogue(): Promise<Permission[]> {
     return this.permissions.find({ order: { code: "ASC" } });

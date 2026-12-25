@@ -168,8 +168,12 @@ describe("RBAC", () => {
         .set("Authorization", `Bearer ${token}`)
         .expect(200);
 
-      // An administrator strips the grant.
-      await dataSource.query(`DELETE FROM role_permissions WHERE role_id = $1`, [lab.role.id]);
+      // An administrator strips the grant. Written straight to the table
+      // the resolver reads: access is granted to the membership itself as of
+      // 2026-12-25 (migration `PerMemberPermissions`).
+      await dataSource.query(`DELETE FROM membership_permissions WHERE membership_id = $1`, [
+        lab.membership.id,
+      ]);
 
       // Same unexpired token — permissions are resolved per request, never
       // carried in it (docs/MULTI_TENANCY.md §19).
@@ -179,13 +183,26 @@ describe("RBAC", () => {
         .expect(403);
     });
 
-    it("unassigning the role removes its permissions immediately", async () => {
-      const lab = await seedTenant(dataSource, passwords, "ALPHA", ["patient:read"]);
+    it("a role still assigned grants nothing", async () => {
+      // The fixture creates a role and grants the member nothing through it.
+      // This is the property that replaced "unassigning the role removes its
+      // permissions": a role is not the authority any more, so one that is
+      // still held, still assigned and still carrying grants confers
+      // nothing at all (migration `PerMemberPermissions`).
+      const lab = await seedTenant(dataSource, passwords, "ALPHA", []);
       const token = await login(lab);
 
-      await dataSource.query(`DELETE FROM membership_roles WHERE membership_id = $1`, [
-        lab.membership.id,
-      ]);
+      const probe = await dataSource.query<{ id: string }[]>(
+        `SELECT id FROM permissions WHERE code = 'patient:read'`,
+      );
+      await dataSource.query(
+        `INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2)`,
+        [lab.role.id, probe[0]?.id],
+      );
+      await dataSource.query(
+        `INSERT INTO membership_roles (tenant_id, membership_id, role_id) VALUES ($1, $2, $3)`,
+        [lab.tenant.id, lab.membership.id, lab.role.id],
+      );
 
       await request(httpServer(app))
         .get("/api/v1/rbac-probe/read")

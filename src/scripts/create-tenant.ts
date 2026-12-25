@@ -1,7 +1,7 @@
 /**
  * Provisions a laboratory and its account owner.
  *
- *   npm run tenant:create --workspace labman-server -- <code> <name> <admin-email>
+ *   npm run tenant:create --workspace labman-server -- <name> <admin-email>
  *
  * Development and first-run tooling. Tenant provisioning is a platform-level
  * act — `docs/PRD.md` §4 puts it with the future Platform Administrator role —
@@ -16,8 +16,23 @@
  *
  * The owner's user account must already exist (`npm run user:create`). Refuses to run
  * with NODE_ENV=production.
+ *
+ * ## The Lab ID is minted, never chosen
+ *
+ * `tenants.code` is the identifier the server stamps on every one of this
+ * laboratory's requests and the one it is asked to quote when reporting a
+ * problem (`src/tenant/lab-id-format.ts`), and it is **auto-generated**:
+ * nine random characters of letters and digits, re-rolled until the unique
+ * index has none. This script therefore takes no Lab ID argument at all.
+ *
+ * It used to take one. Nothing good came of that — an operator choosing
+ * `SUNRISE01` for one laboratory and `LAB2` for the next produces a set of
+ * identifiers with no shape, which is exactly what makes one unrecognisable
+ * in a log line. One way to get a Lab ID, and the database agrees
+ * (`ck_tenants_code_format`).
  */
 import { In } from "typeorm";
+import type { EntityManager } from "typeorm";
 
 import { Branch } from "../branch/entities/branch.entity.js";
 import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
@@ -29,6 +44,7 @@ import { RolePermission } from "../roles/entities/role-permission.entity.js";
 import { DEFAULT_ROLES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../tenant/entities/tenant.entity.js";
+import { generateLabId } from "../tenant/lab-id-format.js";
 import { User } from "../users/entities/user.entity.js";
 
 const OWNER_ROLE = "Account owner";
@@ -38,9 +54,9 @@ async function main(): Promise<void> {
     throw new Error("create-tenant is a development tool and will not run in production.");
   }
 
-  const [code, name, adminEmail] = process.argv.slice(2);
-  if (!code || !name || !adminEmail) {
-    throw new Error("Usage: create-tenant <code> <name> <admin-email>");
+  const [name, adminEmail] = process.argv.slice(2);
+  if (!name || !adminEmail) {
+    throw new Error("Usage: create-tenant <name> <admin-email>");
   }
 
   await dataSource.initialize();
@@ -52,9 +68,7 @@ async function main(): Promise<void> {
         throw new Error(`No user ${email}. Create one first with: npm run user:create`);
       }
 
-      const tenantCode = code.trim().toUpperCase();
-      const existing = await manager.getRepository(Tenant).findOne({ where: { code: tenantCode } });
-      if (existing) throw new Error(`Tenant ${tenantCode} already exists.`);
+      const tenantCode = await mintLabId(manager);
 
       const tenant = await manager
         .getRepository(Tenant)
@@ -116,14 +130,35 @@ async function main(): Promise<void> {
         where: { roleId: In([roleIdByName.get(OWNER_ROLE) ?? ""]) },
       });
 
-      console.log(`Created tenant ${tenantCode} (${tenant.id})`);
+      console.log(`Created tenant ${name.trim()} (${tenant.id})`);
+      console.log(`  lab id      ${tenantCode}`);
       console.log(`  branch      MAIN (${branch.id})`);
-      console.log(`  roles       ${DEFAULT_ROLES.length} default roles`);
+      // One role, and it is a label rather than an authority: the owner's
+      // permissions come from `is_owner`. The seven job roles were removed
+      // on 2026-12-25 — access is configured per member now.
+      console.log(`  roles       ${OWNER_ROLE} (the owner's label)`);
       console.log(`  owner       ${email} → ${OWNER_ROLE} (${String(granted)} permissions)`);
     });
   } finally {
     await dataSource.destroy();
   }
+}
+
+/**
+ * A Lab ID nobody holds.
+ *
+ * Bounded rather than a `while (true)`: 32⁹ ids against a handful of
+ * laboratories collides essentially never, and a loop that cannot end is the
+ * wrong way to discover that an assumption stopped being true.
+ */
+async function mintLabId(manager: EntityManager): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = generateLabId();
+    const taken = await manager.getRepository(Tenant).findOne({ where: { code: candidate } });
+    if (!taken) return candidate;
+  }
+
+  throw new Error("Could not mint a free Lab ID in ten attempts — supply one explicitly.");
 }
 
 await main();

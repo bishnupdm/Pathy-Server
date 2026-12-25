@@ -1,6 +1,7 @@
 import { VersioningType } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import cookieParser from "cookie-parser";
+import { LAB_ID_HEADER } from "./common/http/lab-id.js";
 import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
 import { APP_CONFIG_KEY } from "./config/configuration.js";
 const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"];
@@ -15,7 +16,7 @@ export function configureApp(app) {
     app.enableCors({
         origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
         credentials: true,
-        exposedHeaders: [REQUEST_ID_HEADER],
+        exposedHeaders: [REQUEST_ID_HEADER, LAB_ID_HEADER],
     });
     return config;
 }

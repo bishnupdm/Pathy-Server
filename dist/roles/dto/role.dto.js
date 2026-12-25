@@ -7,7 +7,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { ArrayUnique, IsArray, IsOptional, IsString, IsUUID, MaxLength, MinLength, } from "class-validator";
+import { ArrayUnique, IsArray, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { Transform } from "class-transformer";
 const trim = ({ value }) => (typeof value === "string" ? value.trim() : value);
 export class CreateRoleDto {
@@ -34,6 +34,7 @@ __decorate([
     IsArray(),
     ArrayUnique(),
     IsString({ each: true }),
+    MaxLength(100, { each: true }),
     __metadata("design:type", Array)
 ], CreateRoleDto.prototype, "permissions", void 0);
 export class UpdateRoleDto {
@@ -62,15 +63,7 @@ __decorate([
     IsArray(),
     ArrayUnique(),
     IsString({ each: true }),
+    MaxLength(100, { each: true }),
     __metadata("design:type", Array)
 ], SetRolePermissionsDto.prototype, "permissions", void 0);
-export class SetMembershipRolesDto {
-    roleIds;
-}
-__decorate([
-    IsArray(),
-    ArrayUnique(),
-    IsUUID("4", { each: true }),
-    __metadata("design:type", Array)
-], SetMembershipRolesDto.prototype, "roleIds", void 0);
 //# sourceMappingURL=role.dto.js.map

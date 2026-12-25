@@ -15,12 +15,7 @@ import {
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { RequirePermissions } from "./decorators/require-permissions.decorator.js";
-import {
-  CreateRoleDto,
-  SetMembershipRolesDto,
-  SetRolePermissionsDto,
-  UpdateRoleDto,
-} from "./dto/role.dto.js";
+import { CreateRoleDto, SetRolePermissionsDto, UpdateRoleDto } from "./dto/role.dto.js";
 import { RolesService } from "./roles.service.js";
 
 /**
@@ -87,19 +82,17 @@ export class RolesController {
   }
 
   /**
-   * Assign roles to a member.
+   * **There is no "assign roles to a member" route any more.**
    *
-   * Requires `user:manage`, not `role:manage`: defining what a role can do
-   * and deciding who holds it are different acts, and a laboratory may well
-   * want different people doing each.
+   * `PUT /roles/memberships/:membershipId` was removed on 2026-12-25, when
+   * access became something a laboratory configures per employee
+   * (`PUT /members/:membershipId/permissions`, migration
+   * `PerMemberPermissions`). Nothing resolves authority from a role, so a
+   * route that assigned one would have reported success and granted
+   * nothing — the worst answer an authorisation API can give.
+   *
+   * Role definition itself is untouched above: the table, these routes and
+   * the `role:*` codes remain, and `/settings/roles` has been hidden from
+   * the rail since 2026-12-24.
    */
-  @RequirePermissions("user:manage")
-  @Put("/memberships/:membershipId")
-  setMembershipRoles(
-    @CurrentTenant() tenant: TenantContext,
-    @Param("membershipId", ParseUUIDPipe) membershipId: string,
-    @Body() dto: SetMembershipRolesDto,
-  ) {
-    return this.rolesService.setMembershipRoles(tenant, membershipId, dto.roleIds);
-  }
 }

@@ -5,6 +5,7 @@ import { QueryFailedError } from "typeorm";
 
 import { ApiErrorCode, errorCodeForStatus } from "../http/api-error-code.js";
 import type { ApiErrorBody } from "../http/api-response.js";
+import { labLabelOf, stampLabId } from "../http/lab-id.js";
 import { requestPath } from "../http/request-path.js";
 import { requestIdOf } from "../middleware/request-id.middleware.js";
 
@@ -20,7 +21,12 @@ import { requestIdOf } from "../middleware/request-id.middleware.js";
  * 2. A 4xx body describes only what the caller got wrong, so the caller can
  *    fix it.
  *
- * The `requestId` in the body is the join key to the server log line.
+ * The `requestId` in the body is the join key to the server log line, and
+ * the log line additionally names the laboratory the request was served for
+ * — a failure reported by a laboratory is found by that code
+ * (`common/http/lab-id.ts`). The **body** carries no laboratory: the caller
+ * already knows which one they are signed in to, and the envelope's shape is
+ * documented (docs/API.md §4).
  */
 /** `getStatus()` returns a plain number, so compare against one. */
 const SERVER_ERROR_STATUS = Number(HttpStatus.INTERNAL_SERVER_ERROR);
@@ -51,7 +57,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     // Server faults carry the original error — that log line is the only
     // remaining record of what actually happened.
-    const context = `${request.method} ${path} → ${String(status)} [${requestId}]`;
+    stampLabId(request, response);
+
+    const context =
+      `${request.method} ${path} → ${String(status)} ` + `[${labLabelOf(request)}] [${requestId}]`;
     if (status >= SERVER_ERROR_STATUS) {
       this.logger.error(context, exception instanceof Error ? exception.stack : String(exception));
     } else {

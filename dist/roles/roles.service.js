@@ -103,53 +103,6 @@ let RolesService = class RolesService {
             .getRawMany();
         return rows;
     }
-    async setMembershipRoles(context, membershipId, roleIds) {
-        await this.validateMembershipRoles(context, membershipId, roleIds);
-        await this.dataSource.transaction(async (manager) => {
-            await this.replaceMembershipRoles(manager, context, membershipId, roleIds);
-        });
-        return { membershipId, roleIds };
-    }
-    async validateMembershipRoles(context, membershipId, roleIds) {
-        const roles = roleIds.length === 0
-            ? []
-            : await this.roles.find({ where: { id: In(roleIds), tenantId: context.tenantId } });
-        if (roles.length !== roleIds.length) {
-            throw new NotFoundException({
-                code: ApiErrorCode.NOT_FOUND,
-                message: "One or more roles were not found.",
-            });
-        }
-        if (membershipId === null)
-            return;
-        await this.assertNotOwner(context, membershipId);
-        this.assertNotRemovingOwnRoleManagement(context, null, await this.codesFor(roleIds), membershipId);
-    }
-    async replaceMembershipRoles(manager, context, membershipId, roleIds) {
-        const repository = manager.getRepository(MembershipRole);
-        await repository.delete({ membershipId, tenantId: context.tenantId });
-        if (roleIds.length === 0)
-            return;
-        await repository.save(roleIds.map((roleId) => repository.create({ tenantId: context.tenantId, membershipId, roleId })));
-    }
-    async assertNotOwner(context, membershipId) {
-        const membership = await this.memberships.findOne({
-            where: { id: membershipId, tenantId: context.tenantId },
-        });
-        if (!membership) {
-            throw new NotFoundException({
-                code: ApiErrorCode.NOT_FOUND,
-                message: "Member not found.",
-            });
-        }
-        if (membership.isOwner) {
-            throw new BadRequestException({
-                code: ApiErrorCode.CONFLICT,
-                message: "The account owner's roles cannot be changed. They hold every permission by " +
-                    "owning this laboratory account, which is not something a role grants.",
-            });
-        }
-    }
     async catalogue() {
         return this.permissions.find({ order: { code: "ASC" } });
     }

@@ -64,15 +64,56 @@ export class InviteMemberDto {
   phone?: string;
 
   /**
-   * Roles to grant in this laboratory. May be empty — a member with no role
-   * can sign in and do nothing, which is a legitimate starting state for
-   * somebody whose role has not been decided yet.
+   * The password this person signs in with, chosen by whoever adds them.
+   *
+   * Optional, and the two answers differ. **Given**, it becomes the new
+   * account's credential and the response mints nothing: there is no secret
+   * to reveal, because the administrator typed it and already holds it.
+   * **Omitted**, a one-time password is generated and returned exactly once
+   * — what every invitation did before the add-member form carried these
+   * fields, and what `reset-password` still does.
+   *
+   * **Ignored for an address that already has a platform account.** That
+   * person's credential is one login across every laboratory they work for
+   * (docs/MULTI_TENANCY.md §13), and overwriting it here would reset their
+   * access elsewhere — the same rule that makes `temporaryPassword` null in
+   * that case.
+   *
+   * This is the screen that *sets* a password, so the length policy lives
+   * here rather than on `LoginDto`, which deliberately bounds and does not
+   * shape: refusing a sign-in for a password that fails today's policy would
+   * lock out accounts whose passwords were valid when they were made. The
+   * upper bound matters for the same reason it does there — scrypt does not
+   * truncate, so an unbounded field would hand megabytes to the hasher.
+   *
+   * Not trimmed. Every other string here is, because a stray space in a name
+   * is a typo; in a password it is a character the person typed, and
+   * removing it stores a credential they cannot sign in with.
+   */
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(256)
+  password?: string;
+
+  /**
+   * What this person may do, as permission codes.
+   *
+   * **There is no role to assign** — access is configured per member
+   * (migration `PerMemberPermissions`), so an invitation carries the codes
+   * an administrator ticked. May be empty, and often is: somebody can be
+   * added today and configured when they start. An empty list means "can
+   * sign in, can do nothing yet", never "everything".
+   *
+   * Validated as strings here and against the catalogue in the service,
+   * which is the closed set that can actually answer "is this a code".
    */
   @IsOptional()
   @IsArray()
   @ArrayUnique()
-  @IsUUID("4", { each: true })
-  roleIds?: string[];
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  permissions?: string[];
 
   /**
    * Branches to grant. Also legitimately empty: branch access is a separate
@@ -111,6 +152,22 @@ export class UpdateMemberDto {
 export class SetMemberStatusDto {
   @IsIn(ACCOUNT_STATUSES)
   status!: AccountStatus;
+}
+
+/**
+ * The whole of what one member may do.
+ *
+ * A replacement rather than deltas, like `SetMemberBranchesDto` beside it:
+ * two administrators editing one member concurrently end with one of their
+ * intended sets rather than a merge of both. An empty array is legitimate
+ * and means no permissions.
+ */
+export class SetMemberPermissionsDto {
+  @IsArray()
+  @ArrayUnique()
+  @IsString({ each: true })
+  @MaxLength(100, { each: true })
+  permissions!: string[];
 }
 
 export class SetMemberBranchesDto {

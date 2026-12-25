@@ -6,7 +6,7 @@ import request from "supertest";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
-import { MembershipRole } from "../src/roles/entities/membership-role.entity.js";
+import { MembershipPermission } from "../src/roles/entities/membership-permission.entity.js";
 import { PERMISSION_CODES } from "../src/roles/permission-catalogue.js";
 import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
 import { TenantMembership } from "../src/tenant/entities/tenant-membership.entity.js";
@@ -118,7 +118,7 @@ describe("administration", () => {
       expect(errorOf(response).message).toContain("user:read");
     });
 
-    it("carries each member's roles and branch grants", async () => {
+    it("carries each member's permissions and branch grants", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       const token = await signIn(alpha);
 
@@ -128,7 +128,9 @@ describe("administration", () => {
         .expect(200);
 
       const [member] = dataOf<MemberView[]>(response);
-      expect(member?.roles.map((role) => role.id)).toEqual([alpha.role.id]);
+      // The codes the membership holds, granted to it directly — not role
+      // names, which stopped carrying authority on 2026-12-25.
+      expect(member?.permissions).toContain("user:read");
       expect(member?.branches.map((branch) => branch.id)).toEqual([alpha.branch.id]);
     });
 
@@ -214,7 +216,7 @@ describe("administration", () => {
         .send({
           email: "New.Person@alpha.test",
           name: "New Person",
-          roleIds: [alpha.role.id],
+          permissions: ["patient:read", "patient:create"],
           branchIds: [alpha.branch.id],
         })
         .expect(201);
@@ -224,7 +226,7 @@ describe("administration", () => {
       expect(created.temporaryPassword).toBeTruthy();
       // Normalised, so the same person cannot be invited twice in two cases.
       expect(created.member.email).toBe("new.person@alpha.test");
-      expect(created.member.roles.map((role) => role.id)).toEqual([alpha.role.id]);
+      expect([...created.member.permissions].sort()).toEqual(["patient:create", "patient:read"]);
       expect(created.member.branches.map((branch) => branch.id)).toEqual([alpha.branch.id]);
 
       // The credential is real: it signs in, and it lands in this laboratory
@@ -241,11 +243,75 @@ describe("administration", () => {
       expect(dataOf<MeResponse>(me).activeTenant?.tenantId).toBe(alpha.tenant.id);
     });
 
-    it("accepts somebody with no role and no branch yet", async () => {
-      // An empty list used to be queried against the sentinel id `""`, which
-      // PostgreSQL will not cast to `uuid` — so inviting a person before
-      // deciding what they may do answered 500. Both ends of that are here:
-      // the invitation succeeds, and the member comes back with neither.
+    it("uses a password the administrator chose, and returns none", async () => {
+      // The add-member form sets the password, so the usual invitation has
+      // no secret to reveal: `temporaryPassword` means "a credential was
+      // created that this response is the only copy of", which a password
+      // the caller typed is not.
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const token = await signIn(alpha);
+
+      const response = await request(httpServer(app))
+        .post("/api/v1/members")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ email: "chosen@alpha.test", name: "Chosen", password: "corvette-wasp-19" })
+        .expect(201);
+
+      const created = dataOf<MemberCredentialView>(response);
+      expect(created.existingAccount).toBe(false);
+      expect(created.temporaryPassword).toBeNull();
+
+      // The password that was set is the one that signs in.
+      await login("chosen@alpha.test", "corvette-wasp-19");
+    });
+
+    it("refuses a password shorter than the policy this screen sets", async () => {
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const token = await signIn(alpha);
+
+      await request(httpServer(app))
+        .post("/api/v1/members")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ email: "short@alpha.test", name: "Short", password: "abc" })
+        .expect(400);
+
+      // Nothing written: the refusal is validation, before the service runs.
+      const users = await dataSource.query<{ count: string }[]>(
+        `SELECT COUNT(*) AS count FROM users WHERE email = $1`,
+        ["short@alpha.test"],
+      );
+      expect(users[0]?.count).toBe("0");
+    });
+
+    it("ignores a password supplied for an address that already has an account", async () => {
+      // One login across every laboratory (docs/MULTI_TENANCY.md §13).
+      // Honouring this would reset the person's access to Beta.
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const beta = await seedTenant(dataSource, passwords, "BETA");
+      const token = await signIn(alpha);
+
+      const response = await request(httpServer(app))
+        .post("/api/v1/members")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ email: beta.user.email, name: "Shared", password: "set-by-alpha-99" })
+        .expect(201);
+
+      const created = dataOf<MemberCredentialView>(response);
+      expect(created.existingAccount).toBe(true);
+      expect(created.temporaryPassword).toBeNull();
+
+      // Their own password still works; Alpha's does not.
+      await login(beta.user.email, beta.password);
+      await request(httpServer(app))
+        .post("/api/v1/auth/login")
+        .send({ email: beta.user.email, password: "set-by-alpha-99" })
+        .expect(401);
+    });
+
+    it("accepts somebody with no permissions and no branch yet", async () => {
+      // Adding somebody today and configuring them when they start is a
+      // normal way to work, so an invitation naming neither is a success
+      // rather than an incomplete form.
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       const token = await signIn(alpha);
 
@@ -256,7 +322,7 @@ describe("administration", () => {
         .expect(201);
 
       const created = dataOf<MemberCredentialView>(response);
-      expect(created.member.roles).toEqual([]);
+      expect(created.member.permissions).toEqual([]);
       expect(created.member.branches).toEqual([]);
     });
 
@@ -315,16 +381,20 @@ describe("administration", () => {
       expect(errorOf(response).code).toBe("CONFLICT");
     });
 
-    it("refuses a role belonging to another laboratory", async () => {
+    it("refuses a permission code this system does not define", async () => {
+      // There is no role to belong to another laboratory any more: an
+      // invitation carries permission codes, and the catalogue is a closed,
+      // platform-global set (migration `PerMemberPermissions`).
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
-      const beta = await seedTenant(dataSource, passwords, "BETA");
       const token = await signIn(alpha);
 
-      await request(httpServer(app))
+      const response = await request(httpServer(app))
         .post("/api/v1/members")
         .set("Authorization", `Bearer ${token}`)
-        .send({ email: "x@alpha.test", name: "X", roleIds: [beta.role.id] })
-        .expect(404);
+        .send({ email: "x@alpha.test", name: "X", permissions: ["patient:teleport"] })
+        .expect(400);
+
+      expect(errorOf(response).message).toContain("patient:teleport");
     });
 
     it("refuses a branch belonging to another laboratory", async () => {
@@ -347,7 +417,7 @@ describe("administration", () => {
       await request(httpServer(app))
         .post("/api/v1/members")
         .set("Authorization", `Bearer ${token}`)
-        .send({ email: "halfway@alpha.test", name: "Halfway", roleIds: [beta.role.id] })
+        .send({ email: "halfway@alpha.test", name: "Halfway", branchIds: [beta.branch.id] })
         .expect(404);
 
       // No orphaned account left behind by a partially applied invitation.
@@ -372,28 +442,136 @@ describe("administration", () => {
     });
   });
 
-  describe("assigning roles", () => {
-    it("clears a member's roles when given an empty list", async () => {
-      // Replacement, not a delta — and an empty list is a legitimate
-      // replacement meaning "nothing", which used to be a 500 (see the note
-      // in `validateMembershipRoles`). The member keeps their membership and
-      // can sign in; they simply may do nothing.
+  describe("configuring permissions", () => {
+    it("replaces the whole set, and an empty list means nothing", async () => {
+      // Replacement, not a delta: two administrators editing one member
+      // concurrently end with one of their intended sets rather than a merge.
+      // An empty list is a legitimate replacement — the member keeps their
+      // membership and can sign in; they simply may do nothing.
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const colleague = await seedColleague(dataSource, passwords, alpha, "OTHER", [
+        "patient:read",
+      ]);
+      const token = await signIn(alpha);
+
+      const granted = await request(httpServer(app))
+        .put(`/api/v1/members/${colleague.membership.id}/permissions`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ permissions: ["visit:read", "order:read"] })
+        .expect(200);
+
+      // The previous grant is gone rather than merged with.
+      expect([...dataOf<MemberView>(granted).permissions].sort()).toEqual([
+        "order:read",
+        "visit:read",
+      ]);
+
+      const cleared = await request(httpServer(app))
+        .put(`/api/v1/members/${colleague.membership.id}/permissions`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ permissions: [] })
+        .expect(200);
+
+      expect(dataOf<MemberView>(cleared).permissions).toEqual([]);
+    });
+
+    it("takes effect on the member's very next request", async () => {
+      // Permissions are resolved from the database on every request, never
+      // cached and never carried in a token (docs/MULTI_TENANCY.md §19).
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const colleague = await seedColleague(dataSource, passwords, alpha, "BENCH", [
+        "patient:read",
+      ]);
+      const adminToken = await signIn(alpha);
+      const theirToken = await login(colleague.user.email, colleague.password);
+
+      await request(httpServer(app))
+        .get("/api/v1/patients")
+        .set("Authorization", `Bearer ${theirToken}`)
+        .expect(200);
+
+      await request(httpServer(app))
+        .put(`/api/v1/members/${colleague.membership.id}/permissions`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ permissions: [] })
+        .expect(200);
+
+      // Same token, no re-authentication.
+      await request(httpServer(app))
+        .get("/api/v1/patients")
+        .set("Authorization", `Bearer ${theirToken}`)
+        .expect(403);
+    });
+
+    it("refuses a permission code this system does not define", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       const colleague = await seedColleague(dataSource, passwords, alpha, "OTHER");
       const token = await signIn(alpha);
 
+      const response = await request(httpServer(app))
+        .put(`/api/v1/members/${colleague.membership.id}/permissions`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ permissions: ["patient:read", "patient:teleport"] })
+        .expect(400);
+
+      expect(errorOf(response).message).toContain("patient:teleport");
+    });
+
+    it("refuses the account owner, whose authority is their column", async () => {
+      // `is_owner` resolves to the whole catalogue. A grant row here would
+      // be a second, weaker answer that an administrator could edit away.
+      // The fixture seeds no owner, so one is named here — on somebody other
+      // than the caller, since changing your own is refused for its own
+      // reason and would not prove this one.
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const owner = await seedColleague(dataSource, passwords, alpha, "OWNER");
+      await dataSource
+        .getRepository(TenantMembership)
+        .update({ id: owner.membership.id }, { isOwner: true });
+      const token = await signIn(alpha);
+
+      const response = await request(httpServer(app))
+        .put(`/api/v1/members/${owner.membership.id}/permissions`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ permissions: ["patient:read"] })
+        .expect(400);
+
+      expect(errorOf(response).message).toMatch(/account owner/i);
+    });
+
+    it("refuses an administrator changing their own permissions", async () => {
+      // The whole lockout guarantee: reaching this route means holding
+      // `user:manage`, so somebody able to strip it from themselves is the
+      // one person nobody can put back.
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const token = await signIn(alpha);
+
+      const me = dataOf<MeResponse>(
+        await request(httpServer(app))
+          .get("/api/v1/auth/me")
+          .set("Authorization", `Bearer ${token}`)
+          .expect(200),
+      );
+
+      const response = await request(httpServer(app))
+        .put(`/api/v1/members/${me.activeTenant?.membershipId ?? ""}/permissions`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ permissions: [] })
+        .expect(403);
+
+      expect(errorOf(response).message).toContain("your own permissions");
+    });
+
+    it("another laboratory's member is 404, never 403", async () => {
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const beta = await seedTenant(dataSource, passwords, "BETA");
+      const token = await signIn(alpha);
+
       await request(httpServer(app))
-        .put(`/api/v1/roles/memberships/${colleague.membership.id}`)
+        .put(`/api/v1/members/${beta.membership.id}/permissions`)
         .set("Authorization", `Bearer ${token}`)
-        .send({ roleIds: [] })
-        .expect(200);
-
-      const member = await request(httpServer(app))
-        .get(`/api/v1/members/${colleague.membership.id}`)
-        .set("Authorization", `Bearer ${token}`)
-        .expect(200);
-
-      expect(dataOf<MemberView>(member).roles).toEqual([]);
+        .send({ permissions: ["patient:read"] })
+        .expect(404);
     });
   });
 
@@ -631,17 +809,17 @@ describe("administration", () => {
    * laboratory always keeps somebody able to restore everybody else's.
    */
   describe("the account owner", () => {
-    /** Make this fixture's own membership the owner, holding no role at all. */
+    /** Make this fixture's own membership the owner, holding no grant at all. */
     const makeOwner = async (fixture: TenantFixture) => {
       await dataSource
-        .getRepository(MembershipRole)
+        .getRepository(MembershipPermission)
         .delete({ tenantId: fixture.tenant.id, membershipId: fixture.membership.id });
       await dataSource
         .getRepository(TenantMembership)
         .update({ id: fixture.membership.id }, { isOwner: true });
     };
 
-    it("holds every permission in the catalogue, with no role granting one", async () => {
+    it("holds every permission in the catalogue, with nothing granting one", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       await makeOwner(alpha);
 
@@ -696,7 +874,7 @@ describe("administration", () => {
       expect(errorOf(response).message).toMatch(/account owner/i);
     });
 
-    it("cannot have their roles changed, and the attempt writes nothing", async () => {
+    it("cannot have their permissions configured, and the attempt writes nothing", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       await dataSource
         .getRepository(TenantMembership)
@@ -705,17 +883,21 @@ describe("administration", () => {
       const token = await login(colleague.user.email, colleague.password);
 
       const response = await request(httpServer(app))
-        .put(`/api/v1/roles/memberships/${alpha.membership.id}`)
+        .put(`/api/v1/members/${alpha.membership.id}/permissions`)
         .set("Authorization", `Bearer ${token}`)
-        .send({ roleIds: [] })
+        .send({ permissions: ["patient:read"] })
         .expect(400);
 
       expect(errorOf(response).message).toMatch(/account owner/i);
 
+      // Nothing written: the refusal happens before the replacement, so the
+      // owner's rows are exactly as the fixture left them. Their authority
+      // is their column's regardless — these rows are what an administrator
+      // could otherwise have edited away.
       const held = await dataSource
-        .getRepository(MembershipRole)
+        .getRepository(MembershipPermission)
         .count({ where: { tenantId: alpha.tenant.id, membershipId: alpha.membership.id } });
-      expect(held).toBe(1);
+      expect(held).toBe(PERMISSION_CODES.length);
     });
 
     it("is never created by an invitation", async () => {

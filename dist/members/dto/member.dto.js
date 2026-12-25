@@ -31,7 +31,8 @@ export class InviteMemberDto {
     email;
     name;
     phone;
-    roleIds;
+    password;
+    permissions;
     branchIds;
 }
 __decorate([
@@ -56,11 +57,19 @@ __decorate([
 ], InviteMemberDto.prototype, "phone", void 0);
 __decorate([
     IsOptional(),
+    IsString(),
+    MinLength(8),
+    MaxLength(256),
+    __metadata("design:type", String)
+], InviteMemberDto.prototype, "password", void 0);
+__decorate([
+    IsOptional(),
     IsArray(),
     ArrayUnique(),
-    IsUUID("4", { each: true }),
+    IsString({ each: true }),
+    MaxLength(100, { each: true }),
     __metadata("design:type", Array)
-], InviteMemberDto.prototype, "roleIds", void 0);
+], InviteMemberDto.prototype, "permissions", void 0);
 __decorate([
     IsOptional(),
     IsArray(),
@@ -94,6 +103,16 @@ __decorate([
     IsIn(ACCOUNT_STATUSES),
     __metadata("design:type", String)
 ], SetMemberStatusDto.prototype, "status", void 0);
+export class SetMemberPermissionsDto {
+    permissions;
+}
+__decorate([
+    IsArray(),
+    ArrayUnique(),
+    IsString({ each: true }),
+    MaxLength(100, { each: true }),
+    __metadata("design:type", Array)
+], SetMemberPermissionsDto.prototype, "permissions", void 0);
 export class SetMemberBranchesDto {
     branchIds;
 }

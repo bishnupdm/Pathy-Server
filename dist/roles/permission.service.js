@@ -14,20 +14,19 @@ import { ForbiddenException, Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
-import { MembershipRole } from "./entities/membership-role.entity.js";
+import { MembershipPermission } from "./entities/membership-permission.entity.js";
 import { PERMISSION_CODES } from "./permission-catalogue.js";
 let PermissionService = class PermissionService {
-    membershipRoles;
-    constructor(membershipRoles) {
-        this.membershipRoles = membershipRoles;
+    membershipPermissions;
+    constructor(membershipPermissions) {
+        this.membershipPermissions = membershipPermissions;
     }
     async permissionsFor(membershipId, tenantId) {
-        const rows = await this.membershipRoles
-            .createQueryBuilder("membershipRole")
-            .innerJoin("role_permissions", "rolePermission", "rolePermission.role_id = membershipRole.role_id")
-            .innerJoin("permissions", "permission", "permission.id = rolePermission.permission_id")
-            .where("membershipRole.membership_id = :membershipId", { membershipId })
-            .andWhere("membershipRole.tenant_id = :tenantId", { tenantId })
+        const rows = await this.membershipPermissions
+            .createQueryBuilder("grant")
+            .innerJoin("permissions", "permission", "permission.id = grant.permission_id")
+            .where("grant.membership_id = :membershipId", { membershipId })
+            .andWhere("grant.tenant_id = :tenantId", { tenantId })
             .select("permission.code", "code")
             .distinct(true)
             .getRawMany();
@@ -60,7 +59,7 @@ let PermissionService = class PermissionService {
 };
 PermissionService = __decorate([
     Injectable(),
-    __param(0, InjectRepository(MembershipRole)),
+    __param(0, InjectRepository(MembershipPermission)),
     __metadata("design:paramtypes", [Repository])
 ], PermissionService);
 export { PermissionService };

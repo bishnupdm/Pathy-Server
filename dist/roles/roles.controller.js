@@ -13,7 +13,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, } from "@nestjs/common";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import { RequirePermissions } from "./decorators/require-permissions.decorator.js";
-import { CreateRoleDto, SetMembershipRolesDto, SetRolePermissionsDto, UpdateRoleDto, } from "./dto/role.dto.js";
+import { CreateRoleDto, SetRolePermissionsDto, UpdateRoleDto } from "./dto/role.dto.js";
 import { RolesService } from "./roles.service.js";
 let RolesController = class RolesController {
     rolesService;
@@ -38,9 +38,6 @@ let RolesController = class RolesController {
     async remove(tenant, roleId) {
         await this.rolesService.remove(tenant, roleId);
         return { deleted: true };
-    }
-    setMembershipRoles(tenant, membershipId, dto) {
-        return this.rolesService.setMembershipRoles(tenant, membershipId, dto.roleIds);
     }
 };
 __decorate([
@@ -99,16 +96,6 @@ __decorate([
     __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], RolesController.prototype, "remove", null);
-__decorate([
-    RequirePermissions("user:manage"),
-    Put("/memberships/:membershipId"),
-    __param(0, CurrentTenant()),
-    __param(1, Param("membershipId", ParseUUIDPipe)),
-    __param(2, Body()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String, SetMembershipRolesDto]),
-    __metadata("design:returntype", void 0)
-], RolesController.prototype, "setMembershipRoles", null);
 RolesController = __decorate([
     Controller({ path: "roles", version: "1" }),
     __metadata("design:paramtypes", [RolesService])

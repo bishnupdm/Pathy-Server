@@ -132,18 +132,29 @@ export function isKnownPermission(code: string): boolean {
 }
 
 /**
- * Starting roles for a new laboratory, from the user roles in docs/PRD.md §4.
+ * The one role a new laboratory starts with.
  *
- * A starting point, not a fixed model: roles are tenant-owned, so a
- * laboratory can edit, delete or replace any of these. They exist so a new
- * tenant is usable immediately rather than needing every role built by hand.
+ * **There were eight.** `Branch Manager`, `Receptionist`, `Sample
+ * Collector`, `Technician`, `Verifier`, `Accountant` and `Doctor` were
+ * seeded for every new tenant and removed on 2026-12-25 by explicit
+ * instruction: a member is no longer assigned a role at all, and each
+ * employee's permissions are configured individually
+ * (`PUT /members/:membershipId/permissions`, migration
+ * `PerMemberPermissions`). Seeding seven definitions of jobs a laboratory
+ * may not even have — and which conferred nothing once `permissionsFor`
+ * stopped reading roles — would have been seven screens' worth of lies.
  *
- * `Account owner` is the only one granted `role:manage`, which is what makes
- * it the role that can change all the others. It is also the role the
- * laboratory's owner holds — but the owner's authority comes from
- * `tenant_memberships.is_owner`, not from this grant: nothing may be gated
- * on a role's name, and a role is editable while ownership is not
- * (migration `AccountOwner1760198400000`).
+ * `Account owner` stays, and is **a label rather than an authority**. The
+ * owner holds every permission from `tenant_memberships.is_owner`, resolved
+ * from that column precisely so it cannot be edited away, deleted with a
+ * role or lost to a rename (migration `AccountOwner1760198400000`). This row
+ * is what the members list prints beside them.
+ *
+ * Nothing new should be added here. A laboratory that wants a reusable
+ * bundle of permissions is describing the role model, which still exists
+ * (`/roles`, `role:*`) and which nothing resolves authority from; a
+ * laboratory that wants somebody to be able to do something grants it to
+ * that person.
  */
 export const DEFAULT_ROLES: readonly {
   name: string;
@@ -153,141 +164,8 @@ export const DEFAULT_ROLES: readonly {
   {
     name: "Account owner",
     description: "Owns this laboratory account and holds every permission",
-    // Everything: this is the role that bootstraps the rest.
+    // Everything: this is the label on the membership that bootstraps the
+    // rest, and `ownerPermissions()` is what actually answers for them.
     permissions: PERMISSION_CODES,
-  },
-  {
-    name: "Branch Manager",
-    description: "Runs branch operations and monitors workload",
-    permissions: [
-      "branch:read",
-      "user:read",
-      "masterdata:read",
-      "doctor:read",
-      "patient:read",
-      "visit:read",
-      "order:read",
-      "order:update",
-      "order:cancel",
-      "sample:read",
-      "result:read",
-      "report:read",
-      "report:deliver",
-      "billing:read",
-      "payment:read",
-      "dashboard:read",
-      // Oversight of what has been sent out and what it cost: a branch
-      // manager chases the overdue referral and reconciles the bill.
-      "externallab:read",
-      "referral:read",
-      "referral:update",
-      "externalcost:read",
-    ],
-  },
-  {
-    name: "Receptionist",
-    description: "Registers patients and creates visits, orders and payments",
-    permissions: [
-      "masterdata:read",
-      "doctor:read",
-      "patient:create",
-      "patient:read",
-      "patient:update",
-      "visit:create",
-      "visit:read",
-      "visit:update",
-      "order:create",
-      "order:read",
-      "billing:read",
-      "billing:create",
-      "payment:read",
-      "payment:create",
-      // Handing a released report over at the counter is front-desk work.
-      "report:read",
-      "report:deliver",
-      // The front desk is where an external laboratory's envelope arrives.
-      "externallab:read",
-      "referral:read",
-      "referral:receive",
-    ],
-  },
-  {
-    name: "Sample Collector",
-    description: "Collects samples and records collection events",
-    permissions: [
-      "patient:read",
-      "visit:read",
-      "order:read",
-      "sample:read",
-      "sample:collect",
-      "sample:reject",
-    ],
-  },
-  {
-    name: "Technician",
-    description: "Processes samples and enters results",
-    permissions: [
-      "masterdata:read",
-      "patient:read",
-      "order:read",
-      "sample:read",
-      "sample:receive",
-      "sample:reject",
-      "result:read",
-      "result:enter",
-      "result:submit",
-      // Deciding that a test cannot be run here, and sending it out, is
-      // bench work. The cost codes are deliberately not granted.
-      "externallab:read",
-      "referral:read",
-      "referral:create",
-      "referral:update",
-      "referral:dispatch",
-      "referral:cancel",
-    ],
-  },
-  {
-    name: "Verifier",
-    description: "Reviews and verifies results, and releases reports",
-    permissions: [
-      "masterdata:read",
-      "patient:read",
-      "order:read",
-      "sample:read",
-      "result:read",
-      "result:verify",
-      "report:read",
-      "report:generate",
-      "report:release",
-      "report:deliver",
-      // A verifier signing an outsourced finding has to be able to see
-      // which laboratory produced it and read the report they sent.
-      "externallab:read",
-      "referral:read",
-    ],
-  },
-  {
-    name: "Accountant",
-    description: "Manages invoices, payments and outstanding balances",
-    permissions: [
-      "patient:read",
-      "order:read",
-      "billing:read",
-      "billing:create",
-      "payment:read",
-      "payment:create",
-      "payment:refund",
-      "dashboard:read",
-      // Outsourced cost is a payable, which is this role's work. It carries
-      // no referral:create — an accountant does not decide what is sent out.
-      "referral:read",
-      "externalcost:read",
-      "externalcost:manage",
-    ],
-  },
-  {
-    name: "Doctor",
-    description: "Views permitted patient and report information",
-    permissions: ["patient:read", "order:read", "result:read", "report:read"],
   },
 ] as const;

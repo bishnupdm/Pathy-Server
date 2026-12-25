@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import cookieParser from "cookie-parser";
 
+import { LAB_ID_HEADER } from "./common/http/lab-id.js";
 import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
 import { APP_CONFIG_KEY } from "./config/configuration.js";
 import type { AppEnvironment } from "./config/configuration.js";
@@ -65,8 +66,11 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
     origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
     credentials: true,
     // Without this the browser cannot read the correlation id, which makes
-    // a failed request much harder to report.
-    exposedHeaders: [REQUEST_ID_HEADER],
+    // a failed request much harder to report. `x-lab-id` is exposed beside
+    // it for the same reason: a screenshot of the network tab, or a saved
+    // HAR, then says which laboratory the request came from
+    // (`common/http/lab-id.ts`).
+    exposedHeaders: [REQUEST_ID_HEADER, LAB_ID_HEADER],
   });
 
   return config;

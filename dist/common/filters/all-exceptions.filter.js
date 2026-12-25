@@ -8,6 +8,7 @@ var AllExceptionsFilter_1;
 import { Catch, HttpException, HttpStatus, Logger } from "@nestjs/common";
 import { QueryFailedError } from "typeorm";
 import { ApiErrorCode, errorCodeForStatus } from "../http/api-error-code.js";
+import { labLabelOf, stampLabId } from "../http/lab-id.js";
 import { requestPath } from "../http/request-path.js";
 import { requestIdOf } from "../middleware/request-id.middleware.js";
 const SERVER_ERROR_STATUS = Number(HttpStatus.INTERNAL_SERVER_ERROR);
@@ -30,7 +31,8 @@ let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
                 timestamp: new Date().toISOString(),
             },
         };
-        const context = `${request.method} ${path} → ${String(status)} [${requestId}]`;
+        stampLabId(request, response);
+        const context = `${request.method} ${path} → ${String(status)} ` + `[${labLabelOf(request)}] [${requestId}]`;
         if (status >= SERVER_ERROR_STATUS) {
             this.logger.error(context, exception instanceof Error ? exception.stack : String(exception));
         }

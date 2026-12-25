@@ -6,6 +6,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 import { Injectable, Logger } from "@nestjs/common";
 import { tap } from "rxjs/operators";
+import { labLabelOf, stampLabId } from "../http/lab-id.js";
 import { requestPath } from "../http/request-path.js";
 import { requestIdOf } from "../middleware/request-id.middleware.js";
 let LoggingInterceptor = class LoggingInterceptor {
@@ -17,6 +18,7 @@ let LoggingInterceptor = class LoggingInterceptor {
         return next.handle().pipe(tap({
             next: () => {
                 const response = http.getResponse();
+                stampLabId(request, response);
                 this.log(request, response.statusCode, startedAt);
             },
             error: () => undefined,
@@ -25,7 +27,7 @@ let LoggingInterceptor = class LoggingInterceptor {
     log(request, status, startedAt) {
         const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000;
         this.logger.log(`${request.method} ${requestPath(request)} ${String(status)} ${durationMs.toFixed(1)}ms ` +
-            `[${requestIdOf(request)}]`);
+            `[${labLabelOf(request)}] [${requestIdOf(request)}]`);
     }
 };
 LoggingInterceptor = __decorate([

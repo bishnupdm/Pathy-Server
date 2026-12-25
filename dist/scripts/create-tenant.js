@@ -9,15 +9,16 @@ import { RolePermission } from "../roles/entities/role-permission.entity.js";
 import { DEFAULT_ROLES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../tenant/entities/tenant.entity.js";
+import { generateLabId } from "../tenant/lab-id-format.js";
 import { User } from "../users/entities/user.entity.js";
 const OWNER_ROLE = "Account owner";
 async function main() {
     if (process.env.NODE_ENV === "production") {
         throw new Error("create-tenant is a development tool and will not run in production.");
     }
-    const [code, name, adminEmail] = process.argv.slice(2);
-    if (!code || !name || !adminEmail) {
-        throw new Error("Usage: create-tenant <code> <name> <admin-email>");
+    const [name, adminEmail] = process.argv.slice(2);
+    if (!name || !adminEmail) {
+        throw new Error("Usage: create-tenant <name> <admin-email>");
     }
     await dataSource.initialize();
     try {
@@ -27,10 +28,7 @@ async function main() {
             if (!user) {
                 throw new Error(`No user ${email}. Create one first with: npm run user:create`);
             }
-            const tenantCode = code.trim().toUpperCase();
-            const existing = await manager.getRepository(Tenant).findOne({ where: { code: tenantCode } });
-            if (existing)
-                throw new Error(`Tenant ${tenantCode} already exists.`);
+            const tenantCode = await mintLabId(manager);
             const tenant = await manager
                 .getRepository(Tenant)
                 .save({ code: tenantCode, name: name.trim(), status: "ACTIVE" });
@@ -76,15 +74,25 @@ async function main() {
             const granted = await manager.getRepository(RolePermission).count({
                 where: { roleId: In([roleIdByName.get(OWNER_ROLE) ?? ""]) },
             });
-            console.log(`Created tenant ${tenantCode} (${tenant.id})`);
+            console.log(`Created tenant ${name.trim()} (${tenant.id})`);
+            console.log(`  lab id      ${tenantCode}`);
             console.log(`  branch      MAIN (${branch.id})`);
-            console.log(`  roles       ${DEFAULT_ROLES.length} default roles`);
+            console.log(`  roles       ${OWNER_ROLE} (the owner's label)`);
             console.log(`  owner       ${email} → ${OWNER_ROLE} (${String(granted)} permissions)`);
         });
     }
     finally {
         await dataSource.destroy();
     }
+}
+async function mintLabId(manager) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+        const candidate = generateLabId();
+        const taken = await manager.getRepository(Tenant).findOne({ where: { code: candidate } });
+        if (!taken)
+            return candidate;
+    }
+    throw new Error("Could not mint a free Lab ID in ten attempts — supply one explicitly.");
 }
 await main();
 //# sourceMappingURL=create-tenant.js.map

@@ -18,26 +18,27 @@ import { BranchMembership } from "../branch/entities/branch-membership.entity.js
 import { Branch } from "../branch/entities/branch.entity.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
-import { MembershipRole } from "../roles/entities/membership-role.entity.js";
-import { RolesService } from "../roles/roles.service.js";
+import { MembershipPermission } from "../roles/entities/membership-permission.entity.js";
+import { Permission } from "../roles/entities/permission.entity.js";
+import { PERMISSION_CODES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { User } from "../users/entities/user.entity.js";
 import { generateTemporaryPassword } from "./temporary-password.js";
 let MembersService = class MembersService {
     factory;
-    rolesService;
     passwords;
     dataSource;
     users;
     allMemberships;
-    constructor(factory, rolesService, passwords, dataSource, users, allMemberships) {
+    catalogue;
+    constructor(factory, passwords, dataSource, users, allMemberships, catalogue) {
         this.factory = factory;
-        this.rolesService = rolesService;
         this.passwords = passwords;
         this.dataSource = dataSource;
         this.users = users;
         this.allMemberships = allMemberships;
+        this.catalogue = catalogue;
     }
     async list(context, query) {
         const { page, pageSize, skip, take } = paginationOf(query);
@@ -81,13 +82,14 @@ let MembersService = class MembersService {
         return view;
     }
     async invite(context, input) {
-        const roleIds = input.roleIds ?? [];
+        const permissions = input.permissions ?? [];
         const branchIds = input.branchIds ?? [];
-        await this.rolesService.validateMembershipRoles(context, null, roleIds);
+        assertKnownPermissions(permissions);
         await this.assertBranchesOwned(context, branchIds);
         const knownAlready = await this.users.exists({ where: { email: input.email } });
-        const temporaryPassword = knownAlready ? null : generateTemporaryPassword();
-        const passwordHash = temporaryPassword === null ? null : await this.passwords.hash(temporaryPassword);
+        const minted = knownAlready || input.password !== undefined ? null : generateTemporaryPassword();
+        const secret = knownAlready ? null : (input.password ?? minted);
+        const passwordHash = secret === null ? null : await this.passwords.hash(secret);
         return this.dataSource.transaction(async (manager) => {
             const users = manager.getRepository(User);
             const existing = await users.findOne({ where: { email: input.email } });
@@ -124,11 +126,11 @@ let MembersService = class MembersService {
             const membership = await this.factory
                 .inTransaction(TenantMembership, context, manager)
                 .save({ userId, status: "ACTIVE" });
-            await this.rolesService.replaceMembershipRoles(manager, context, membership.id, roleIds);
+            await this.replacePermissions(manager, context, membership.id, permissions);
             await this.replaceBranchGrants(manager, context, membership.id, branchIds);
             return {
                 member: await this.viewOf(context, manager, membership.id),
-                temporaryPassword: existing ? null : temporaryPassword,
+                temporaryPassword: existing ? null : minted,
                 existingAccount: existing !== null,
             };
         });
@@ -165,6 +167,28 @@ let MembersService = class MembersService {
         await this.memberships(context).update({ id: membership.id }, { status });
         return this.findOne(context, membershipId);
     }
+    async setPermissions(context, membershipId, codes) {
+        const membership = await this.memberships(context).findByIdOrFail(membershipId);
+        assertKnownPermissions(codes);
+        if (membership.isOwner) {
+            throw new BadRequestException({
+                code: ApiErrorCode.CONFLICT,
+                message: "The account owner's permissions cannot be configured. They hold every permission by " +
+                    "owning this laboratory account, which is not something a grant confers.",
+            });
+        }
+        if (membership.id === context.membershipId) {
+            throw new ForbiddenException({
+                code: ApiErrorCode.FORBIDDEN,
+                message: "You cannot change your own permissions. Ask the account owner, or another " +
+                    "administrator, to change them for you.",
+            });
+        }
+        await this.dataSource.transaction(async (manager) => {
+            await this.replacePermissions(manager, context, membership.id, codes);
+        });
+        return this.findOne(context, membershipId);
+    }
     async setBranches(context, membershipId, branchIds) {
         const membership = await this.memberships(context).findByIdOrFail(membershipId);
         await this.assertBranchesOwned(context, branchIds);
@@ -196,6 +220,24 @@ let MembersService = class MembersService {
                 message: "One or more branches were not found.",
             });
         }
+    }
+    async replacePermissions(manager, context, membershipId, codes) {
+        const repository = manager.getRepository(MembershipPermission);
+        await repository.delete({ membershipId, tenantId: context.tenantId });
+        if (codes.length === 0)
+            return;
+        const rows = await manager.getRepository(Permission).find({ where: { code: In([...codes]) } });
+        if (rows.length !== new Set(codes).size) {
+            throw new ConflictException({
+                code: ApiErrorCode.CONFLICT,
+                message: "The permission catalogue is incomplete in this deployment.",
+            });
+        }
+        await repository.save(rows.map((permission) => repository.create({
+            tenantId: context.tenantId,
+            membershipId,
+            permissionId: permission.id,
+        })));
     }
     async replaceBranchGrants(manager, context, membershipId, branchIds) {
         const repository = manager.getRepository(BranchMembership);
@@ -233,18 +275,18 @@ let MembersService = class MembersService {
             return [];
         const ids = memberships.map((membership) => membership.id);
         const assignments = manager
-            ? this.factory.inTransaction(MembershipRole, context, manager)
-            : this.factory.for(MembershipRole, context);
+            ? this.factory.inTransaction(MembershipPermission, context, manager)
+            : this.factory.for(MembershipPermission, context);
         const grants = manager
             ? this.factory.inTransaction(BranchMembership, context, manager)
             : this.factory.for(BranchMembership, context);
-        const [roleRows, branchRows] = (await Promise.all([
+        const [permissionRows, branchRows] = (await Promise.all([
             assignments
-                .createQueryBuilder("assignment")
-                .innerJoin("roles", "role", "role.id = assignment.role_id AND role.tenant_id = assignment.tenant_id")
-                .andWhere("assignment.membershipId IN (:...ids)", { ids })
-                .select(["assignment.membership_id AS membership_id", "role.id AS id", "role.name AS name"])
-                .orderBy("role.name", "ASC")
+                .createQueryBuilder("grant")
+                .innerJoin("permissions", "permission", "permission.id = grant.permission_id")
+                .andWhere("grant.membershipId IN (:...ids)", { ids })
+                .select(["grant.membership_id AS membership_id", "permission.code AS code"])
+                .orderBy("permission.code", "ASC")
                 .getRawMany(),
             grants
                 .createQueryBuilder("branchGrant")
@@ -259,11 +301,11 @@ let MembersService = class MembersService {
                 .orderBy("branch.name", "ASC")
                 .getRawMany(),
         ]));
-        const rolesBy = new Map();
-        for (const row of roleRows) {
-            rolesBy.set(row.membership_id, [
-                ...(rolesBy.get(row.membership_id) ?? []),
-                { id: row.id, name: row.name },
+        const permissionsBy = new Map();
+        for (const row of permissionRows) {
+            permissionsBy.set(row.membership_id, [
+                ...(permissionsBy.get(row.membership_id) ?? []),
+                row.code,
             ]);
         }
         const branchesBy = new Map();
@@ -282,7 +324,9 @@ let MembersService = class MembersService {
             status: membership.status,
             accountStatus: membership.user.status,
             isOwner: membership.isOwner,
-            roles: rolesBy.get(membership.id) ?? [],
+            permissions: membership.isOwner
+                ? [...PERMISSION_CODES].sort((left, right) => left.localeCompare(right))
+                : (permissionsBy.get(membership.id) ?? []),
             branches: branchesBy.get(membership.id) ?? [],
             createdAt: membership.createdAt.toISOString(),
         }));
@@ -290,14 +334,25 @@ let MembersService = class MembersService {
 };
 MembersService = __decorate([
     Injectable(),
-    __param(4, InjectRepository(User)),
-    __param(5, InjectRepository(TenantMembership)),
+    __param(3, InjectRepository(User)),
+    __param(4, InjectRepository(TenantMembership)),
+    __param(5, InjectRepository(Permission)),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
-        RolesService,
         PasswordService,
         DataSource,
+        Repository,
         Repository,
         Repository])
 ], MembersService);
 export { MembersService };
+function assertKnownPermissions(codes) {
+    const known = new Set(PERMISSION_CODES);
+    const unknown = [...new Set(codes)].filter((code) => !known.has(code));
+    if (unknown.length > 0) {
+        throw new BadRequestException({
+            code: ApiErrorCode.VALIDATION_FAILED,
+            message: `Unknown permission code: ${unknown.join(", ")}.`,
+        });
+    }
+}
 //# sourceMappingURL=members.service.js.map

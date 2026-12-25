@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 
 import { AuthModule } from "../auth/auth.module.js";
+import { Permission } from "../roles/entities/permission.entity.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { User } from "../users/entities/user.entity.js";
 
@@ -15,18 +16,20 @@ import { MembersService } from "./members.service.js";
  * hashed by exactly the same code that verifies one at sign-in, so the two
  * can never drift into using different parameters.
  *
- * `RolesService` arrives without an import — `RolesModule` is `@Global()` —
- * and is used so that inviting a member assigns roles through the one
- * implementation of that rule rather than a copy of it.
+ * `Permission` is registered because configuring a member turns permission
+ * **codes** into `permissions.id` rows, and that catalogue is a global table
+ * like `users` — there is no tenant column to scope it by, and no tenant
+ * decides what it contains.
  *
- * Memberships, role assignments and branch grants are reached through
- * `TenantScopedRepository`. The two repositories registered here are the
- * deliberate exceptions, both documented on the service: `users` is a global
- * table with no tenant column, and the cross-tenant membership check exists
- * precisely to answer a question a scoped read cannot.
+ * Memberships, permission grants and branch grants are reached through
+ * `TenantScopedRepository`. The repositories registered here are the
+ * deliberate exceptions, each documented on the service: `users` and
+ * `permissions` are global tables with no tenant column, and the
+ * cross-tenant membership check exists precisely to answer a question a
+ * scoped read cannot.
  */
 @Module({
-  imports: [AuthModule, TypeOrmModule.forFeature([User, TenantMembership])],
+  imports: [AuthModule, TypeOrmModule.forFeature([User, TenantMembership, Permission])],
   controllers: [MembersController],
   providers: [MembersService],
 })

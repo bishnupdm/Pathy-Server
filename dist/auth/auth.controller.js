@@ -10,8 +10,9 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Req, Res, UnauthorizedException, } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
 import { CurrentTenant, TenantOptional } from "../tenant/decorators/tenant.decorators.js";
@@ -21,6 +22,7 @@ import { CurrentUser } from "./decorators/current-user.decorator.js";
 import { Public } from "./decorators/public.decorator.js";
 import { LoginDto } from "./dto/login.dto.js";
 import { SelectTenantDto } from "./dto/select-tenant.dto.js";
+import { UpdateProfileDto } from "./dto/update-profile.dto.js";
 const REFRESH_COOKIE = "labman_refresh";
 let AuthController = class AuthController {
     authService;
@@ -61,6 +63,8 @@ let AuthController = class AuthController {
         return {
             userId: user?.userId,
             email: user?.email,
+            name: user?.name,
+            phone: user?.phone ?? null,
             activeTenant: tenant
                 ? {
                     tenantId: tenant.tenantId,
@@ -73,6 +77,18 @@ let AuthController = class AuthController {
                 }
                 : null,
         };
+    }
+    async updateMe(user, tenant, dto) {
+        if (!user)
+            throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
+        const updated = await this.authService.updateProfile(user.userId, dto);
+        return this.me({
+            userId: updated.id,
+            email: updated.email,
+            name: updated.name,
+            phone: updated.phone,
+            sessionId: user.sessionId,
+        }, tenant);
     }
     async tenants(user) {
         if (!user)
@@ -158,6 +174,16 @@ __decorate([
     __metadata("design:paramtypes", [Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "me", null);
+__decorate([
+    TenantOptional(),
+    Patch("me"),
+    __param(0, CurrentUser()),
+    __param(1, CurrentTenant()),
+    __param(2, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object, UpdateProfileDto]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "updateMe", null);
 __decorate([
     TenantOptional(),
     Get("tenants"),

@@ -45,6 +45,7 @@ import { NarrativeResultVersion } from "../../results/entities/narrative-result-
 import { NarrativeResult } from "../../results/entities/narrative-result.entity.js";
 import { ResultVersion } from "../../results/entities/result-version.entity.js";
 import { Result } from "../../results/entities/result.entity.js";
+import { MembershipPermission } from "../../roles/entities/membership-permission.entity.js";
 import { MembershipRole } from "../../roles/entities/membership-role.entity.js";
 import { SampleEvent } from "../../samples/entities/sample-event.entity.js";
 import { SampleItem } from "../../samples/entities/sample-item.entity.js";
@@ -65,6 +66,7 @@ export const ENTITIES = [
     Permission,
     Role,
     RolePermission,
+    MembershipPermission,
     MembershipRole,
     BranchMembership,
     Department,
@@ -116,5 +118,5 @@ export const ENTITIES = [
     DocumentTemplateVersion,
     NumberCounter,
 ];
-export { Antibiotic, Branch, BranchMembership, Container, CriticalValueAcknowledgement, Department, Doctor, DocumentTemplate, DocumentTemplateVersion, ExternalLaboratory, ExternalLaboratoryBranch, ExternalReferral, ExternalReferralEvent, ExternalTestMapping, Invoice, LabBranding, MembershipRole, MicroIsolate, MicroResult, MicroResultVersion, MicroSusceptibility, NarrativeResult, NarrativeResultVersion, NarrativeTemplate, NumberCounter, Order, OrderItem, Organism, Package, PackageTest, Patient, PatientDeliveryConsent, Payment, Permission, ReferenceRange, Report, ReportDelivery, ReportLinkAccess, ReportSignatory, ReportVersion, Result, ResultVersion, Role, RolePermission, Sample, SampleEvent, SampleItem, SampleType, Session, StoredFile, Tenant, TenantMembership, Test, TestParameter, TestParameterOption, TestTemplate, User, Visit, };
+export { Antibiotic, Branch, BranchMembership, Container, CriticalValueAcknowledgement, Department, Doctor, DocumentTemplate, DocumentTemplateVersion, ExternalLaboratory, ExternalLaboratoryBranch, ExternalReferral, ExternalReferralEvent, ExternalTestMapping, Invoice, LabBranding, MembershipPermission, MembershipRole, MicroIsolate, MicroResult, MicroResultVersion, MicroSusceptibility, NarrativeResult, NarrativeResultVersion, NarrativeTemplate, NumberCounter, Order, OrderItem, Organism, Package, PackageTest, Patient, PatientDeliveryConsent, Payment, Permission, ReferenceRange, Report, ReportDelivery, ReportLinkAccess, ReportSignatory, ReportVersion, Result, ResultVersion, Role, RolePermission, Sample, SampleEvent, SampleItem, SampleType, Session, StoredFile, Tenant, TenantMembership, Test, TestParameter, TestParameterOption, TestTemplate, User, Visit, };
 //# sourceMappingURL=index.js.map

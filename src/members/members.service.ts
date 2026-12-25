@@ -16,20 +16,16 @@ import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
 import type { AccountStatus } from "../database/entities/status.js";
-import { MembershipRole } from "../roles/entities/membership-role.entity.js";
-import { RolesService } from "../roles/roles.service.js";
+import { MembershipPermission } from "../roles/entities/membership-permission.entity.js";
+import { Permission } from "../roles/entities/permission.entity.js";
+import { PERMISSION_CODES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { User } from "../users/entities/user.entity.js";
 
 import type { MemberQueryDto } from "./dto/member.dto.js";
-import type {
-  MemberBranchView,
-  MemberCredentialView,
-  MemberRoleView,
-  MemberView,
-} from "./member.view.js";
+import type { MemberBranchView, MemberCredentialView, MemberView } from "./member.view.js";
 import { generateTemporaryPassword } from "./temporary-password.js";
 
 /**
@@ -68,12 +64,13 @@ import { generateTemporaryPassword } from "./temporary-password.js";
 export class MembersService {
   constructor(
     private readonly factory: TenantRepositoryFactory,
-    private readonly rolesService: RolesService,
     private readonly passwords: PasswordService,
     private readonly dataSource: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(TenantMembership)
     private readonly allMemberships: Repository<TenantMembership>,
+    @InjectRepository(Permission)
+    private readonly catalogue: Repository<Permission>,
   ) {}
 
   async list(context: TenantContext, query: MemberQueryDto): Promise<Paginated<MemberView>> {
@@ -137,13 +134,15 @@ export class MembersService {
   /**
    * Add somebody to this laboratory.
    *
-   * Two outcomes, and the difference matters to the caller. A new email
-   * address creates a platform account and returns a one-time password for
-   * the administrator to hand over. An address that already has an account
-   * attaches a membership to it and returns **no** password — the person
-   * signs in with the credential they already have, and minting them a new
-   * one here would reset their access to every other laboratory they work
-   * for.
+   * Three outcomes, and the differences matter to the caller. A new address
+   * **with a password supplied** creates a platform account with it and
+   * returns no credential: the administrator typed it and already holds it.
+   * A new address **without one** creates the account with a minted
+   * password returned for them to hand over. An address that already has an
+   * account attaches a membership to it and returns **no** password,
+   * ignoring any that was supplied — the person signs in with the
+   * credential they already have, and setting a new one here would reset
+   * their access to every other laboratory they work for.
    *
    * That second answer does tell the administrator the address is already
    * known to the platform. It is the narrowest disclosure available: the
@@ -157,18 +156,21 @@ export class MembersService {
       email: string;
       name: string;
       phone?: string;
-      roleIds?: string[];
+      password?: string;
+      permissions?: string[];
       branchIds?: string[];
     },
   ): Promise<MemberCredentialView> {
-    const roleIds = input.roleIds ?? [];
+    // **No role is assigned, and there is no role to assign.** Access is
+    // configured per member (migration `PerMemberPermissions`), so an
+    // invitation carries whatever permissions the administrator ticked — or
+    // none, which is a perfectly good answer: somebody can be added today and
+    // configured when they start.
+    const permissions = input.permissions ?? [];
     const branchIds = input.branchIds ?? [];
 
-    // Everything that can be refused is refused before anything is written,
-    // and `null` says this membership does not exist yet — so the guard
-    // against an administrator stripping their own role management cannot
-    // apply to it.
-    await this.rolesService.validateMembershipRoles(context, null, roleIds);
+    // Everything that can be refused is refused before anything is written.
+    assertKnownPermissions(permissions);
     await this.assertBranchesOwned(context, branchIds);
 
     /**
@@ -179,9 +181,21 @@ export class MembersService {
      * of it, which at a shift change is how a connection pool runs dry.
      */
     const knownAlready = await this.users.exists({ where: { email: input.email } });
-    const temporaryPassword = knownAlready ? null : generateTemporaryPassword();
-    const passwordHash =
-      temporaryPassword === null ? null : await this.passwords.hash(temporaryPassword);
+
+    /**
+     * A password is minted only when nobody chose one.
+     *
+     * `temporaryPassword` on the response means "a credential was created
+     * that this response is the only copy of", and it drives a panel saying
+     * exactly that. An administrator-chosen password is neither: they typed
+     * it, they still hold it, and echoing it back would put a password
+     * somebody knows into a response body for no one's benefit. So the two
+     * are separate values — what is hashed, and what is handed back.
+     */
+    const minted =
+      knownAlready || input.password !== undefined ? null : generateTemporaryPassword();
+    const secret = knownAlready ? null : (input.password ?? minted);
+    const passwordHash = secret === null ? null : await this.passwords.hash(secret);
 
     return this.dataSource.transaction(async (manager) => {
       const users = manager.getRepository(User);
@@ -226,14 +240,15 @@ export class MembersService {
         .inTransaction(TenantMembership, context, manager)
         .save({ userId, status: "ACTIVE" });
 
-      await this.rolesService.replaceMembershipRoles(manager, context, membership.id, roleIds);
+      await this.replacePermissions(manager, context, membership.id, permissions);
       await this.replaceBranchGrants(manager, context, membership.id, branchIds);
 
       return {
         member: await this.viewOf(context, manager, membership.id),
         // Null whenever the account already existed, including when the
-        // pre-check and the transaction disagreed about it.
-        temporaryPassword: existing ? null : temporaryPassword,
+        // pre-check and the transaction disagreed about it — and null when
+        // the administrator supplied the password themselves.
+        temporaryPassword: existing ? null : minted,
         existingAccount: existing !== null,
       };
     });
@@ -339,6 +354,69 @@ export class MembersService {
   }
 
   /**
+   * Replace what one member may do, wholesale.
+   *
+   * The screen this answers is "Configure permissions for <name>": a
+   * laboratory grants each employee individually, rather than agreeing with
+   * somebody else's idea of what a `Technician` is (migration
+   * `PerMemberPermissions`).
+   *
+   * **A replacement, not deltas.** Two administrators editing one member
+   * concurrently end with one of their intended sets rather than a merge of
+   * both — the same reason branch grants and role permissions are replaced.
+   * An empty list is legitimate and means "can sign in, can do nothing yet";
+   * it never means all of them.
+   *
+   * Three refusals, each for a reason that is not interchangeable:
+   *
+   * - **An unknown code is 400.** The catalogue is a closed set
+   *   (`permission-catalogue.ts`), and a typo that silently granted nothing
+   *   is worse than one that is reported.
+   * - **The account owner is refused.** Their authority is
+   *   `tenant_memberships.is_owner` and resolves to the whole catalogue, so
+   *   a row here would be a second, weaker answer that an administrator
+   *   could edit away — and a laboratory would then have nobody able to
+   *   restore everybody else (§AG.2).
+   * - **You cannot change your own access**, which is the entire lockout
+   *   guarantee (`AGENTS.md`): reaching this route means holding
+   *   `user:manage`, so an administrator who could strip themselves of it
+   *   would be the one person nobody can put back.
+   */
+  async setPermissions(
+    context: TenantContext,
+    membershipId: string,
+    codes: readonly string[],
+  ): Promise<MemberView> {
+    const membership = await this.memberships(context).findByIdOrFail(membershipId);
+
+    assertKnownPermissions(codes);
+
+    if (membership.isOwner) {
+      throw new BadRequestException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          "The account owner's permissions cannot be configured. They hold every permission by " +
+          "owning this laboratory account, which is not something a grant confers.",
+      });
+    }
+
+    if (membership.id === context.membershipId) {
+      throw new ForbiddenException({
+        code: ApiErrorCode.FORBIDDEN,
+        message:
+          "You cannot change your own permissions. Ask the account owner, or another " +
+          "administrator, to change them for you.",
+      });
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      await this.replacePermissions(manager, context, membership.id, codes);
+    });
+
+    return this.findOne(context, membershipId);
+  }
+
+  /**
    * Replace a member's branch grants wholesale.
    *
    * A replacement rather than add/remove deltas, for the same reason role
@@ -419,6 +497,46 @@ export class MembersService {
     }
   }
 
+  /**
+   * Write one membership's grants, inside somebody else's transaction.
+   *
+   * Codes in, ids out: the caller names permissions the way every
+   * `@RequirePermissions` does, and this is the one place that turns them
+   * into `permissions.id` rows. Unknown codes are refused before this runs
+   * (`assertKnownPermissions`), so a code missing from the table here means
+   * the catalogue and its seeding migration disagree — which is a deployment
+   * fault, not a bad request.
+   */
+  private async replacePermissions(
+    manager: EntityManager,
+    context: TenantContext,
+    membershipId: string,
+    codes: readonly string[],
+  ): Promise<void> {
+    const repository = manager.getRepository(MembershipPermission);
+    await repository.delete({ membershipId, tenantId: context.tenantId });
+
+    if (codes.length === 0) return;
+
+    const rows = await manager.getRepository(Permission).find({ where: { code: In([...codes]) } });
+    if (rows.length !== new Set(codes).size) {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "The permission catalogue is incomplete in this deployment.",
+      });
+    }
+
+    await repository.save(
+      rows.map((permission) =>
+        repository.create({
+          tenantId: context.tenantId,
+          membershipId,
+          permissionId: permission.id,
+        }),
+      ),
+    );
+  }
+
   private async replaceBranchGrants(
     manager: EntityManager,
     context: TenantContext,
@@ -485,10 +603,16 @@ export class MembersService {
   }
 
   /**
-   * Attach roles and branches to a page of memberships.
+   * Attach permissions and branches to a page of memberships.
    *
    * Two queries for the whole page rather than two per row: a staff list is
    * short, but the shape that makes it short is the one worth writing down.
+   *
+   * It read role *names* until 2026-12-25. Access is configured per member
+   * now, so the list carries the **codes** a membership holds — the same
+   * strings the permission catalogue and every `@RequirePermissions` use,
+   * because a screen that grouped and counted anything else would be
+   * describing a second model.
    */
   private async decorate(
     context: TenantContext,
@@ -500,23 +624,19 @@ export class MembersService {
     const ids = memberships.map((membership) => membership.id);
 
     const assignments = manager
-      ? this.factory.inTransaction(MembershipRole, context, manager)
-      : this.factory.for(MembershipRole, context);
+      ? this.factory.inTransaction(MembershipPermission, context, manager)
+      : this.factory.for(MembershipPermission, context);
     const grants = manager
       ? this.factory.inTransaction(BranchMembership, context, manager)
       : this.factory.for(BranchMembership, context);
 
-    const [roleRows, branchRows] = (await Promise.all([
+    const [permissionRows, branchRows] = (await Promise.all([
       assignments
-        .createQueryBuilder("assignment")
-        .innerJoin(
-          "roles",
-          "role",
-          "role.id = assignment.role_id AND role.tenant_id = assignment.tenant_id",
-        )
-        .andWhere("assignment.membershipId IN (:...ids)", { ids })
-        .select(["assignment.membership_id AS membership_id", "role.id AS id", "role.name AS name"])
-        .orderBy("role.name", "ASC")
+        .createQueryBuilder("grant")
+        .innerJoin("permissions", "permission", "permission.id = grant.permission_id")
+        .andWhere("grant.membershipId IN (:...ids)", { ids })
+        .select(["grant.membership_id AS membership_id", "permission.code AS code"])
+        .orderBy("permission.code", "ASC")
         .getRawMany(),
 
       grants
@@ -536,15 +656,15 @@ export class MembersService {
         .orderBy("branch.name", "ASC")
         .getRawMany(),
     ])) as [
-      { membership_id: string; id: string; name: string }[],
+      { membership_id: string; code: string }[],
       { membership_id: string; id: string; name: string; code: string }[],
     ];
 
-    const rolesBy = new Map<string, MemberRoleView[]>();
-    for (const row of roleRows) {
-      rolesBy.set(row.membership_id, [
-        ...(rolesBy.get(row.membership_id) ?? []),
-        { id: row.id, name: row.name },
+    const permissionsBy = new Map<string, string[]>();
+    for (const row of permissionRows) {
+      permissionsBy.set(row.membership_id, [
+        ...(permissionsBy.get(row.membership_id) ?? []),
+        row.code,
       ]);
     }
 
@@ -565,9 +685,34 @@ export class MembersService {
       status: membership.status,
       accountStatus: membership.user.status,
       isOwner: membership.isOwner,
-      roles: rolesBy.get(membership.id) ?? [],
+      // The owner holds the whole catalogue from their column rather than
+      // from rows, so their list is answered from the same place the guard
+      // answers it — never from `membership_permissions`, which is empty
+      // for them by design (migration `PerMemberPermissions`).
+      permissions: membership.isOwner
+        ? [...PERMISSION_CODES].sort((left, right) => left.localeCompare(right))
+        : (permissionsBy.get(membership.id) ?? []),
       branches: branchesBy.get(membership.id) ?? [],
       createdAt: membership.createdAt.toISOString(),
     }));
+  }
+}
+
+/**
+ * Refuse a permission code this system does not define.
+ *
+ * The catalogue is a closed set, seeded by migration and listed in
+ * `permission-catalogue.ts`. A code outside it cannot be granted, and saying
+ * which one is wrong beats writing a grant that silently authorises nothing.
+ */
+function assertKnownPermissions(codes: readonly string[]): void {
+  const known: ReadonlySet<string> = new Set(PERMISSION_CODES);
+  const unknown = [...new Set(codes)].filter((code) => !known.has(code));
+
+  if (unknown.length > 0) {
+    throw new BadRequestException({
+      code: ApiErrorCode.VALIDATION_FAILED,
+      message: `Unknown permission code: ${unknown.join(", ")}.`,
+    });
   }
 }

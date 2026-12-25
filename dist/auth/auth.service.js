@@ -11,7 +11,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 var AuthService_1;
-import { Injectable, Logger, UnauthorizedException } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, UnauthorizedException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Repository } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
@@ -108,9 +108,35 @@ let AuthService = AuthService_1 = class AuthService {
             ? await this.tenantContexts.resolve(session.membershipId, user.id)
             : null;
         return {
-            user: { userId: user.id, email: user.email, sessionId },
+            user: {
+                userId: user.id,
+                email: user.email,
+                name: user.name,
+                phone: user.phone,
+                sessionId,
+            },
             tenantContext,
         };
+    }
+    async updateProfile(userId, changes) {
+        const user = await this.users.findOne({ where: { id: userId } });
+        if (!user)
+            throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
+        if (changes.email !== undefined && changes.email !== user.email) {
+            const taken = await this.users.findOne({ where: { email: changes.email } });
+            if (taken) {
+                throw new ConflictException({
+                    code: ApiErrorCode.CONFLICT,
+                    message: "That email address already belongs to another account.",
+                });
+            }
+            user.email = changes.email;
+        }
+        if (changes.name !== undefined)
+            user.name = changes.name;
+        if (changes.phone !== undefined)
+            user.phone = changes.phone === "" ? null : changes.phone;
+        return this.users.save(user);
     }
     async purgeExpiredSessions() {
         const result = await this.sessions.delete({ expiresAt: LessThan(new Date()) });

@@ -1,7 +1,19 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Request, Response } from "express";
 
+import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
@@ -14,6 +26,7 @@ import { CurrentUser } from "./decorators/current-user.decorator.js";
 import { Public } from "./decorators/public.decorator.js";
 import { LoginDto } from "./dto/login.dto.js";
 import { SelectTenantDto } from "./dto/select-tenant.dto.js";
+import { UpdateProfileDto } from "./dto/update-profile.dto.js";
 import type { AuthenticatedUser } from "./types/authenticated-user.js";
 
 /** Name of the httpOnly cookie carrying the refresh token. */
@@ -126,6 +139,12 @@ export class AuthController {
     return {
       userId: user?.userId,
       email: user?.email,
+      // Their own name and telephone number. Absent from this payload until
+      // 2026-12-25, which is why `/profile` and the user menu both had to
+      // render an email address where a name belongs
+      // (docs/UI_IMPLEMENTATION_PLAN.md §O.1 — the gap this closes).
+      name: user?.name,
+      phone: user?.phone ?? null,
       // Null when the session has no laboratory chosen yet. The client uses
       // this to decide whether to show a selection screen.
       activeTenant: tenant
@@ -149,6 +168,41 @@ export class AuthController {
           }
         : null,
     };
+  }
+
+  /**
+   * Change your own name, address or telephone number (docs/API.md §10).
+   *
+   * No permission code, for the reason `GET /auth/me` has none: the resource
+   * is the caller's own identity. `@TenantOptional()` for the same reason —
+   * somebody who has not chosen a laboratory yet still owns their account.
+   *
+   * It answers with the same shape `GET /auth/me` does, so the client
+   * replaces its session snapshot from the response rather than re-reading
+   * it. Roles, branches, status and password are **not** here; see
+   * `UpdateProfileDto`.
+   */
+  @TenantOptional()
+  @Patch("me")
+  async updateMe(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @CurrentTenant() tenant: TenantContext | undefined,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    // Unreachable: `JwtAuthGuard` is global and this route is not `@Public()`.
+    if (!user) throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
+
+    const updated = await this.authService.updateProfile(user.userId, dto);
+    return this.me(
+      {
+        userId: updated.id,
+        email: updated.email,
+        name: updated.name,
+        phone: updated.phone,
+        sessionId: user.sessionId,
+      },
+      tenant,
+    );
   }
 
   /**

@@ -10,10 +10,9 @@ import { PasswordService } from "../src/auth/password.service.js";
 import { Branch } from "../src/branch/entities/branch.entity.js";
 import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
 import { Department } from "../src/master-data/entities/department.entity.js";
-import { MembershipRole } from "../src/roles/entities/membership-role.entity.js";
+import { MembershipPermission } from "../src/roles/entities/membership-permission.entity.js";
 import { Permission } from "../src/roles/entities/permission.entity.js";
 import { Role } from "../src/roles/entities/role.entity.js";
-import { RolePermission } from "../src/roles/entities/role-permission.entity.js";
 import { TenantMembership } from "../src/tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../src/tenant/entities/tenant.entity.js";
 import type { TenantContext } from "../src/tenant/types/tenant-context.js";
@@ -92,6 +91,15 @@ const TABLES_IN_DELETE_ORDER = [
  */
 
 export interface TenantFixture {
+  /**
+   * The short name the suite knows this laboratory by — `ALPHA`, `BETA`.
+   *
+   * Not its Lab ID. `tenants.code` must be nine characters of letters and
+   * digits (`ck_tenants_code_format`), so the label and the id stopped being
+   * the same string; emails and role names are still built from the label,
+   * which is what keeps `zara@alpha.test` readable in a spec.
+   */
+  label: string;
   tenant: Tenant;
   user: User;
   membership: TenantMembership;
@@ -123,6 +131,59 @@ export async function truncateAll(dataSource: DataSource): Promise<void> {
  * about tenancy, not authorisation — are not incidentally blocked by a
  * missing grant. RBAC tests pass an explicit, narrower set.
  */
+/**
+ * Grant permissions straight to a membership, the way the application does.
+ *
+ * `PermissionService.permissionsFor` resolves `membership_permissions` only,
+ * so this is what makes a fixture's session able to do anything. Writing
+ * role grants here instead would leave every spec authenticated and
+ * authorised for nothing — which is exactly what happened to the suite the
+ * moment resolution moved.
+ */
+async function grantPermissions(
+  dataSource: DataSource,
+  tenantId: string,
+  membershipId: string,
+  permissions: readonly string[],
+): Promise<void> {
+  if (permissions.length === 0) return;
+
+  const rows = await dataSource
+    .getRepository(Permission)
+    .find({ where: { code: In([...permissions]) } });
+
+  await dataSource.getRepository(MembershipPermission).save(
+    rows.map((permission) => ({
+      tenantId,
+      membershipId,
+      permissionId: permission.id,
+    })),
+  );
+}
+
+/**
+ * A conforming Lab ID that still says which fixture it is.
+ *
+ * `ck_tenants_code_format` holds `tenants.code` to nine characters of
+ * letters and digits with at least one of each, so `ALPHA` is no longer a
+ * code a laboratory can have (`src/tenant/lab-id-format.ts`). The suite does
+ * **not** use the real generator here: a random id would be unreadable in a
+ * failure message, and these fixtures are identified by name a dozen times a
+ * file. `ALPHA` becomes `ALPHA0000` — legible, conforming, and distinct for
+ * every label the suite uses.
+ *
+ * Anything asserting on a specific laboratory's id reads `fixture.tenant.code`
+ * rather than restating the label, so this mapping stays an implementation
+ * detail of the fixture.
+ */
+function labIdFor(label: string): string {
+  return label
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 5)
+    .padEnd(9, "0");
+}
+
 export async function seedTenant(
   dataSource: DataSource,
   passwords: PasswordService,
@@ -133,7 +194,7 @@ export async function seedTenant(
 
   const tenant = await dataSource.getRepository(Tenant).save({
     name: `${code} Laboratories`,
-    code,
+    code: labIdFor(code),
     status: "ACTIVE" as const,
   });
 
@@ -163,27 +224,23 @@ export async function seedTenant(
     branchId: branch.id,
   });
 
+  /**
+   * A role is still created, and it grants nothing.
+   *
+   * Access is configured per member as of 2026-12-25 — `permissionsFor`
+   * reads `membership_permissions` and never a role (migration
+   * `PerMemberPermissions`). The role row stays because `roles-api.spec.ts`
+   * exercises role *definition*, which is untouched, and because a fixture
+   * that stopped creating one would quietly change what those cases are
+   * about. **The grants below are what give this member their access.**
+   */
   const role = await dataSource.getRepository(Role).save({
     tenantId: tenant.id,
     name: `${code} Role`,
     description: null,
   });
 
-  if (permissions.length > 0) {
-    const rows = await dataSource
-      .getRepository(Permission)
-      .find({ where: { code: In([...permissions]) } });
-
-    await dataSource
-      .getRepository(RolePermission)
-      .save(rows.map((permission) => ({ roleId: role.id, permissionId: permission.id })));
-  }
-
-  await dataSource.getRepository(MembershipRole).save({
-    tenantId: tenant.id,
-    membershipId: membership.id,
-    roleId: role.id,
-  });
+  await grantPermissions(dataSource, tenant.id, membership.id, permissions);
 
   const department = await dataSource.getRepository(Department).save({
     tenantId: tenant.id,
@@ -194,6 +251,7 @@ export async function seedTenant(
   });
 
   return {
+    label: code,
     tenant,
     user,
     membership,
@@ -238,7 +296,7 @@ export async function seedColleague(
   const password = `password-for-${code}`;
 
   const user = await dataSource.getRepository(User).save({
-    email: `${code.toLowerCase()}@${fixture.tenant.code.toLowerCase()}.test`,
+    email: `${code.toLowerCase()}@${fixture.label.toLowerCase()}.test`,
     name: `${code} User`,
     passwordHash: await passwords.hash(password),
     status: "ACTIVE" as const,
@@ -258,25 +316,11 @@ export async function seedColleague(
 
   const role = await dataSource.getRepository(Role).save({
     tenantId: fixture.tenant.id,
-    name: `${fixture.tenant.code} ${code} Role`,
+    name: `${fixture.label} ${code} Role`,
     description: null,
   });
 
-  if (permissions.length > 0) {
-    const rows = await dataSource
-      .getRepository(Permission)
-      .find({ where: { code: In([...permissions]) } });
-
-    await dataSource
-      .getRepository(RolePermission)
-      .save(rows.map((permission) => ({ roleId: role.id, permissionId: permission.id })));
-  }
-
-  await dataSource.getRepository(MembershipRole).save({
-    tenantId: fixture.tenant.id,
-    membershipId: membership.id,
-    roleId: role.id,
-  });
+  await grantPermissions(dataSource, fixture.tenant.id, membership.id, permissions);
 
   return { user, membership, role, password };
 }
@@ -309,6 +353,8 @@ export function errorOf(response: { body: unknown }): ErrorEnvelope["error"] {
 export interface MeResponse {
   userId: string;
   email: string;
+  name: string;
+  phone: string | null;
   activeTenant: {
     tenantId: string;
     tenantCode: string;

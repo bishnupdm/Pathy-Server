@@ -21,6 +21,7 @@ import {
   InviteMemberDto,
   MemberQueryDto,
   SetMemberBranchesDto,
+  SetMemberPermissionsDto,
   SetMemberStatusDto,
   UpdateMemberDto,
 } from "./dto/member.dto.js";
@@ -98,6 +99,24 @@ export class MembersController {
     @Body() dto: SetMemberStatusDto,
   ) {
     return this.members.setStatus(tenant, membershipId, dto.status);
+  }
+
+  /**
+   * Configure what one member may do.
+   *
+   * The whole set, replaced — see `MembersService.setPermissions` for the
+   * three refusals (an unknown code, the account owner, and your own
+   * access). `GET` is `user:read` because a members list already shows who
+   * holds what; changing it is `user:manage`.
+   */
+  @RequirePermissions("user:manage")
+  @Put(":membershipId/permissions")
+  setPermissions(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("membershipId", ParseUUIDPipe) membershipId: string,
+    @Body() dto: SetMemberPermissionsDto,
+  ) {
+    return this.members.setPermissions(tenant, membershipId, dto.permissions);
   }
 
   @RequirePermissions("user:manage")

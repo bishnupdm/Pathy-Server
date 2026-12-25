@@ -1,4 +1,4 @@
-import { Injectable, Logger, UnauthorizedException } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, UnauthorizedException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Repository } from "typeorm";
 
@@ -205,9 +205,70 @@ export class AuthService {
       : null;
 
     return {
-      user: { userId: user.id, email: user.email, sessionId },
+      user: {
+        userId: user.id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone,
+        sessionId,
+      },
       tenantContext,
     };
+  }
+
+  /**
+   * What a person may change about their own account (docs/API.md §10).
+   *
+   * Self-service, so it declares no permission code: the resource is the
+   * caller's own `users` row, the same carve-out `GET /auth/me` and
+   * `RolesService.namesForMembership` already make. Before this there was no
+   * such route at all — a technician with a misspelled name had to ask an
+   * administrator, who was in turn refused if that person also worked for a
+   * second laboratory (`MembersService.assertSoleTenant`).
+   *
+   * **`assertSoleTenant` does not apply here, and must not be added.** It
+   * protects a *shared* identity from a tenant administrator who only has
+   * authority in one of the laboratories it belongs to. This caller is that
+   * identity: their name is theirs to spell in every laboratory at once.
+   *
+   * Three things this deliberately cannot change: their **roles** and
+   * branches, which an administrator grants; their **status**, for the same
+   * reason; and their **password**, for which there is still no route
+   * anywhere (docs/API.md §11.1).
+   */
+  async updateProfile(
+    userId: string,
+    changes: { name?: string; email?: string; phone?: string },
+  ): Promise<User> {
+    const user = await this.users.findOne({ where: { id: userId } });
+    // Unreachable through the guard, which resolved this row a moment ago.
+    if (!user) throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
+
+    if (changes.email !== undefined && changes.email !== user.email) {
+      // Checked rather than left to `uq_users_email`, so the caller is told
+      // which field is wrong instead of meeting a 500 from the driver. The
+      // index is still the authority — two people renaming to the same
+      // address at once reach it, and one of them loses.
+      const taken = await this.users.findOne({ where: { email: changes.email } });
+      if (taken) {
+        throw new ConflictException({
+          code: ApiErrorCode.CONFLICT,
+          message: "That email address already belongs to another account.",
+        });
+      }
+      user.email = changes.email;
+    }
+
+    if (changes.name !== undefined) user.name = changes.name;
+    // `""` clears it, exactly as `MembersService.update` reads a blank.
+    if (changes.phone !== undefined) user.phone = changes.phone === "" ? null : changes.phone;
+
+    // The session is **not** invalidated by any of this, and that is
+    // deliberate: sessions are keyed on the user id (`claims.sub` plus
+    // `sid`), so a changed address never silently signs somebody out of the
+    // work they are in the middle of. The new address is what they sign in
+    // with next time.
+    return this.users.save(user);
   }
 
   /** Housekeeping for expired rows. Scheduled properly in a later phase. */
