@@ -615,6 +615,120 @@ describe("orders", () => {
     });
   });
 
+  describe("the list", () => {
+    interface ListRow extends OrderRow {
+      tests: { name: string }[];
+      lines: { total: number; reported: number };
+      bill?: { id: string; status: string; balanceAmount: string } | null;
+    }
+    const get = (path: string, query: object = {}, as = token) =>
+      request(httpServer(app)).get(`/api/v1/orders${path}`).query(query).set(auth(as));
+    const listed = async (query: object = {}, as = token) =>
+      dataOf<ListRow[]>(await get("", query, as).expect(200));
+
+    /** This laboratory's owner of the token, also allowed to read and make bills. */
+    const billing = async () => {
+      const clerk = await seedTenant(dataSource, passwords, "CLERK", [
+        "patient:create",
+        "visit:create",
+        "order:create",
+        "order:read",
+        "billing:read",
+        "billing:create",
+      ]);
+      await seedSampleType(clerk);
+      const test = await seedTest(clerk, "CBC", "CBC", "300.00");
+      const as = await login(clerk);
+      const place = async () => {
+        const visit = await registerPatientAndVisit(as);
+        const response = await request(httpServer(app))
+          .post("/api/v1/orders")
+          .set(auth(as))
+          .send({ visitId: visit.visitId, items: [{ testId: test.id }] })
+          .expect(201);
+        return dataOf<OrderRow>(response);
+      };
+      return { as, place };
+    };
+
+    it("names the tests and counts what is reported", async () => {
+      const order = await placeOrder({ items: [{ testId: cbc.id }, { testId: lipid.id }] });
+      await dataSource.query(
+        "UPDATE order_items SET status = 'COMPLETED' WHERE order_id = $1 AND test_id = $2",
+        [order.id, cbc.id],
+      );
+
+      const [row] = await listed();
+      expect(row?.tests).toHaveLength(2);
+      expect(row?.lines).toEqual({ total: 2, reported: 1 });
+    });
+
+    it("counts each status, whichever one is being shown", async () => {
+      const first = await placeOrder({ items: [{ testId: cbc.id }] });
+      await placeOrder({ items: [{ testId: lipid.id }] });
+      await request(httpServer(app))
+        .post(`/api/v1/orders/${first.id}/cancel`)
+        .set(auth(token))
+        .expect(200);
+
+      const summary = dataOf(await get("/summary", { status: "CANCELLED" }).expect(200));
+      expect(summary).toEqual({
+        total: 2,
+        counts: { CONFIRMED: 1, IN_PROGRESS: 0, COMPLETED: 0, CANCELLED: 1 },
+      });
+      expect(await listed({ status: "CANCELLED" })).toHaveLength(1);
+      expect(dataOf(await get("/summary", {}, betaToken).expect(200))).toMatchObject({ total: 0 });
+    });
+
+    it("puts urgent cases first, and pages without repeating a row", async () => {
+      const routine = await placeOrder({ items: [{ testId: cbc.id }] });
+      const stat = await placeOrder({ items: [{ testId: cbc.id }], priority: "STAT" });
+
+      const ids = async (query: object) => (await listed(query)).map((row) => row.id);
+      expect(await ids({ sort: "URGENT" })).toEqual([stat.id, routine.id]);
+      expect(await ids({ sort: "OLDEST" })).toEqual([routine.id, stat.id]);
+      expect(await ids({})).toEqual([stat.id, routine.id]);
+      expect(await ids({ sort: "URGENT", pageSize: 1, page: 2 })).toEqual([routine.id]);
+    });
+
+    it("finds a case by the patient's phone number", async () => {
+      const order = await placeOrder({ items: [{ testId: cbc.id }] });
+      await dataSource.query("UPDATE patients SET phone = '98765 43210' WHERE id = $1", [
+        order.patientId,
+      ]);
+
+      expect(await listed({ search: "+91 9876543210" })).toHaveLength(1);
+      expect(await listed({ search: "9999999999" })).toHaveLength(0);
+    });
+
+    it("states the bill, and filters by it, for a caller who may read bills", async () => {
+      const { as, place } = await billing();
+      const billed = await place();
+      const unbilled = await place();
+      await request(httpServer(app))
+        .post("/api/v1/invoices")
+        .set(auth(as))
+        .send({ orderId: billed.id })
+        .expect(201);
+
+      const rows = await listed({}, as);
+      expect(rows.find((row) => row.id === billed.id)?.bill).toMatchObject({
+        status: "ISSUED",
+        balanceAmount: "300.00",
+      });
+      expect(rows.find((row) => row.id === unbilled.id)?.bill).toBeNull();
+      expect((await listed({ bill: "DUE" }, as)).map((row) => row.id)).toEqual([billed.id]);
+      expect((await listed({ bill: "NONE" }, as)).map((row) => row.id)).toEqual([unbilled.id]);
+    });
+
+    it("says nothing about bills to a caller who may not read them", async () => {
+      const reader = await seedTenant(dataSource, passwords, "READER", ["order:read"]);
+      const as = await login(reader);
+      await get("", { bill: "DUE" }, as).expect(403);
+      await get("/summary", { bill: "NONE" }, as).expect(403);
+    });
+  });
+
   describe("isolation", () => {
     it("never lists another laboratory's orders", async () => {
       await placeOrder({ items: [{ testId: cbc.id }] });

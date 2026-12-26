@@ -7,12 +7,13 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { BadRequestException, ConflictException, Injectable, NotFoundException, } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, } from "@nestjs/common";
 import { DataSource, Not } from "typeorm";
 import { Invoice } from "../billing/entities/invoice.entity.js";
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import { phoneDigits } from "../common/http/phone-digits.js";
 import { PackageTest } from "../master-data/entities/package-test.entity.js";
 import { Package } from "../master-data/entities/package.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
@@ -29,6 +30,19 @@ const ALLOWED_TRANSITIONS = {
     COMPLETED: [],
     CANCELLED: [],
 };
+const liveBill = (extra = "") => `EXISTS (
+  SELECT 1 FROM "invoices" i
+   WHERE i."order_id" = "order"."id" AND i."tenant_id" = "order"."tenant_id"
+     AND i."status" <> 'CANCELLED' ${extra}
+)`;
+const URGENCY = `
+  CASE
+    WHEN "order"."status" IN ('COMPLETED', 'CANCELLED') THEN 2
+    WHEN "order"."priority" = 'STAT' THEN 0
+    WHEN "order"."priority" = 'URGENT' THEN 1
+    ELSE 2
+  END
+`;
 let OrdersService = class OrdersService {
     repositories;
     numbering;
@@ -45,18 +59,58 @@ let OrdersService = class OrdersService {
         if (context.authorizedBranchIds.length === 0) {
             return { rows: [], meta: paginatedMeta(page, pageSize, 0) };
         }
+        const builder = this.listQuery(context, query);
+        const direction = query.sort === "OLDEST" || query.sort === "URGENT" ? "ASC" : "DESC";
+        if (query.sort === "URGENT")
+            builder.orderBy(URGENCY, "ASC");
+        const [orders, total] = await builder
+            .addOrderBy("order.createdAt", direction)
+            .addOrderBy("order.id", direction)
+            .offset(skip)
+            .limit(take)
+            .getManyAndCount();
+        const [tests, bills] = await Promise.all([
+            this.testsFor(context, orders),
+            this.billsFor(context, orders),
+        ]);
+        return {
+            rows: orders.map((order) => ({
+                ...order,
+                ...(tests.get(order.id) ?? { tests: [], lines: { total: 0, reported: 0 } }),
+                ...(bills === null ? {} : { bill: bills.get(order.id) ?? null }),
+            })),
+            meta: paginatedMeta(page, pageSize, total),
+        };
+    }
+    async summary(context, query) {
+        const counts = {
+            CONFIRMED: 0,
+            IN_PROGRESS: 0,
+            COMPLETED: 0,
+            CANCELLED: 0,
+        };
+        if (context.authorizedBranchIds.length === 0)
+            return { total: 0, counts };
+        const raw = await this.listQuery(context, { ...query, status: "ALL" })
+            .select("order.status", "status")
+            .addSelect("count(*)", "count")
+            .groupBy("order.status")
+            .getRawMany();
+        for (const row of raw)
+            counts[row.status] = Number(row.count);
+        return { total: raw.reduce((sum, row) => sum + Number(row.count), 0), counts };
+    }
+    listQuery(context, query) {
         const builder = this.repositories
             .for(Order, context)
             .createQueryBuilder("order")
             .leftJoinAndSelect("order.patient", "patient")
             .leftJoinAndSelect("order.visit", "visit")
+            .leftJoinAndSelect("visit.doctor", "doctor")
             .leftJoinAndSelect("order.branch", "branch")
             .andWhere("order.branchId IN (:...authorizedBranches)", {
             authorizedBranches: context.authorizedBranchIds,
-        })
-            .orderBy("order.createdAt", "DESC")
-            .skip(skip)
-            .take(take);
+        });
         if (query.branchId)
             builder.andWhere("order.branchId = :branchId", { branchId: query.branchId });
         if (query.patientId) {
@@ -69,19 +123,79 @@ let OrdersService = class OrdersService {
         }
         if (query.priority)
             builder.andWhere("order.priority = :priority", { priority: query.priority });
+        if (query.doctorId)
+            builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
         if (query.from)
             builder.andWhere("order.createdAt >= :from", { from: query.from });
         if (query.to) {
-            builder.andWhere("order.createdAt < (:to::date + interval '1 day')", { to: query.to });
+            builder.andWhere("order.createdAt < (CAST(:to AS date) + interval '1 day')", {
+                to: query.to,
+            });
+        }
+        if (query.bill) {
+            if (!context.permissions.has("billing:read")) {
+                throw new ForbiddenException({
+                    code: ApiErrorCode.FORBIDDEN,
+                    message: "Filtering by bill needs billing:read.",
+                });
+            }
+            builder.andWhere(query.bill === "DUE"
+                ? liveBill(`AND i."balance_amount" > 0`)
+                : `NOT ${liveBill()} AND "order"."status" <> 'CANCELLED'`);
         }
         if (query.search) {
-            builder.andWhere("(order.orderNumber ILIKE :search" +
-                " OR patient.patientCode ILIKE :search" +
-                " OR patient.firstName ILIKE :search" +
-                " OR patient.lastName ILIKE :search)", { search: `%${query.search}%` });
+            const phone = phoneDigits(query.search);
+            builder.andWhere(`("order"."order_number" ILIKE :search` +
+                ` OR "patient"."patient_code" ILIKE :search` +
+                ` OR "patient"."first_name" ILIKE :search` +
+                ` OR "patient"."last_name" ILIKE :search` +
+                ` OR ("patient"."first_name" || ' ' || coalesce("patient"."last_name", '')) ILIKE :search` +
+                (phone ? ` OR regexp_replace("patient"."phone", '\\D', '', 'g') LIKE :phone` : "") +
+                `)`, {
+                search: `%${query.search.trim().replace(/\s+/g, " ")}%`,
+                ...(phone ? { phone: `%${phone}%` } : {}),
+            });
         }
-        const [rows, total] = await builder.getManyAndCount();
-        return { rows, meta: paginatedMeta(page, pageSize, total) };
+        return builder;
+    }
+    async testsFor(context, orders) {
+        const grouped = new Map();
+        if (orders.length === 0)
+            return grouped;
+        const items = await this.repositories
+            .for(OrderItem, context)
+            .createQueryBuilder("item")
+            .innerJoinAndSelect("item.test", "test")
+            .andWhere("item.orderId IN (:...orderIds)", { orderIds: orders.map((order) => order.id) })
+            .andWhere("item.status <> 'CANCELLED'")
+            .orderBy("test.name", "ASC")
+            .addOrderBy("item.id", "ASC")
+            .getMany();
+        for (const item of items) {
+            const entry = grouped.get(item.orderId) ?? { tests: [], lines: { total: 0, reported: 0 } };
+            entry.tests.push({ name: item.test?.name ?? "" });
+            entry.lines.total += 1;
+            if (item.status === "COMPLETED")
+                entry.lines.reported += 1;
+            grouped.set(item.orderId, entry);
+        }
+        return grouped;
+    }
+    async billsFor(context, orders) {
+        if (!context.permissions.has("billing:read"))
+            return null;
+        if (orders.length === 0)
+            return new Map();
+        const invoices = await this.repositories
+            .for(Invoice, context)
+            .createQueryBuilder("invoice")
+            .andWhere("invoice.orderId IN (:...orderIds)", { orderIds: orders.map((order) => order.id) })
+            .andWhere("invoice.status <> 'CANCELLED'")
+            .getMany();
+        return new Map(invoices.map(({ orderId, id, status, balanceAmount }) => [
+            orderId,
+            { id, status, balanceAmount },
+        ]));
     }
     async findOne(context, id) {
         const order = await this.itemsQuery(context).andWhere("order.id = :id", { id }).getOne();

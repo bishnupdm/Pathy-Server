@@ -109,12 +109,17 @@ __decorate([
     Matches(AMOUNT_PATTERN, { message: `discount ${AMOUNT_MESSAGE}` }),
     __metadata("design:type", String)
 ], UpdateOrderItemDto.prototype, "discount", void 0);
+export const ORDER_SORTS = ["NEWEST", "OLDEST", "URGENT"];
+export const ORDER_BILLS = ["NONE", "DUE"];
 export class OrderQueryDto extends PaginationQueryDto {
     patientId;
     visitId;
     branchId;
     status;
     priority;
+    doctorId;
+    bill;
+    sort;
     from;
     to;
 }
@@ -143,6 +148,21 @@ __decorate([
     IsIn(ORDER_PRIORITIES),
     __metadata("design:type", String)
 ], OrderQueryDto.prototype, "priority", void 0);
+__decorate([
+    IsOptional(),
+    IsUUID("4"),
+    __metadata("design:type", String)
+], OrderQueryDto.prototype, "doctorId", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(ORDER_BILLS),
+    __metadata("design:type", String)
+], OrderQueryDto.prototype, "bill", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(ORDER_SORTS),
+    __metadata("design:type", String)
+], OrderQueryDto.prototype, "sort", void 0);
 __decorate([
     IsOptional(),
     IsDateString({ strict: true }),

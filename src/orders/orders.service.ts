@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -12,7 +13,8 @@ import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
-import type { OrderItemStatus, OrderStatus } from "../database/entities/status.js";
+import { phoneDigits } from "../common/http/phone-digits.js";
+import type { InvoiceStatus, OrderItemStatus, OrderStatus } from "../database/entities/status.js";
 import { PackageTest } from "../master-data/entities/package-test.entity.js";
 import { Package } from "../master-data/entities/package.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
@@ -58,6 +60,38 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
   CANCELLED: [],
 };
 
+/** A cancelled bill does not hold its order: another may be raised. */
+const liveBill = (extra = ""): string => `EXISTS (
+  SELECT 1 FROM "invoices" i
+   WHERE i."order_id" = "order"."id" AND i."tenant_id" = "order"."tenant_id"
+     AND i."status" <> 'CANCELLED' ${extra}
+)`;
+
+const URGENCY = `
+  CASE
+    WHEN "order"."status" IN ('COMPLETED', 'CANCELLED') THEN 2
+    WHEN "order"."priority" = 'STAT' THEN 0
+    WHEN "order"."priority" = 'URGENT' THEN 1
+    ELSE 2
+  END
+`;
+
+export type OrderListBill = Pick<Invoice, "id" | "balanceAmount"> & { status: InvoiceStatus };
+
+/** An order as the list states it: itself, plus what a row has to say. */
+export type OrderListRow = Order & {
+  tests: { name: string }[];
+  /** Tests still standing, and how many of them are reported. */
+  lines: { total: number; reported: number };
+  /** Null when nothing is billed; absent without `billing:read`. */
+  bill?: OrderListBill | null;
+};
+
+export interface OrderSummary {
+  total: number;
+  counts: Record<OrderStatus, number>;
+}
+
 @Injectable()
 export class OrdersService {
   constructor(
@@ -74,25 +108,82 @@ export class OrdersService {
    * confined to `authorizedBranchIds` before any filter the caller asked
    * for. An empty grant means no orders — never all of them.
    */
-  async list(context: TenantContext, query: OrderQueryDto): Promise<Paginated<Order>> {
+  async list(context: TenantContext, query: OrderQueryDto): Promise<Paginated<OrderListRow>> {
     const { page, pageSize, skip, take } = paginationOf(query);
 
     if (context.authorizedBranchIds.length === 0) {
       return { rows: [], meta: paginatedMeta(page, pageSize, 0) };
     }
 
+    const builder = this.listQuery(context, query);
+    const direction = query.sort === "OLDEST" || query.sort === "URGENT" ? "ASC" : "DESC";
+    if (query.sort === "URGENT") builder.orderBy(URGENCY, "ASC");
+
+    const [orders, total] = await builder
+      .addOrderBy("order.createdAt", direction)
+      // Breaks a tie, so that no row appears on two pages.
+      .addOrderBy("order.id", direction)
+      // Every join is to one row, so a plain window counts orders.
+      .offset(skip)
+      .limit(take)
+      .getManyAndCount();
+
+    const [tests, bills] = await Promise.all([
+      this.testsFor(context, orders),
+      this.billsFor(context, orders),
+    ]);
+
+    return {
+      rows: orders.map((order) => ({
+        ...order,
+        ...(tests.get(order.id) ?? { tests: [], lines: { total: 0, reported: 0 } }),
+        // Absent without `billing:read`, never null: null says "not billed".
+        ...(bills === null ? {} : { bill: bills.get(order.id) ?? null }),
+      })),
+      meta: paginatedMeta(page, pageSize, total),
+    };
+  }
+
+  /**
+   * How many of the listed orders are at each status.
+   *
+   * The list's own filters **except the status**, which is what is being
+   * counted — the reporting register's rule, for the same tab row.
+   */
+  async summary(context: TenantContext, query: OrderQueryDto): Promise<OrderSummary> {
+    const counts: OrderSummary["counts"] = {
+      CONFIRMED: 0,
+      IN_PROGRESS: 0,
+      COMPLETED: 0,
+      CANCELLED: 0,
+    };
+    if (context.authorizedBranchIds.length === 0) return { total: 0, counts };
+
+    const raw = await this.listQuery(context, { ...query, status: "ALL" })
+      .select("order.status", "status")
+      .addSelect("count(*)", "count")
+      .groupBy("order.status")
+      .getRawMany<{ status: OrderStatus; count: string }>();
+
+    for (const row of raw) counts[row.status] = Number(row.count);
+    return { total: raw.reduce((sum, row) => sum + Number(row.count), 0), counts };
+  }
+
+  /** The orders a list is about, before it is sorted, paged or counted. */
+  private listQuery(
+    context: TenantContext,
+    query: Partial<OrderQueryDto>,
+  ): SelectQueryBuilder<Order> {
     const builder = this.repositories
       .for(Order, context)
       .createQueryBuilder("order")
       .leftJoinAndSelect("order.patient", "patient")
       .leftJoinAndSelect("order.visit", "visit")
+      .leftJoinAndSelect("visit.doctor", "doctor")
       .leftJoinAndSelect("order.branch", "branch")
       .andWhere("order.branchId IN (:...authorizedBranches)", {
         authorizedBranches: context.authorizedBranchIds,
-      })
-      .orderBy("order.createdAt", "DESC")
-      .skip(skip)
-      .take(take);
+      });
 
     // Asking for a branch outside the grant narrows the result to nothing
     // rather than widening it: the predicate above still stands.
@@ -107,25 +198,105 @@ export class OrdersService {
     }
     if (query.priority)
       builder.andWhere("order.priority = :priority", { priority: query.priority });
+    if (query.doctorId)
+      builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
     if (query.from) builder.andWhere("order.createdAt >= :from", { from: query.from });
     if (query.to) {
       // Inclusive of the whole closing day: `to` is a calendar date and the
       // column is an instant, so a plain `<=` would exclude that morning.
-      builder.andWhere("order.createdAt < (:to::date + interval '1 day')", { to: query.to });
+      builder.andWhere("order.createdAt < (CAST(:to AS date) + interval '1 day')", {
+        to: query.to,
+      });
+    }
+    if (query.bill) {
+      if (!context.permissions.has("billing:read")) {
+        throw new ForbiddenException({
+          code: ApiErrorCode.FORBIDDEN,
+          message: "Filtering by bill needs billing:read.",
+        });
+      }
+      // A withdrawn order is not waiting to be billed.
+      builder.andWhere(
+        query.bill === "DUE"
+          ? liveBill(`AND i."balance_amount" > 0`)
+          : `NOT ${liveBill()} AND "order"."status" <> 'CANCELLED'`,
+      );
     }
     if (query.search) {
+      const phone = phoneDigits(query.search);
       builder.andWhere(
-        "(order.orderNumber ILIKE :search" +
-          " OR patient.patientCode ILIKE :search" +
-          " OR patient.firstName ILIKE :search" +
-          " OR patient.lastName ILIKE :search)",
-        { search: `%${query.search}%` },
+        `("order"."order_number" ILIKE :search` +
+          ` OR "patient"."patient_code" ILIKE :search` +
+          ` OR "patient"."first_name" ILIKE :search` +
+          ` OR "patient"."last_name" ILIKE :search` +
+          ` OR ("patient"."first_name" || ' ' || coalesce("patient"."last_name", '')) ILIKE :search` +
+          (phone ? ` OR regexp_replace("patient"."phone", '\\D', '', 'g') LIKE :phone` : "") +
+          `)`,
+        {
+          search: `%${query.search.trim().replace(/\s+/g, " ")}%`,
+          ...(phone ? { phone: `%${phone}%` } : {}),
+        },
       );
     }
 
-    const [rows, total] = await builder.getManyAndCount();
+    return builder;
+  }
 
-    return { rows, meta: paginatedMeta(page, pageSize, total) };
+  /**
+   * What each listed order asked for, and how much of it is reported.
+   *
+   * A second query: joining the lines into a paged statement multiplies its
+   * rows. A withdrawn test is neither named nor counted, and a package is a
+   * charge rather than a test.
+   */
+  private async testsFor(
+    context: TenantContext,
+    orders: readonly Order[],
+  ): Promise<Map<string, Pick<OrderListRow, "tests" | "lines">>> {
+    const grouped = new Map<string, Pick<OrderListRow, "tests" | "lines">>();
+    if (orders.length === 0) return grouped;
+
+    const items = await this.repositories
+      .for(OrderItem, context)
+      .createQueryBuilder("item")
+      .innerJoinAndSelect("item.test", "test")
+      .andWhere("item.orderId IN (:...orderIds)", { orderIds: orders.map((order) => order.id) })
+      .andWhere("item.status <> 'CANCELLED'")
+      .orderBy("test.name", "ASC")
+      .addOrderBy("item.id", "ASC")
+      .getMany();
+
+    for (const item of items) {
+      const entry = grouped.get(item.orderId) ?? { tests: [], lines: { total: 0, reported: 0 } };
+      entry.tests.push({ name: item.test?.name ?? "" });
+      entry.lines.total += 1;
+      if (item.status === "COMPLETED") entry.lines.reported += 1;
+      grouped.set(item.orderId, entry);
+    }
+    return grouped;
+  }
+
+  /** Each order's standing bill, or `null` when this caller may not read bills. */
+  private async billsFor(
+    context: TenantContext,
+    orders: readonly Order[],
+  ): Promise<Map<string, OrderListBill> | null> {
+    if (!context.permissions.has("billing:read")) return null;
+    if (orders.length === 0) return new Map();
+
+    const invoices = await this.repositories
+      .for(Invoice, context)
+      .createQueryBuilder("invoice")
+      .andWhere("invoice.orderId IN (:...orderIds)", { orderIds: orders.map((order) => order.id) })
+      .andWhere("invoice.status <> 'CANCELLED'")
+      .getMany();
+
+    return new Map(
+      invoices.map(({ orderId, id, status, balanceAmount }) => [
+        orderId,
+        { id, status, balanceAmount },
+      ]),
+    );
   }
 
   /**

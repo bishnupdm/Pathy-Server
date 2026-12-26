@@ -129,6 +129,17 @@ export class UpdateOrderItemDto {
   @Matches(AMOUNT_PATTERN, { message: `discount ${AMOUNT_MESSAGE}` }) discount!: string;
 }
 
+/**
+ * How a list of orders is read. `URGENT` puts STAT and then urgent orders
+ * first while they are still open; a finished one is no longer waiting.
+ */
+export const ORDER_SORTS = ["NEWEST", "OLDEST", "URGENT"] as const;
+export type OrderSort = (typeof ORDER_SORTS)[number];
+
+/** `NONE`: nothing billed yet. `DUE`: billed, with money still owed. */
+export const ORDER_BILLS = ["NONE", "DUE"] as const;
+export type OrderBill = (typeof ORDER_BILLS)[number];
+
 export class OrderQueryDto extends PaginationQueryDto {
   @IsOptional() @IsUUID("4") patientId?: string;
   @IsOptional() @IsUUID("4") visitId?: string;
@@ -141,6 +152,14 @@ export class OrderQueryDto extends PaginationQueryDto {
 
   @IsOptional() @IsIn([...ORDER_STATUSES, "ALL"]) status?: OrderStatus | "ALL";
   @IsOptional() @IsIn(ORDER_PRIORITIES) priority?: OrderPriority;
+
+  /** The visit's referring doctor. */
+  @IsOptional() @IsUUID("4") doctorId?: string;
+
+  /** Needs `billing:read` as well: it says who owes money. */
+  @IsOptional() @IsIn(ORDER_BILLS) bill?: OrderBill;
+
+  @IsOptional() @IsIn(ORDER_SORTS) sort?: OrderSort;
 
   /** Inclusive calendar-date bounds on when the order was placed. */
   @IsOptional() @IsDateString({ strict: true }) from?: string;

@@ -25,6 +25,9 @@ let OrdersController = class OrdersController {
         const { rows, meta } = await this.orders.list(tenant, query);
         return withMeta(rows, meta);
     }
+    summary(tenant, query) {
+        return this.orders.summary(tenant, query);
+    }
     findOne(tenant, id) {
         return this.orders.findOne(tenant, id);
     }
@@ -59,6 +62,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, OrderQueryDto]),
     __metadata("design:returntype", Promise)
 ], OrdersController.prototype, "list", null);
+__decorate([
+    RequirePermissions("order:read"),
+    Get("summary"),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, OrderQueryDto]),
+    __metadata("design:returntype", void 0)
+], OrdersController.prototype, "summary", null);
 __decorate([
     RequirePermissions("order:read"),
     Get(":id"),

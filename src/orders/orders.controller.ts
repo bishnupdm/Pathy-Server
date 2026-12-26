@@ -54,6 +54,13 @@ export class OrdersController {
     return withMeta(rows, meta);
   }
 
+  /** Counts per status, for the list's tab row. */
+  @RequirePermissions("order:read")
+  @Get("summary")
+  summary(@CurrentTenant() tenant: TenantContext, @Query() query: OrderQueryDto) {
+    return this.orders.summary(tenant, query);
+  }
+
   @RequirePermissions("order:read")
   @Get(":id")
   findOne(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
