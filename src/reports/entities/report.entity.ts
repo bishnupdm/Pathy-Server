@@ -33,6 +33,9 @@ import { ReportVersion } from "./report-version.entity.js";
  */
 @Entity("reports")
 @Index("uq_reports_order", ["orderId"], { unique: true })
+@Index("uq_reports_tenant_branch_number", ["tenantId", "branchId", "reportNumber"], {
+  unique: true,
+})
 @Index("ix_reports_tenant", ["tenantId"])
 export class Report extends BaseEntity {
   @Column({ name: "tenant_id", type: "uuid" })
@@ -60,7 +63,7 @@ export class Report extends BaseEntity {
   @JoinColumn({ name: "order_id" })
   order!: Relation<Order>;
 
-  /** `REP-2026-000123`. Assigned by `NumberingService`, unique per tenant. */
+  /** `R2600123`, from the order's number. Unique per branch, as that is. */
   @Column({ name: "report_number", type: "varchar", length: 50 })
   reportNumber!: string;
 

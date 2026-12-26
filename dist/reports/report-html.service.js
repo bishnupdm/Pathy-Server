@@ -6,6 +6,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 };
 import { Injectable } from "@nestjs/common";
 import { code128bBars, code128bModuleCount } from "../billing/document/code128.js";
+import { documentStamp } from "../common/document-time.js";
 import { chromeCss, chromeFooterHtml, chromeFrameClose, chromeFrameOpen, chromeHeaderHtml, chromePageImageHtml, chromeWatermarkHtml, } from "../documents/document-chrome.html.js";
 const FLAG_LABEL = {
     NORMAL: "",
@@ -90,23 +91,25 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
     ${field("Age / Sex", `${patient.age} · ${titleCase(patient.gender)}`)}
     ${body?.showReferringDoctor === false ? "" : field("Referred by", order.referringDoctor ?? "Self")}
   </dl>
+  <div class="stamps">
+    ${body?.showTimeline === false
+            ? ""
+            : `<dl>
+      ${field("Registered", documentStamp(timeline.registeredAt))}
+      ${field("Collected", timeline.collectedAt === null ? "—" : documentStamp(timeline.collectedAt))}
+      ${field("Received", timeline.receivedAt === null ? "—" : documentStamp(timeline.receivedAt))}
+      ${field("Reported", timeline.reportedAt === null ? "—" : documentStamp(timeline.reportedAt))}
+    </dl>`}
+  </div>
+  <div class="ordered">
+  ${body?.showBarcode === false ? "" : barcodeSvg(order.number)}
   <dl>
     ${field("Order", order.number)}
     ${order.priority === "ROUTINE" ? "" : field("Priority", titleCase(order.priority))}
     ${document.report === null
             ? ""
-            : `<div class="issue">${field("Report", document.report.number)}${field("Version", String(document.report.version))}</div>`}
+            : `<div class="issue">${field("Report", document.report.number)}${document.report.version > 1 ? field("Version", String(document.report.version)) : ""}</div>`}
   </dl>
-  <div class="stamps">
-    ${body?.showBarcode === false ? "" : barcodeSvg(order.number)}
-    ${body?.showTimeline === false
-            ? ""
-            : `<dl>
-      ${field("Registered", formatDateTime(timeline.registeredAt))}
-      ${field("Collected", timeline.collectedAt === null ? "—" : formatDateTime(timeline.collectedAt))}
-      ${field("Received", timeline.receivedAt === null ? "—" : formatDateTime(timeline.receivedAt))}
-      ${field("Reported", timeline.reportedAt === null ? "—" : formatDateTime(timeline.reportedAt))}
-    </dl>`}
   </div>
 </section>`;
     }
@@ -134,7 +137,7 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
             ? ""
             : `<p class="specimen">Specimen ${escape(section.specimen.barcode ?? "—")}${section.specimen.collectedAt === null
                 ? ""
-                : ` · collected ${escape(formatDateTime(section.specimen.collectedAt))}`}</p>`;
+                : ` · collected ${escape(documentStamp(section.specimen.collectedAt))}`}</p>`;
         const findings = section.kind === "QUANTITATIVE"
             ? this.quantitative(section.rows, body)
             : section.kind === "MICROBIOLOGY"
@@ -164,7 +167,7 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
             .filter((part) => Boolean(part))
             .map(escape)
             .join(", ");
-        return `<p class="attribution">Verified by ${escape(section.verifiedBy.name)}${credentials === "" ? "" : ` (${credentials})`}${section.verifiedAt === null ? "" : ` on ${escape(formatDateTime(section.verifiedAt))}`}</p>`;
+        return `<p class="attribution">Verified by ${escape(section.verifiedBy.name)}${credentials === "" ? "" : ` (${credentials})`}${section.verifiedAt === null ? "" : ` on ${escape(documentStamp(section.verifiedAt))}`}</p>`;
     }
     quantitative(rows, body) {
         const units = body?.showUnits !== false;
@@ -282,13 +285,12 @@ function barcodeSvg(value) {
         modules = code128bModuleCount(value);
     }
     catch {
-        return `<p class="barcode-text">${escape(value)}</p>`;
+        return "";
     }
     const rects = bars
         .map((bar) => `<rect x="${String(bar.offset)}" y="0" width="${String(bar.width)}" height="20" fill="#16181d"></rect>`)
         .join("");
-    return `<svg class="barcode" viewBox="0 0 ${String(modules)} 20" preserveAspectRatio="none" role="img" aria-label="${escape(value)}">${rects}</svg>
-<p class="barcode-text">${escape(value)}</p>`;
+    return `<svg class="barcode" viewBox="0 0 ${String(modules)} 20" preserveAspectRatio="none" role="img" aria-label="${escape(value)}">${rects}</svg>`;
 }
 function trimDecimal(value) {
     if (!value.includes("."))
@@ -297,10 +299,6 @@ function trimDecimal(value) {
 }
 function titleCase(value) {
     return value.charAt(0) + value.slice(1).toLowerCase().replace(/_/g, " ");
-}
-function formatDateTime(value) {
-    const date = value.toISOString();
-    return `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)} ${date.slice(11, 16)}`;
 }
 const STYLES = `
   @page { size: A4; margin: 14mm 12mm 16mm; }
@@ -341,29 +339,25 @@ const STYLES = `
   .letterhead .accreditation { font-weight: 600; color: #16181d; }
   .parties {
     display: grid;
-    /* The stamps size to their content and the two text columns share
-       what is left: a long referring doctor must not push the barcode
-       off the page. */
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    /* As wide as their contents, with the space shared between them. Only
+       the patient gives way: a long referring doctor must not push the
+       barcode off the page. */
+    grid-template-columns: minmax(0, auto) auto auto;
+    justify-content: space-between;
     gap: 6mm;
     margin: 4mm 0 6mm;
     padding-bottom: 3mm;
     border-bottom: 0.2mm solid #c9ccd4;
   }
-  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; }
+  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; align-items: baseline; }
   .parties .stamps { display: flex; flex-direction: column; align-items: flex-end; gap: 1mm; }
-  .parties .stamps dl { font-size: 8pt; gap: 0.3mm 3mm; }
+  /* Smaller type on the same lines, so the rows run level across. */
+  .parties .stamps dl { font-size: 8pt; line-height: 13.775pt; gap: 0.5mm 3mm; }
   .parties .stamps dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .barcode { width: 42mm; height: 9mm; display: block; }
-  .barcode-text {
-    margin: 0;
-    font-size: 7.5pt;
-    letter-spacing: 0.06em;
-    text-align: center;
-    width: 42mm;
-    color: #4a4f5a;
-  }
-  .parties div { display: contents; }
+  /* Out by its own white edge, so the bars line up with the labels
+     and the page's edge. With its margins it is two rows tall. */
+  .barcode { width: 42mm; height: 9mm; display: block; margin: 0.8mm -3mm 0.92mm; }
+  .parties dl div { display: contents; }
   .parties dt { margin: 0; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
   .parties dd { margin: 0; font-weight: 600; }
   /* The report number and its version are one fact and read as one line. */

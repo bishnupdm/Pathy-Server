@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 
+import { documentDate, documentStamp } from "../../common/document-time.js";
 import {
   chromeCss,
   chromeFooterHtml,
@@ -153,7 +154,7 @@ function identity(document: BillDocument, body?: ChromeBody): string {
       }
     </div>
     <dl class="stamp">
-      <div><dt>Date</dt><dd>${escape(formatDate(document.bill.raisedAt))}</dd></div>
+      <div><dt>Date</dt><dd>${escape(documentDate(document.bill.raisedAt))}</dd></div>
       <div><dt>Order</dt><dd>${escape(document.order.number)}</dd></div>
     </dl>
   </section>`;
@@ -298,7 +299,7 @@ function payments(received: readonly BillPayment[], body?: ChromeBody): string {
       ${received
         .map(
           (payment) => `<tr>
-            <td>${escape(formatDate(payment.paidAt))}</td>
+            <td>${escape(documentDate(payment.paidAt))}</td>
             <td>${escape(payment.number)}</td>
             <td>${escape(payment.method)}${
               payment.reference === null
@@ -326,7 +327,7 @@ function foot(document: BillDocument): string {
   return `<footer class="foot">
     ${document.branch.footer === null ? "" : `<p>${escape(document.branch.footer)}</p>`}
     <p>Results are issued separately as a laboratory report.</p>
-    <p class="quiet">Generated ${escape(formatDateTime(document.generatedAt))}</p>
+    <p class="quiet">Generated ${escape(documentStamp(document.generatedAt))}</p>
   </footer>`;
 }
 
@@ -364,19 +365,6 @@ function barcodeSvg(value: string): string {
       )
       .join("")}
   </svg>`;
-}
-
-/** `19/12/2026`. A fixed format, never locale-dependent on a financial record. */
-function formatDate(value: Date): string {
-  const day = String(value.getDate()).padStart(2, "0");
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  return `${day}/${month}/${String(value.getFullYear())}`;
-}
-
-function formatDateTime(value: Date): string {
-  const hours = String(value.getHours()).padStart(2, "0");
-  const minutes = String(value.getMinutes()).padStart(2, "0");
-  return `${formatDate(value)} ${hours}:${minutes}`;
 }
 
 /**

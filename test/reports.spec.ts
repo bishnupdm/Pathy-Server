@@ -817,6 +817,16 @@ describe("reports — files, identity and rendering", () => {
       pending: false,
     };
 
+    it("prints its times in India time, whatever the server's own zone", () => {
+      const output = html.render({
+        ...base,
+        timeline: { ...base.timeline, registeredAt: new Date("2026-12-19T20:00:00.000Z") },
+        sections: [],
+      });
+      // 01:30 the next morning: the hour and the date both move.
+      expect(output).toContain("20/12/2026 01:30");
+    });
+
     it("renders a quantitative table with its reference range and flag", () => {
       const output = html.render({
         ...base,

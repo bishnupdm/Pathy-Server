@@ -33,6 +33,9 @@ const NO_PARTITION = "-";
 const NO_PERIOD = "-";
 const PATIENT_BASE = 10000n;
 let NumberingService = class NumberingService {
+    reportNumberFor(orderNumber) {
+        return /^\d+$/.test(orderNumber) ? `R${orderNumber}` : null;
+    }
     async next(manager, scope, tenantId, scopeKey = NO_PARTITION, now = new Date()) {
         const isPatient = scope === NumberScope.PATIENT;
         const period = isPatient ? NO_PERIOD : String(now.getUTCFullYear());

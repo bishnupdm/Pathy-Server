@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 
 import { code128bBars, code128bModuleCount } from "../billing/document/code128.js";
+import { documentStamp } from "../common/document-time.js";
 import {
   chromeCss,
   chromeFooterHtml,
@@ -175,10 +176,10 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
    * Who this is about, what was ordered, and when the work happened.
    *
    * Three columns, because a report is scanned rather than read: the
-   * patient on the left, the order in the middle, and the four stamps on
-   * the right under the barcode — which is where somebody holding the
-   * paper looks to answer "when was this drawn" and "is this the right
-   * sample".
+   * patient on the left, the four stamps in the middle, and the order with
+   * its barcode at the right edge, where a stack of paper is thumbed. The
+   * barcode is two rows tall, so Order and Report sit level with the last two
+   * rows beside them.
    */
   private patientBlock(document: ReportDocument, body?: ChromeBody): string {
     const { patient, order, timeline } = document;
@@ -190,30 +191,32 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
     ${field("Age / Sex", `${patient.age} · ${titleCase(patient.gender)}`)}
     ${body?.showReferringDoctor === false ? "" : field("Referred by", order.referringDoctor ?? "Self")}
   </dl>
-  <dl>
-    ${field("Order", order.number)}
-    ${order.priority === "ROUTINE" ? "" : field("Priority", titleCase(order.priority))}
-    ${
-      // A generated report carries the number the patient quotes and the
-      // version they hold. A preview has neither, because nothing was
-      // stored (Phase 12.1).
-      document.report === null
-        ? ""
-        : `<div class="issue">${field("Report", document.report.number)}${field("Version", String(document.report.version))}</div>`
-    }
-  </dl>
   <div class="stamps">
-    ${body?.showBarcode === false ? "" : barcodeSvg(order.number)}
     ${
       body?.showTimeline === false
         ? ""
         : `<dl>
-      ${field("Registered", formatDateTime(timeline.registeredAt))}
-      ${field("Collected", timeline.collectedAt === null ? "—" : formatDateTime(timeline.collectedAt))}
-      ${field("Received", timeline.receivedAt === null ? "—" : formatDateTime(timeline.receivedAt))}
-      ${field("Reported", timeline.reportedAt === null ? "—" : formatDateTime(timeline.reportedAt))}
+      ${field("Registered", documentStamp(timeline.registeredAt))}
+      ${field("Collected", timeline.collectedAt === null ? "—" : documentStamp(timeline.collectedAt))}
+      ${field("Received", timeline.receivedAt === null ? "—" : documentStamp(timeline.receivedAt))}
+      ${field("Reported", timeline.reportedAt === null ? "—" : documentStamp(timeline.reportedAt))}
     </dl>`
     }
+  </div>
+  <div class="ordered">
+  ${body?.showBarcode === false ? "" : barcodeSvg(order.number)}
+  <dl>
+    ${field("Order", order.number)}
+    ${order.priority === "ROUTINE" ? "" : field("Priority", titleCase(order.priority))}
+    ${
+      // The number the patient quotes. The version prints only on a
+      // corrected report: both copies carry one number, and this is what
+      // tells them apart. A preview has neither (Phase 12.1).
+      document.report === null
+        ? ""
+        : `<div class="issue">${field("Report", document.report.number)}${document.report.version > 1 ? field("Version", String(document.report.version)) : ""}</div>`
+    }
+  </dl>
   </div>
 </section>`;
   }
@@ -266,7 +269,7 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
         : `<p class="specimen">Specimen ${escape(section.specimen.barcode ?? "—")}${
             section.specimen.collectedAt === null
               ? ""
-              : ` · collected ${escape(formatDateTime(section.specimen.collectedAt))}`
+              : ` · collected ${escape(documentStamp(section.specimen.collectedAt))}`
           }</p>`;
 
     const findings =
@@ -320,7 +323,7 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
 
     return `<p class="attribution">Verified by ${escape(section.verifiedBy.name)}${
       credentials === "" ? "" : ` (${credentials})`
-    }${section.verifiedAt === null ? "" : ` on ${escape(formatDateTime(section.verifiedAt))}`}</p>`;
+    }${section.verifiedAt === null ? "" : ` on ${escape(documentStamp(section.verifiedAt))}`}</p>`;
   }
 
   /**
@@ -533,12 +536,11 @@ export function escape(value: string): string {
  * what that arrangement exists to prevent, and a slip in `PATTERNS` scans
  * as a different number while looking perfectly correct.
  *
- * The digits are always printed under the bars. A scanner reads the code, a
- * person reads the number, and a report whose barcode will not scan is
- * still usable by the person holding it.
+ * The digits are the Order row just below the bars, so a report whose
+ * barcode will not scan is still usable by the person holding it.
  *
- * An unencodable number is not an error worth failing a report over: the
- * digits print alone. Code 128-B covers printable ASCII and every number
+ * An unencodable number is not an error worth failing a report over: that
+ * row prints alone. Code 128-B covers printable ASCII and every number
  * this system mints is inside it, so this is a guard rather than a path.
  */
 function barcodeSvg(value: string): string {
@@ -549,7 +551,7 @@ function barcodeSvg(value: string): string {
     bars = code128bBars(value);
     modules = code128bModuleCount(value);
   } catch {
-    return `<p class="barcode-text">${escape(value)}</p>`;
+    return "";
   }
 
   const rects = bars
@@ -559,8 +561,7 @@ function barcodeSvg(value: string): string {
     )
     .join("");
 
-  return `<svg class="barcode" viewBox="0 0 ${String(modules)} 20" preserveAspectRatio="none" role="img" aria-label="${escape(value)}">${rects}</svg>
-<p class="barcode-text">${escape(value)}</p>`;
+  return `<svg class="barcode" viewBox="0 0 ${String(modules)} 20" preserveAspectRatio="none" role="img" aria-label="${escape(value)}">${rects}</svg>`;
 }
 
 function trimDecimal(value: string): string {
@@ -570,12 +571,6 @@ function trimDecimal(value: string): string {
 
 function titleCase(value: string): string {
   return value.charAt(0) + value.slice(1).toLowerCase().replace(/_/g, " ");
-}
-
-/** A fixed, unambiguous format. Never locale-dependent on a clinical record. */
-function formatDateTime(value: Date): string {
-  const date = value.toISOString();
-  return `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)} ${date.slice(11, 16)}`;
 }
 
 /**
@@ -626,29 +621,25 @@ const STYLES = `
   .letterhead .accreditation { font-weight: 600; color: #16181d; }
   .parties {
     display: grid;
-    /* The stamps size to their content and the two text columns share
-       what is left: a long referring doctor must not push the barcode
-       off the page. */
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    /* As wide as their contents, with the space shared between them. Only
+       the patient gives way: a long referring doctor must not push the
+       barcode off the page. */
+    grid-template-columns: minmax(0, auto) auto auto;
+    justify-content: space-between;
     gap: 6mm;
     margin: 4mm 0 6mm;
     padding-bottom: 3mm;
     border-bottom: 0.2mm solid #c9ccd4;
   }
-  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; }
+  .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; align-items: baseline; }
   .parties .stamps { display: flex; flex-direction: column; align-items: flex-end; gap: 1mm; }
-  .parties .stamps dl { font-size: 8pt; gap: 0.3mm 3mm; }
+  /* Smaller type on the same lines, so the rows run level across. */
+  .parties .stamps dl { font-size: 8pt; line-height: 13.775pt; gap: 0.5mm 3mm; }
   .parties .stamps dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .barcode { width: 42mm; height: 9mm; display: block; }
-  .barcode-text {
-    margin: 0;
-    font-size: 7.5pt;
-    letter-spacing: 0.06em;
-    text-align: center;
-    width: 42mm;
-    color: #4a4f5a;
-  }
-  .parties div { display: contents; }
+  /* Out by its own white edge, so the bars line up with the labels
+     and the page's edge. With its margins it is two rows tall. */
+  .barcode { width: 42mm; height: 9mm; display: block; margin: 0.8mm -3mm 0.92mm; }
+  .parties dl div { display: contents; }
   .parties dt { margin: 0; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
   .parties dd { margin: 0; font-weight: 600; }
   /* The report number and its version are one fact and read as one line. */

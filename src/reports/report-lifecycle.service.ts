@@ -137,8 +137,11 @@ export class ReportLifecycleService {
     const version = existing?.currentVersionId ?? null;
     const nextNumber = existing === null ? 1 : (existing.currentVersion?.versionNumber ?? 1);
 
+    // Known before the document is drawn, so the first one carries it.
+    const number = existing?.reportNumber ?? this.numbering.reportNumberFor(order.orderNumber);
+
     const pdf = await this.render(context, orderId, {
-      number: existing?.reportNumber ?? null,
+      number,
       version: nextNumber,
       releasedAt: null,
     });
@@ -153,13 +156,15 @@ export class ReportLifecycleService {
           branchId: order.branchId,
           patientId: order.patientId,
           orderId: order.id,
-          // Per branch, like an order number (docs/DATABASE.md §19).
-          reportNumber: await this.numbering.next(
-            manager,
-            NumberScope.REPORT,
-            context.tenantId,
-            order.branchId,
-          ),
+          // Per branch, like an order number (docs/DATABASE.md §27).
+          reportNumber:
+            number ??
+            (await this.numbering.next(
+              manager,
+              NumberScope.REPORT,
+              context.tenantId,
+              order.branchId,
+            )),
           status: "GENERATED" as const,
         }));
 

@@ -12,6 +12,8 @@ import { DataSource } from "typeorm";
 import request from "supertest";
 import cookieParser from "cookie-parser";
 
+import { Branch } from "../src/branch/entities/branch.entity.js";
+import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
 import { PasswordService } from "../src/auth/password.service.js";
 import { ReportDocumentService } from "../src/reports/report-document.service.js";
 import { systemContext } from "../src/tenant/types/tenant-context.js";
@@ -57,6 +59,7 @@ interface ReportDetail {
 
 interface OrderRow {
   id: string;
+  orderNumber: string;
   items: { id: string; testId: string | null }[];
 }
 
@@ -344,7 +347,7 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       const order = await verifiedOrder();
       const detail = dataOf<ReportDetail>(await generate(order.id));
 
-      expect(detail.report.reportNumber).toMatch(/^REP-\d{4}-\d{6}$/);
+      expect(detail.report.reportNumber).toBe(`R${order.orderNumber}`);
       expect(detail.report.status).toBe("GENERATED");
       expect(detail.report.releasedAt).toBeNull();
       expect(detail.versions).toHaveLength(1);
@@ -358,6 +361,54 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       const pdf = await pdfOf(detail.report.id, detail.versions[0]?.id ?? "");
       expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
       expect(pdf.length).toBeGreaterThan(1024);
+    });
+
+    it("keeps the older numbering for an order numbered the older way", async () => {
+      const order = await verifiedOrder();
+      await dataSource.query(`UPDATE "orders" SET "order_number" = $1 WHERE "id" = $2`, [
+        "ORD-2026-000006",
+        order.id,
+      ]);
+
+      const detail = dataOf<ReportDetail>(await generate(order.id));
+      expect(detail.report.reportNumber).toMatch(/^REP-\d{4}-\d{6}$/);
+    });
+
+    /** Both branches count from one, so their first reports share a number. */
+    it("lets two branches each make their first report", async () => {
+      const first = await verifiedOrder();
+
+      const north = await dataSource.getRepository(Branch).save({
+        tenantId: alpha.tenant.id,
+        name: "Alpha North",
+        code: "NORTH",
+        status: "ACTIVE" as const,
+      });
+      for (const member of [alpha, verifier]) {
+        await dataSource.getRepository(BranchMembership).save({
+          tenantId: alpha.tenant.id,
+          membershipId: member.membership.id,
+          branchId: north.id,
+        });
+      }
+      const [visit] = await dataSource.query<{ patient_id: string }[]>(
+        `SELECT "patient_id" FROM "visits" WHERE "id" = $1`,
+        [visitId],
+      );
+      visitId = dataOf<{ id: string }>(
+        await request(httpServer(app))
+          .post("/api/v1/visits")
+          .set(auth(token))
+          .send({ patientId: visit?.patient_id, branchId: north.id })
+          .expect(201),
+      ).id;
+      const second = await verifiedOrder();
+      expect(second.orderNumber).toBe(first.orderNumber);
+
+      for (const order of [first, second]) {
+        const detail = dataOf<ReportDetail>(await generate(order.id));
+        expect(detail.report.reportNumber).toBe(`R${order.orderNumber}`);
+      }
     });
 
     /** The phase's first rule, and the reason a report is trustworthy. */

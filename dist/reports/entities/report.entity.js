@@ -87,6 +87,9 @@ __decorate([
 Report = __decorate([
     Entity("reports"),
     Index("uq_reports_order", ["orderId"], { unique: true }),
+    Index("uq_reports_tenant_branch_number", ["tenantId", "branchId", "reportNumber"], {
+        unique: true,
+    }),
     Index("ix_reports_tenant", ["tenantId"])
 ], Report);
 export { Report };

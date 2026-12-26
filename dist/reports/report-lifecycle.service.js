@@ -79,8 +79,9 @@ let ReportLifecycleService = class ReportLifecycleService {
         }
         const version = existing?.currentVersionId ?? null;
         const nextNumber = existing === null ? 1 : (existing.currentVersion?.versionNumber ?? 1);
+        const number = existing?.reportNumber ?? this.numbering.reportNumberFor(order.orderNumber);
         const pdf = await this.render(context, orderId, {
-            number: existing?.reportNumber ?? null,
+            number,
             version: nextNumber,
             releasedAt: null,
         });
@@ -92,7 +93,8 @@ let ReportLifecycleService = class ReportLifecycleService {
                     branchId: order.branchId,
                     patientId: order.patientId,
                     orderId: order.id,
-                    reportNumber: await this.numbering.next(manager, NumberScope.REPORT, context.tenantId, order.branchId),
+                    reportNumber: number ??
+                        (await this.numbering.next(manager, NumberScope.REPORT, context.tenantId, order.branchId)),
                     status: "GENERATED",
                 }));
             const file = await this.files.store(context, {

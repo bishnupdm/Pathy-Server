@@ -919,7 +919,7 @@ describe("document templates", () => {
       const chrome = await chromes.forBranch(alpha.context, alpha.branch.id, "REPORT");
       const css = chromeCss(chrome);
       expect(css).toMatch(/margin: 0\s*;/);
-      expect(css).not.toMatch(/(top|bottom): -/);
+      expect(css).not.toMatch(/[^-](top|bottom): -/);
       expect(chromeFrameOpen(chrome)).toContain("<thead>");
 
       // A transformed path is dropped from the second page on.

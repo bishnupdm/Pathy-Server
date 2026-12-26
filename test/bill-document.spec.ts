@@ -311,6 +311,14 @@ describe("bill document", () => {
       expect(rendered).not.toMatch(/>800\.00</);
     });
 
+    it("dates a bill by India's day, whatever the server's own zone", async () => {
+      const bill = await documents.forInvoice(alpha.context, invoiceId);
+      // 01:30 on the 20th in India, still the 19th in UTC.
+      const raisedAt = new Date("2026-12-19T20:00:00.000Z");
+      const rendered = html.render({ ...bill, bill: { ...bill.bill, raisedAt } });
+      expect(rendered).toContain("<dt>Date</dt><dd>20/12/2026</dd>");
+    });
+
     it("groups large amounts the Indian way, in both renderings", () => {
       // `formatMoney` in `labman-web/src/lib/money.ts` produces exactly
       // this. If one formatter changes, this is what notices.

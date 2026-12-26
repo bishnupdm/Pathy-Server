@@ -33,8 +33,7 @@ const PREFIX: Record<NumberScope, string> = {
   // and two branches issuing "S-2026-000001" would collide on arrival
   // (docs/DATABASE.md §23).
   SAMPLE: "S",
-  // "REP" rather than "R", which is a keystroke away from "RCP" in a column
-  // of identifiers a receptionist reads aloud over a telephone.
+  // Only for an order numbered before `2600006`: see `reportNumberFor`.
   REPORT: "REP",
   // Unpartitioned, like SAMPLE and for the same reason: a referral number
   // is quoted back by an external laboratory that has no idea which of our
@@ -110,6 +109,17 @@ const PATIENT_BASE = 10_000n;
  */
 @Injectable()
 export class NumberingService {
+  /**
+   * A report's number: its order's, with an R in front — `R2600456`.
+   *
+   * There is one report per order, so a second count would only give a
+   * patient two numbers for one set of findings. Null for an order numbered
+   * the older way (`ORD-2026-000006`), whose report takes `next` instead.
+   */
+  reportNumberFor(orderNumber: string): string | null {
+    return /^\d+$/.test(orderNumber) ? `R${orderNumber}` : null;
+  }
+
   /**
    * Take the next identifier in a family, as `INV-2026-000123` — or, for a
    * patient, as `P10001`, and for an order, as `2600123`.

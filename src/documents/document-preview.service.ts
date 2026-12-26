@@ -119,7 +119,7 @@ function sampleReport(): ReportDocument {
       priority: "ROUTINE",
       referringDoctor: "Dr. R. Example",
     },
-    report: { number: "REP-000456", version: 1, releasedAt: null },
+    report: { number: "R2600456", version: 1, releasedAt: null },
     timeline: {
       registeredAt: AT("2026-03-04T09:15:00+05:30"),
       collectedAt: AT("2026-03-04T09:40:00+05:30"),
