@@ -2,12 +2,15 @@ import { ConflictException, Injectable, Logger, UnauthorizedException } from "@n
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Repository } from "typeorm";
 
+import { AuditService } from "../audit/audit.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { User } from "../users/entities/user.entity.js";
+import { CredentialsService } from "./credentials.service.js";
 import { Session } from "./entities/session.entity.js";
 import { PasswordService } from "./password.service.js";
+import { SignInThrottleService, tooManyAttempts } from "./sign-in-throttle.service.js";
 import { TokenService } from "./token.service.js";
 import type { AuthenticatedUser } from "./types/authenticated-user.js";
 
@@ -40,6 +43,9 @@ export class AuthService {
     private readonly passwords: PasswordService,
     private readonly tokens: TokenService,
     private readonly tenantContexts: TenantContextService,
+    private readonly credentials: CredentialsService,
+    private readonly throttle: SignInThrottleService,
+    private readonly audit: AuditService,
   ) {}
 
   /**
@@ -48,11 +54,26 @@ export class AuthService {
    * Every failure — unknown address, wrong password, disabled account —
    * returns the same message after the same amount of work, so the response
    * reveals nothing about which accounts exist (docs/PRD.md §21).
+   *
+   * The one exception is a missing two-step code, and it is said only to
+   * somebody who already has the password.
    */
-  async login(email: string, password: string, context: SignInContext): Promise<AuthTokens> {
-    const user = await this.users.findOne({
-      where: { email: email.trim().toLowerCase() },
-    });
+  async login(
+    email: string,
+    password: string,
+    context: SignInContext,
+    code?: string,
+  ): Promise<AuthTokens> {
+    const address = email.trim().toLowerCase();
+    const attempt = await this.throttle.signIn(address, context.ipAddress);
+    const user = await this.users.findOne({ where: { email: address } });
+
+    if (!attempt.allowed) {
+      if (attempt.justLocked && user) {
+        await this.audit.recordAccount(user, "sign-in.locked", context);
+      }
+      throw tooManyAttempts(attempt.minutesLeft);
+    }
 
     if (!user) {
       await this.passwords.burnTime(password);
@@ -62,6 +83,7 @@ export class AuthService {
     const passwordMatches = await this.passwords.verify(password, user.passwordHash);
     if (!passwordMatches) {
       this.logger.warn(`Failed login for user ${user.id}`);
+      await this.audit.recordAccount(user, "sign-in.failed", context);
       throw this.invalidCredentials();
     }
 
@@ -71,6 +93,25 @@ export class AuthService {
       this.logger.warn(`Login refused for ${user.status.toLowerCase()} user ${user.id}`);
       throw this.invalidCredentials();
     }
+
+    if (user.otpEnabledAt !== null) {
+      if (!code?.trim()) {
+        await this.throttle.forgiveOne(address);
+        throw new UnauthorizedException({
+          code: ApiErrorCode.CODE_REQUIRED,
+          message: "Enter the 6-digit code from your authenticator app.",
+        });
+      }
+      if (!(await this.credentials.passesTwoStep(user, code, context))) {
+        await this.audit.recordAccount(user, "sign-in.failed", context);
+        throw new UnauthorizedException({
+          code: ApiErrorCode.CODE_REQUIRED,
+          message: "That code is not right, or was already used. Try the next one.",
+        });
+      }
+    }
+
+    await this.throttle.clear(address);
 
     // Transparently upgrade a hash made under weaker parameters. This is the
     // only moment the plaintext is available to do it.
@@ -85,6 +126,7 @@ export class AuthService {
     // chooses — picking for them would silently decide whose data they are
     // about to open.
     const sole = await this.tenantContexts.soleMembership(user.id);
+    await this.audit.recordAccount(user, "sign-in", context);
 
     return this.startSession(user, context, sole?.membershipId ?? null);
   }
@@ -233,12 +275,13 @@ export class AuthService {
    *
    * Three things this deliberately cannot change: their **roles** and
    * branches, which an administrator grants; their **status**, for the same
-   * reason; and their **password**, for which there is still no route
-   * anywhere (docs/API.md §11.1).
+   * reason; and their **password**, which `CredentialsService` changes and
+   * which asks for the current one first.
    */
   async updateProfile(
     userId: string,
     changes: { name?: string; email?: string; phone?: string },
+    context: SignInContext,
   ): Promise<User> {
     const user = await this.users.findOne({ where: { id: userId } });
     // Unreachable through the guard, which resolved this row a moment ago.
@@ -268,7 +311,9 @@ export class AuthService {
     // `sid`), so a changed address never silently signs somebody out of the
     // work they are in the middle of. The new address is what they sign in
     // with next time.
-    return this.users.save(user);
+    const saved = await this.users.save(user);
+    await this.audit.recordAccount(saved, "profile.update", context);
+    return saved;
   }
 
   /** Housekeeping for expired rows. Scheduled properly in a later phase. */

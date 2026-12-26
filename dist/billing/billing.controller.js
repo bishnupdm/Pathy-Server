@@ -17,7 +17,7 @@ import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import { BillingService } from "./billing.service.js";
 import { ReceiptService } from "./document/receipt.service.js";
 import { BillService } from "./document/bill.service.js";
-import { BillRenderQueryDto, CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, } from "./dto/billing.dto.js";
+import { BillRenderQueryDto, CreateInvoiceDto, CreatePaymentDto, InvoiceQueryDto, PaymentQueryDto, VoidPaymentDto, } from "./dto/billing.dto.js";
 let InvoicesController = class InvoicesController {
     billing;
     bills;
@@ -175,8 +175,8 @@ let PaymentsController = class PaymentsController {
     create(tenant, dto) {
         return this.billing.recordPayment(tenant, dto);
     }
-    void(tenant, id) {
-        return this.billing.voidPayment(tenant, id);
+    void(tenant, id, dto) {
+        return this.billing.voidPayment(tenant, id, dto.reason);
     }
     receipt(tenant, id) {
         return this.receipts.document(tenant, id);
@@ -226,8 +226,9 @@ __decorate([
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
+    __param(2, Body()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:paramtypes", [Object, String, VoidPaymentDto]),
     __metadata("design:returntype", void 0)
 ], PaymentsController.prototype, "void", null);
 __decorate([

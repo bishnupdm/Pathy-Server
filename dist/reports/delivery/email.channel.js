@@ -7,20 +7,16 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-var EmailChannel_1;
-import { Injectable, Logger } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import { APP_CONFIG_KEY } from "../../config/configuration.js";
-let EmailChannel = EmailChannel_1 = class EmailChannel {
+import { Injectable } from "@nestjs/common";
+import { MailService } from "../../common/mail/mail.service.js";
+let EmailChannel = class EmailChannel {
+    mail;
     channel = "EMAIL";
-    logger = new Logger(EmailChannel_1.name);
-    config;
-    transporter = null;
-    constructor(config) {
-        this.config = config.getOrThrow(APP_CONFIG_KEY).delivery.smtp;
+    constructor(mail) {
+        this.mail = mail;
     }
     available() {
-        return this.config.host !== "" && this.config.from !== "";
+        return this.mail.available();
     }
     unavailableReason() {
         if (this.available())
@@ -28,9 +24,7 @@ let EmailChannel = EmailChannel_1 = class EmailChannel {
         return "Email delivery is not configured for this deployment. Set SMTP_HOST and SMTP_FROM.";
     }
     async send(deliverable) {
-        const transporter = await this.transport();
-        await transporter.sendMail({
-            from: this.config.from,
+        await this.mail.send({
             to: deliverable.destination,
             subject: `${deliverable.laboratoryName} — report ${deliverable.reportNumber}`,
             text: [
@@ -52,25 +46,10 @@ let EmailChannel = EmailChannel_1 = class EmailChannel {
             ],
         });
     }
-    async transport() {
-        if (this.transporter !== null)
-            return this.transporter;
-        const nodemailer = await import("nodemailer");
-        this.transporter = nodemailer.createTransport({
-            host: this.config.host,
-            port: this.config.port,
-            secure: this.config.secure,
-            ...(this.config.username === ""
-                ? {}
-                : { auth: { user: this.config.username, pass: this.config.password } }),
-        });
-        this.logger.log(`SMTP transport ready for ${this.config.host}:${String(this.config.port)}`);
-        return this.transporter;
-    }
 };
-EmailChannel = EmailChannel_1 = __decorate([
+EmailChannel = __decorate([
     Injectable(),
-    __metadata("design:paramtypes", [ConfigService])
+    __metadata("design:paramtypes", [MailService])
 ], EmailChannel);
 export { EmailChannel };
 //# sourceMappingURL=email.channel.js.map

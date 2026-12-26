@@ -13,6 +13,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Not, Repository } from "typeorm";
+import { CredentialsService } from "../auth/credentials.service.js";
 import { PasswordService } from "../auth/password.service.js";
 import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
 import { Branch } from "../branch/entities/branch.entity.js";
@@ -28,13 +29,15 @@ import { generateTemporaryPassword } from "./temporary-password.js";
 let MembersService = class MembersService {
     factory;
     passwords;
+    credentials;
     dataSource;
     users;
     allMemberships;
     catalogue;
-    constructor(factory, passwords, dataSource, users, allMemberships, catalogue) {
+    constructor(factory, passwords, credentials, dataSource, users, allMemberships, catalogue) {
         this.factory = factory;
         this.passwords = passwords;
+        this.credentials = credentials;
         this.dataSource = dataSource;
         this.users = users;
         this.allMemberships = allMemberships;
@@ -202,8 +205,7 @@ let MembersService = class MembersService {
         await this.assertSoleTenant(context, membership.userId, "reset this person's password", "It is the same sign-in they use elsewhere, so resetting it here would " +
             "take over their access to another laboratory.");
         const temporaryPassword = generateTemporaryPassword();
-        const passwordHash = await this.passwords.hash(temporaryPassword);
-        await this.users.update({ id: membership.userId }, { passwordHash });
+        await this.credentials.overridePassword(membership.userId, temporaryPassword);
         return { membershipId, temporaryPassword };
     }
     memberships(context) {
@@ -334,11 +336,12 @@ let MembersService = class MembersService {
 };
 MembersService = __decorate([
     Injectable(),
-    __param(3, InjectRepository(User)),
-    __param(4, InjectRepository(TenantMembership)),
-    __param(5, InjectRepository(Permission)),
+    __param(4, InjectRepository(User)),
+    __param(5, InjectRepository(TenantMembership)),
+    __param(6, InjectRepository(Permission)),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         PasswordService,
+        CredentialsService,
         DataSource,
         Repository,
         Repository,

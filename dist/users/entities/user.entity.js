@@ -15,6 +15,10 @@ let User = class User extends BaseEntity {
     passwordHash;
     name;
     status;
+    otpSecret;
+    otpEnabledAt;
+    otpLastStep;
+    otpRecoveryHashes;
 };
 __decorate([
     Column({ name: "email", type: "varchar", length: 255 }),
@@ -36,6 +40,22 @@ __decorate([
     Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" }),
     __metadata("design:type", String)
 ], User.prototype, "status", void 0);
+__decorate([
+    Column({ name: "otp_secret", type: "varchar", length: 200, nullable: true }),
+    __metadata("design:type", Object)
+], User.prototype, "otpSecret", void 0);
+__decorate([
+    Column({ name: "otp_enabled_at", type: "timestamptz", nullable: true }),
+    __metadata("design:type", Object)
+], User.prototype, "otpEnabledAt", void 0);
+__decorate([
+    Column({ name: "otp_last_step", type: "bigint", nullable: true }),
+    __metadata("design:type", Object)
+], User.prototype, "otpLastStep", void 0);
+__decorate([
+    Column({ name: "otp_recovery_hashes", type: "text", array: true, default: () => "'{}'" }),
+    __metadata("design:type", Array)
+], User.prototype, "otpRecoveryHashes", void 0);
 User = __decorate([
     Entity("users"),
     Index("uq_users_email", ["email"], { unique: true })

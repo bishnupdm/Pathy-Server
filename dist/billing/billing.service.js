@@ -219,6 +219,8 @@ let BillingService = class BillingService {
             .leftJoinAndSelect("payment.branch", "branch")
             .leftJoin("payment.createdByUser", "receivedBy")
             .addSelect(["receivedBy.id", "receivedBy.name"])
+            .leftJoin("payment.voidedByUser", "voidedBy")
+            .addSelect(["voidedBy.id", "voidedBy.name"])
             .andWhere("payment.branchId IN (:...authorizedBranches)", {
             authorizedBranches: context.authorizedBranchIds,
         })
@@ -257,6 +259,8 @@ let BillingService = class BillingService {
             .leftJoinAndSelect("payment.branch", "branch")
             .leftJoin("payment.createdByUser", "receivedBy")
             .addSelect(["receivedBy.id", "receivedBy.name"])
+            .leftJoin("payment.voidedByUser", "voidedBy")
+            .addSelect(["voidedBy.id", "voidedBy.name"])
             .andWhere("payment.id = :id", { id })
             .getOne();
         if (!payment) {
@@ -330,7 +334,7 @@ let BillingService = class BillingService {
             throw error;
         }
     }
-    async voidPayment(context, id) {
+    async voidPayment(context, id, reason) {
         const payment = await this.findPayment(context, id);
         if (payment.status === "VOIDED")
             return payment;
@@ -338,7 +342,12 @@ let BillingService = class BillingService {
             await this.lockInvoice(manager, context, payment.invoiceId);
             await this.repositories
                 .inTransaction(Payment, context, manager)
-                .update({ id }, { status: "VOIDED" });
+                .update({ id, status: "COMPLETED" }, {
+                status: "VOIDED",
+                voidReason: reason,
+                voidedAt: new Date(),
+                voidedBy: context.userId,
+            });
             await this.recalculateInvoice(manager, context, payment.invoiceId);
         });
         return this.findPayment(context, id);

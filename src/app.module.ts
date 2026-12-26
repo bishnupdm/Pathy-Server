@@ -1,8 +1,10 @@
 import { Module } from "@nestjs/common";
 
+import { AuditModule } from "./audit/audit.module.js";
 import { AuthModule } from "./auth/auth.module.js";
 import { BillingModule } from "./billing/billing.module.js";
 import { BranchesModule } from "./branch/branches.module.js";
+import { AlertsModule } from "./common/alerts/alerts.module.js";
 import { CommonModule } from "./common/common.module.js";
 import { MembersModule } from "./members/members.module.js";
 import { DashboardModule } from "./dashboard/dashboard.module.js";
@@ -83,7 +85,9 @@ import { VisitsModule } from "./visits/visits.module.js";
   imports: [
     appConfigModule,
     DatabaseModule,
+    AlertsModule,
     CommonModule,
+    AuditModule,
     FeaturesModule,
     RolesModule,
     TenantModule,

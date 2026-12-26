@@ -199,6 +199,15 @@ function readDatabase(source, issues, nodeEnv) {
         : pooled && withoutPooler(pooled);
     return { ...(pooled ?? unusable), logging, poolMax, direct: direct ?? unusable };
 }
+function readHops(source, issues) {
+    const raw = source.TRUST_PROXY_HOPS?.trim();
+    if (!raw)
+        return 0;
+    if (/^[0-9]$/.test(raw))
+        return Number(raw);
+    issues.push(`TRUST_PROXY_HOPS must be a number from 0 to 9, received "${raw}"`);
+    return 0;
+}
 export function validateEnvironment(source = process.env) {
     const issues = [];
     const nodeEnv = readNodeEnv(source, issues);
@@ -236,6 +245,13 @@ export function validateEnvironment(source = process.env) {
                 templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
                 templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
             },
+        },
+        safety: {
+            alertEmail: source.ALERT_EMAIL?.trim() ?? "",
+            webBaseUrl: (source.WEB_BASE_URL?.trim() ??
+                source.CORS_ORIGINS?.split(",")[0]?.trim() ??
+                "").replace(/\/+$/, ""),
+            trustProxyHops: readHops(source, issues),
         },
         features: {
             reports: readBoolean(source, "FEATURE_REPORTS", issues, true),

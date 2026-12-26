@@ -453,6 +453,8 @@ export class BillingService {
       // columns named here are the two a receipt prints.
       .leftJoin("payment.createdByUser", "receivedBy")
       .addSelect(["receivedBy.id", "receivedBy.name"])
+      .leftJoin("payment.voidedByUser", "voidedBy")
+      .addSelect(["voidedBy.id", "voidedBy.name"])
       .andWhere("payment.branchId IN (:...authorizedBranches)", {
         authorizedBranches: context.authorizedBranchIds,
       })
@@ -503,6 +505,8 @@ export class BillingService {
       // columns named here are the two a receipt prints.
       .leftJoin("payment.createdByUser", "receivedBy")
       .addSelect(["receivedBy.id", "receivedBy.name"])
+      .leftJoin("payment.voidedByUser", "voidedBy")
+      .addSelect(["voidedBy.id", "voidedBy.name"])
       .andWhere("payment.id = :id", { id })
       .getOne();
 
@@ -648,7 +652,7 @@ export class BillingService {
    * Takes the same invoice lock as recording one, for the same reason — this
    * is the other statement that rewrites `paid_amount`.
    */
-  async voidPayment(context: TenantContext, id: string): Promise<Payment> {
+  async voidPayment(context: TenantContext, id: string, reason: string): Promise<Payment> {
     const payment = await this.findPayment(context, id);
 
     if (payment.status === "VOIDED") return payment;
@@ -658,7 +662,17 @@ export class BillingService {
 
       await this.repositories
         .inTransaction(Payment, context, manager)
-        .update({ id }, { status: "VOIDED" as const });
+        // Only one that still stands: the first of two clicks keeps its
+        // reason, and the second changes nothing.
+        .update(
+          { id, status: "COMPLETED" },
+          {
+            status: "VOIDED",
+            voidReason: reason,
+            voidedAt: new Date(),
+            voidedBy: context.userId,
+          },
+        );
 
       await this.recalculateInvoice(manager, context, payment.invoiceId);
     });

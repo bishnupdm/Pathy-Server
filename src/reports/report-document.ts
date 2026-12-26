@@ -30,6 +30,13 @@ export interface ReportDocument {
   report: ReportIdentityBlock | null;
   /** One per ordered test, in the order the report prints them. */
   sections: readonly ReportSection[];
+  /**
+   * The ordered tests this document does not yet answer for, by name.
+   *
+   * Everything without a signed-off result, so a partial report says it is
+   * one. Empty on a complete report, and then nothing is printed.
+   */
+  awaiting: readonly string[];
   /** The four stamps a report is read by — registered, collected, received, reported. */
   timeline: ReportTimeline;
   signatories: readonly ReportSignatoryBlock[];

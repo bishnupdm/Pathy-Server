@@ -22,8 +22,16 @@ import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { RolesService } from "../roles/roles.service.js";
 import { AuthService } from "./auth.service.js";
 import type { AuthTokens, SignInContext } from "./auth.service.js";
+import { CredentialsService } from "./credentials.service.js";
 import { CurrentUser } from "./decorators/current-user.decorator.js";
 import { Public } from "./decorators/public.decorator.js";
+import {
+  ChangePasswordDto,
+  ConfirmPasswordDto,
+  ForgotPasswordDto,
+  ResetPasswordDto,
+  TwoStepCodeDto,
+} from "./dto/credentials.dto.js";
 import { LoginDto } from "./dto/login.dto.js";
 import { SelectTenantDto } from "./dto/select-tenant.dto.js";
 import { UpdateProfileDto } from "./dto/update-profile.dto.js";
@@ -49,6 +57,7 @@ export class AuthController {
 
   constructor(
     private readonly authService: AuthService,
+    private readonly credentials: CredentialsService,
     private readonly tenantContexts: TenantContextService,
     private readonly rolesService: RolesService,
     configService: ConfigService,
@@ -66,8 +75,37 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const tokens = await this.authService.login(dto.email, dto.password, this.contextOf(request));
+    const tokens = await this.authService.login(
+      dto.email,
+      dto.password,
+      this.contextOf(request),
+      dto.code,
+    );
     return this.respondWithTokens(tokens, response);
+  }
+
+  /** What the sign-in screen may offer before anybody has signed in. */
+  @Public()
+  @Get("options")
+  options() {
+    return { passwordResetByEmail: this.credentials.resetAvailable() };
+  }
+
+  /** The same answer whether or not the address belongs to anybody. */
+  @Public()
+  @Post("forgot-password")
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(@Body() dto: ForgotPasswordDto) {
+    await this.credentials.requestReset(dto.email);
+    return { requested: true };
+  }
+
+  @Public()
+  @Post("reset-password")
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(@Body() dto: ResetPasswordDto, @Req() request: Request) {
+    await this.credentials.completeReset(dto.token, dto.newPassword, this.contextOf(request));
+    return { changed: true };
   }
 
   /**
@@ -188,11 +226,12 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser | undefined,
     @CurrentTenant() tenant: TenantContext | undefined,
     @Body() dto: UpdateProfileDto,
+    @Req() request: Request,
   ) {
     // Unreachable: `JwtAuthGuard` is global and this route is not `@Public()`.
     if (!user) throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
 
-    const updated = await this.authService.updateProfile(user.userId, dto);
+    const updated = await this.authService.updateProfile(user.userId, dto, this.contextOf(request));
     return this.me(
       {
         userId: updated.id,
@@ -203,6 +242,63 @@ export class AuthController {
       },
       tenant,
     );
+  }
+
+  // The caller's own credentials (docs/API.md §9.1). No permission code, for
+  // the reason `GET /auth/me` has none; the password is asked for instead.
+
+  @TenantOptional()
+  @Post("me/password")
+  @HttpCode(HttpStatus.OK)
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+    @Req() request: Request,
+  ) {
+    await this.credentials.changePassword(
+      user.userId,
+      user.sessionId,
+      dto.currentPassword,
+      dto.newPassword,
+      this.contextOf(request),
+    );
+    return { changed: true };
+  }
+
+  @TenantOptional()
+  @Get("me/two-step")
+  twoStep(@CurrentUser() user: AuthenticatedUser) {
+    return this.credentials.twoStepStatus(user.userId);
+  }
+
+  @TenantOptional()
+  @Post("me/two-step/setup")
+  @HttpCode(HttpStatus.OK)
+  beginTwoStep(@CurrentUser() user: AuthenticatedUser, @Body() dto: ConfirmPasswordDto) {
+    return this.credentials.beginTwoStep(user.userId, dto.password);
+  }
+
+  @TenantOptional()
+  @Post("me/two-step/enable")
+  @HttpCode(HttpStatus.OK)
+  enableTwoStep(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: TwoStepCodeDto,
+    @Req() request: Request,
+  ) {
+    return this.credentials.enableTwoStep(user.userId, dto.code, this.contextOf(request));
+  }
+
+  @TenantOptional()
+  @Post("me/two-step/disable")
+  @HttpCode(HttpStatus.OK)
+  async disableTwoStep(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ConfirmPasswordDto,
+    @Req() request: Request,
+  ) {
+    await this.credentials.disableTwoStep(user.userId, dto.password, this.contextOf(request));
+    return { enabled: false };
   }
 
   /**

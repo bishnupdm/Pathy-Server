@@ -36,4 +36,19 @@ export class User extends BaseEntity {
 
   @Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" })
   status!: AccountStatus;
+
+  /** The authenticator secret, encrypted (`auth/one-time-code.ts`). */
+  @Column({ name: "otp_secret", type: "varchar", length: 200, nullable: true })
+  otpSecret!: string | null;
+
+  /** Null until a first code proved the app was set up. */
+  @Column({ name: "otp_enabled_at", type: "timestamptz", nullable: true })
+  otpEnabledAt!: Date | null;
+
+  /** The last code accepted, so none is accepted twice. */
+  @Column({ name: "otp_last_step", type: "bigint", nullable: true })
+  otpLastStep!: string | null;
+
+  @Column({ name: "otp_recovery_hashes", type: "text", array: true, default: () => "'{}'" })
+  otpRecoveryHashes!: string[];
 }

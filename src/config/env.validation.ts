@@ -54,6 +54,21 @@ export interface AppEnvironment {
     readonly accessTokenTtlSeconds: number;
     readonly refreshTokenTtlDays: number;
   };
+  /** Who is told when the server breaks, and how sign-in is protected. */
+  readonly safety: {
+    /** Empty means no alerts. */
+    readonly alertEmail: string;
+    /** Where the web app is served, for the link in a password email. */
+    readonly webBaseUrl: string;
+    /**
+     * How many proxies stand in front of this server.
+     *
+     * Zero trusts no forwarded address, and then sign-in attempts are not
+     * counted by address either: behind an undeclared proxy every caller
+     * shares one, and limiting it would lock out everybody at once.
+     */
+    readonly trustProxyHops: number;
+  };
   /**
    * What this deployment is entitled to run.
    *
@@ -602,6 +617,14 @@ function readDatabase(
   return { ...(pooled ?? unusable), logging, poolMax, direct: direct ?? unusable };
 }
 
+function readHops(source: NodeJS.ProcessEnv, issues: string[]): number {
+  const raw = source.TRUST_PROXY_HOPS?.trim();
+  if (!raw) return 0;
+  if (/^[0-9]$/.test(raw)) return Number(raw);
+  issues.push(`TRUST_PROXY_HOPS must be a number from 0 to 9, received "${raw}"`);
+  return 0;
+}
+
 export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): AppEnvironment {
   const issues: string[] = [];
 
@@ -659,6 +682,15 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
         templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
         templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
       },
+    },
+    safety: {
+      alertEmail: source.ALERT_EMAIL?.trim() ?? "",
+      webBaseUrl: (
+        source.WEB_BASE_URL?.trim() ??
+        source.CORS_ORIGINS?.split(",")[0]?.trim() ??
+        ""
+      ).replace(/\/+$/, ""),
+      trustProxyHops: readHops(source, issues),
     },
     features: {
       // On unless a deployment says otherwise: the Phase 12 report gate

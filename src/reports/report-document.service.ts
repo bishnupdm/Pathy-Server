@@ -107,8 +107,9 @@ export class ReportDocumentService {
       .filter((item) => item.testId !== null && item.status !== "CANCELLED")
       .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
 
-    const [sections, signatories, letterhead] = await Promise.all([
+    const [sections, awaiting, signatories, letterhead] = await Promise.all([
       this.sectionsFor(context, live, order, options.verifiedOnly === true),
+      this.awaitingFor(context, live),
       this.signatoriesFor(context, order.branchId),
       branch.letterheadFileId === null
         ? Promise.resolve(null)
@@ -147,6 +148,7 @@ export class ReportDocumentService {
       },
       report: options.report ?? null,
       sections,
+      awaiting,
       timeline: timelineOf(order, sections, options.report ?? null, generatedAt),
       signatories,
       generatedAt,
@@ -155,6 +157,36 @@ export class ReportDocumentService {
   }
 
   // ------------------------------------------------------------- internals
+
+  /**
+   * The tests with nothing signed off, or with something still to sign.
+   *
+   * Asked of `order_item_results`, so it is right for all three disciplines.
+   * A blank draft is not work (docs/DATABASE.md §25.3): a panel whose
+   * calculated value could not be worked out is still complete.
+   */
+  private async awaitingFor(
+    context: TenantContext,
+    items: readonly OrderItem[],
+  ): Promise<string[]> {
+    if (items.length === 0) return [];
+
+    const rows = await this.dataSource.query<{ order_item_id: string; complete: boolean }[]>(
+      `SELECT "order_item_id",
+              bool_or("status" = ANY($3)) AND NOT bool_or("has_value" AND "status" <> ALL($3))
+                AS "complete"
+         FROM "order_item_results"
+        WHERE "tenant_id" = $1 AND "order_item_id" = ANY($2)
+        GROUP BY "order_item_id"`,
+      [context.tenantId, items.map((item) => item.id), VERIFIED],
+    );
+    const complete = new Set(rows.filter((row) => row.complete).map((row) => row.order_item_id));
+
+    return items
+      .filter((item) => !complete.has(item.id))
+      .map((item) => item.test?.name)
+      .filter((name) => name !== undefined);
+  }
 
   /**
    * One section per ordered test, in whichever discipline reported it.

@@ -126,6 +126,7 @@ function sampleReport(): ReportDocument {
       receivedAt: AT("2026-03-04T10:05:00+05:30"),
       reportedAt: AT("2026-03-04T13:20:00+05:30"),
     },
+    awaiting: [],
     sections: [
       {
         kind: "QUANTITATIVE",

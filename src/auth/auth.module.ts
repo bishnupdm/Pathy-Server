@@ -10,10 +10,13 @@ import type { AppEnvironment } from "../config/configuration.js";
 import { User } from "../users/entities/user.entity.js";
 import { AuthController } from "./auth.controller.js";
 import { AuthService } from "./auth.service.js";
+import { CredentialsService } from "./credentials.service.js";
+import { PasswordReset } from "./entities/password-reset.entity.js";
 import { Session } from "./entities/session.entity.js";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard.js";
 import { RequestContextGuard } from "./guards/request-context.guard.js";
 import { PasswordService } from "./password.service.js";
+import { SignInThrottleService } from "./sign-in-throttle.service.js";
 import { TokenService } from "./token.service.js";
 
 /**
@@ -26,7 +29,7 @@ import { TokenService } from "./token.service.js";
 @Module({
   imports: [
     TenantModule,
-    TypeOrmModule.forFeature([User, Session]),
+    TypeOrmModule.forFeature([User, Session, PasswordReset]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
@@ -43,10 +46,12 @@ import { TokenService } from "./token.service.js";
   providers: [
     AuthService,
     PasswordService,
+    CredentialsService,
+    SignInThrottleService,
     TokenService,
     JwtAuthGuard,
     { provide: APP_GUARD, useClass: RequestContextGuard },
   ],
-  exports: [AuthService, PasswordService],
+  exports: [AuthService, PasswordService, CredentialsService],
 })
 export class AuthModule {}

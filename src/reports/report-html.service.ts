@@ -116,6 +116,7 @@ ${chrome === undefined ? "" : chromeWatermarkHtml(chrome)}
 ${chrome === undefined ? "" : chromeFrameOpen(chrome)}
 ${chrome === undefined ? this.letterhead(document) : chromeHeaderHtml(chrome)}
 ${this.patientBlock(document, body)}
+${this.interim(document.awaiting)}
 <main>
 ${
   document.sections.length === 0
@@ -215,6 +216,12 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
     }
   </div>
 </section>`;
+  }
+
+  /** Said before the results, so nobody reads a partial report as the whole. */
+  private interim(awaiting: readonly string[]): string {
+    if (awaiting.length === 0) return "";
+    return `<p class="interim"><strong>Interim report.</strong> Result awaited for: ${escape(awaiting.join(", "))}.</p>`;
   }
 
   /**
@@ -714,6 +721,13 @@ const STYLES = `
   }
   .note { margin-top: 2mm; font-size: 8.5pt; color: #4a4f5a; }
   .note p { margin: 0 0 1.5mm; }
+  .interim {
+    margin: 3mm 0 0;
+    padding: 1.5mm 2.5mm;
+    border: 1px solid #d97706;
+    font-size: 9pt;
+    break-inside: avoid;
+  }
   .empty { color: #6b7280; font-style: italic; }
   .end {
     margin: 6mm 0 0;

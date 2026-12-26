@@ -542,6 +542,7 @@ describe("bill document", () => {
       await request(httpServer(app))
         .post(`/api/v1/payments/${payment.id}/void`)
         .set(auth(token))
+        .send({ reason: "Entered twice" })
         .expect(200);
 
       const bill = await billOf(invoiceId);

@@ -387,7 +387,7 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
         .send({ values: [{ testParameterId: glucoseParameter.id, value: "5.1" }] })
         .expect(200);
 
-      const document = dataOf<{ sections: { testName: string }[] }>(
+      const document = dataOf<{ sections: { testName: string }[]; awaiting: string[] }>(
         await request(httpServer(app))
           .get(`/api/v1/orders/${order.id}/report/preview`)
           .set(auth(token))
@@ -398,6 +398,8 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
         "Fasting Glucose",
         "Liver Panel",
       ]);
+      // Submitted is not signed off, so the document says it is not whole.
+      expect(document.awaiting).toEqual(["Fasting Glucose"]);
 
       // Generating is the narrower question, and it renders without error
       // because the liver panel alone is a report.
@@ -439,6 +441,17 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
 
       expect(generated.sections.map((section) => section.testName)).toEqual(["Liver Panel"]);
       expect(generated.sections.every((section) => !section.pending)).toBe(true);
+      // Left off the results, and named as still to come.
+      expect(generated.awaiting).toEqual(["Fasting Glucose"]);
+
+      await reportAndVerify(lineFor(order, glucose), glucoseParameter.id, "5.1");
+      const whole = await app
+        .get(ReportDocumentService)
+        .forOrder(systemContext(alpha.tenant.id, [alpha.branch.id]), order.id, {
+          watermark: null,
+          verifiedOnly: true,
+        });
+      expect(whole.awaiting).toEqual([]);
     });
 
     it("re-renders the unreleased version in place rather than adding one", async () => {

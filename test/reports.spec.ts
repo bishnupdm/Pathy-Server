@@ -803,6 +803,7 @@ describe("reports — files, identity and rendering", () => {
       signatories: [],
       generatedAt: new Date("2026-09-25T07:00:00.000Z"),
       watermark: null,
+      awaiting: [],
     };
 
     const section = {

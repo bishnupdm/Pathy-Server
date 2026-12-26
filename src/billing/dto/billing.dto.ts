@@ -1,4 +1,14 @@
-import { IsDateString, IsIn, IsOptional, IsUUID, Matches, MaxLength } from "class-validator";
+import { Transform } from "class-transformer";
+import {
+  IsDateString,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+} from "class-validator";
 
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
 import {
@@ -106,6 +116,15 @@ export class CreatePaymentDto {
    * server still stamps `created_at` itself, so the two can be compared.
    */
   @IsOptional() @IsDateString({ strict: true }) paidAt?: string;
+}
+
+/** Cancelling money needs a reason, as removing an expense does. */
+export class VoidPaymentDto {
+  @Transform(({ value }: { value: unknown }) => (typeof value === "string" ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty({ message: "Say why this payment is being cancelled." })
+  @MaxLength(300)
+  reason!: string;
 }
 
 /** How long ago an invoice was raised, in days: `0_7`, `8_30`, `31_90`, over 90. */

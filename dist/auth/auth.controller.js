@@ -18,20 +18,24 @@ import { TenantContextService } from "../tenant/tenant-context.service.js";
 import { CurrentTenant, TenantOptional } from "../tenant/decorators/tenant.decorators.js";
 import { RolesService } from "../roles/roles.service.js";
 import { AuthService } from "./auth.service.js";
+import { CredentialsService } from "./credentials.service.js";
 import { CurrentUser } from "./decorators/current-user.decorator.js";
 import { Public } from "./decorators/public.decorator.js";
+import { ChangePasswordDto, ConfirmPasswordDto, ForgotPasswordDto, ResetPasswordDto, TwoStepCodeDto, } from "./dto/credentials.dto.js";
 import { LoginDto } from "./dto/login.dto.js";
 import { SelectTenantDto } from "./dto/select-tenant.dto.js";
 import { UpdateProfileDto } from "./dto/update-profile.dto.js";
 const REFRESH_COOKIE = "labman_refresh";
 let AuthController = class AuthController {
     authService;
+    credentials;
     tenantContexts;
     rolesService;
     auth;
     isProduction;
-    constructor(authService, tenantContexts, rolesService, configService) {
+    constructor(authService, credentials, tenantContexts, rolesService, configService) {
         this.authService = authService;
+        this.credentials = credentials;
         this.tenantContexts = tenantContexts;
         this.rolesService = rolesService;
         const config = configService.getOrThrow(APP_CONFIG_KEY);
@@ -39,8 +43,19 @@ let AuthController = class AuthController {
         this.isProduction = config.nodeEnv === "production";
     }
     async login(dto, request, response) {
-        const tokens = await this.authService.login(dto.email, dto.password, this.contextOf(request));
+        const tokens = await this.authService.login(dto.email, dto.password, this.contextOf(request), dto.code);
         return this.respondWithTokens(tokens, response);
+    }
+    options() {
+        return { passwordResetByEmail: this.credentials.resetAvailable() };
+    }
+    async forgotPassword(dto) {
+        await this.credentials.requestReset(dto.email);
+        return { requested: true };
+    }
+    async resetPassword(dto, request) {
+        await this.credentials.completeReset(dto.token, dto.newPassword, this.contextOf(request));
+        return { changed: true };
     }
     async refresh(request, response) {
         const tokens = await this.authService.refresh(this.refreshCookie(request) ?? "", this.contextOf(request));
@@ -78,10 +93,10 @@ let AuthController = class AuthController {
                 : null,
         };
     }
-    async updateMe(user, tenant, dto) {
+    async updateMe(user, tenant, dto, request) {
         if (!user)
             throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
-        const updated = await this.authService.updateProfile(user.userId, dto);
+        const updated = await this.authService.updateProfile(user.userId, dto, this.contextOf(request));
         return this.me({
             userId: updated.id,
             email: updated.email,
@@ -89,6 +104,23 @@ let AuthController = class AuthController {
             phone: updated.phone,
             sessionId: user.sessionId,
         }, tenant);
+    }
+    async changePassword(user, dto, request) {
+        await this.credentials.changePassword(user.userId, user.sessionId, dto.currentPassword, dto.newPassword, this.contextOf(request));
+        return { changed: true };
+    }
+    twoStep(user) {
+        return this.credentials.twoStepStatus(user.userId);
+    }
+    beginTwoStep(user, dto) {
+        return this.credentials.beginTwoStep(user.userId, dto.password);
+    }
+    enableTwoStep(user, dto, request) {
+        return this.credentials.enableTwoStep(user.userId, dto.code, this.contextOf(request));
+    }
+    async disableTwoStep(user, dto, request) {
+        await this.credentials.disableTwoStep(user.userId, dto.password, this.contextOf(request));
+        return { enabled: false };
     }
     async tenants(user) {
         if (!user)
@@ -147,6 +179,32 @@ __decorate([
 ], AuthController.prototype, "login", null);
 __decorate([
     Public(),
+    Get("options"),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "options", null);
+__decorate([
+    Public(),
+    Post("forgot-password"),
+    HttpCode(HttpStatus.OK),
+    __param(0, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [ForgotPasswordDto]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "forgotPassword", null);
+__decorate([
+    Public(),
+    Post("reset-password"),
+    HttpCode(HttpStatus.OK),
+    __param(0, Body()),
+    __param(1, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [ResetPasswordDto, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "resetPassword", null);
+__decorate([
+    Public(),
     Post("refresh"),
     HttpCode(HttpStatus.OK),
     __param(0, Req()),
@@ -180,10 +238,62 @@ __decorate([
     __param(0, CurrentUser()),
     __param(1, CurrentTenant()),
     __param(2, Body()),
+    __param(3, Req()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Object, UpdateProfileDto]),
+    __metadata("design:paramtypes", [Object, Object, UpdateProfileDto, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "updateMe", null);
+__decorate([
+    TenantOptional(),
+    Post("me/password"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __param(2, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, ChangePasswordDto, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "changePassword", null);
+__decorate([
+    TenantOptional(),
+    Get("me/two-step"),
+    __param(0, CurrentUser()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "twoStep", null);
+__decorate([
+    TenantOptional(),
+    Post("me/two-step/setup"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, ConfirmPasswordDto]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "beginTwoStep", null);
+__decorate([
+    TenantOptional(),
+    Post("me/two-step/enable"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __param(2, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, TwoStepCodeDto, Object]),
+    __metadata("design:returntype", void 0)
+], AuthController.prototype, "enableTwoStep", null);
+__decorate([
+    TenantOptional(),
+    Post("me/two-step/disable"),
+    HttpCode(HttpStatus.OK),
+    __param(0, CurrentUser()),
+    __param(1, Body()),
+    __param(2, Req()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, ConfirmPasswordDto, Object]),
+    __metadata("design:returntype", Promise)
+], AuthController.prototype, "disableTwoStep", null);
 __decorate([
     TenantOptional(),
     Get("tenants"),
@@ -207,6 +317,7 @@ __decorate([
 AuthController = __decorate([
     Controller({ path: "auth", version: "1" }),
     __metadata("design:paramtypes", [AuthService,
+        CredentialsService,
         TenantContextService,
         RolesService,
         ConfigService])

@@ -9,6 +9,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Not, Repository } from "typeorm";
 import type { EntityManager } from "typeorm";
 
+import { CredentialsService } from "../auth/credentials.service.js";
 import { PasswordService } from "../auth/password.service.js";
 import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
 import { Branch } from "../branch/entities/branch.entity.js";
@@ -65,6 +66,7 @@ export class MembersService {
   constructor(
     private readonly factory: TenantRepositoryFactory,
     private readonly passwords: PasswordService,
+    private readonly credentials: CredentialsService,
     private readonly dataSource: DataSource,
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(TenantMembership)
@@ -467,9 +469,8 @@ export class MembersService {
     );
 
     const temporaryPassword = generateTemporaryPassword();
-    const passwordHash = await this.passwords.hash(temporaryPassword);
-
-    await this.users.update({ id: membership.userId }, { passwordHash });
+    // Signs them out everywhere and turns two-step sign-in off with it.
+    await this.credentials.overridePassword(membership.userId, temporaryPassword);
 
     return { membershipId, temporaryPassword };
   }

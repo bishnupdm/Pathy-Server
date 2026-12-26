@@ -15,6 +15,8 @@ export const ApiErrorCode = {
   /** No valid credentials were presented. */
   UNAUTHENTICATED: "UNAUTHENTICATED",
   /** Authenticated, but not permitted to perform this operation. */
+  /** The password was right and this account also needs a code. */
+  CODE_REQUIRED: "CODE_REQUIRED",
   FORBIDDEN: "FORBIDDEN",
   /** The requested resource does not exist, or is outside the caller's tenant. */
   NOT_FOUND: "NOT_FOUND",

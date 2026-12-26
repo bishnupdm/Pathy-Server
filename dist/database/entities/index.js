@@ -1,3 +1,4 @@
+import { PasswordReset } from "../../auth/entities/password-reset.entity.js";
 import { Session } from "../../auth/entities/session.entity.js";
 import { Invoice } from "../../billing/entities/invoice.entity.js";
 import { Payment } from "../../billing/entities/payment.entity.js";
@@ -7,6 +8,7 @@ import { Doctor } from "../../doctors/entities/doctor.entity.js";
 import { DocumentTemplateVersion } from "../../documents/entities/document-template-version.entity.js";
 import { DocumentTemplate } from "../../documents/entities/document-template.entity.js";
 import { LabBranding } from "../../documents/entities/lab-branding.entity.js";
+import { AuditLog } from "../../audit/entities/audit-log.entity.js";
 import { Expense } from "../../expenses/entities/expense.entity.js";
 import { ExternalLaboratoryBranch } from "../../external-labs/entities/external-laboratory-branch.entity.js";
 import { ExternalLaboratory } from "../../external-labs/entities/external-laboratory.entity.js";
@@ -61,6 +63,7 @@ import { Visit } from "../../visits/entities/visit.entity.js";
 export const ENTITIES = [
     Tenant,
     User,
+    PasswordReset,
     Session,
     Branch,
     TenantMembership,
@@ -109,6 +112,7 @@ export const ENTITIES = [
     PatientDeliveryConsent,
     ReportDelivery,
     ReportLinkAccess,
+    AuditLog,
     Expense,
     ExternalLaboratory,
     ExternalLaboratoryBranch,
@@ -120,5 +124,5 @@ export const ENTITIES = [
     DocumentTemplateVersion,
     NumberCounter,
 ];
-export { Antibiotic, Branch, BranchMembership, Container, CriticalValueAcknowledgement, Department, Doctor, DocumentTemplate, DocumentTemplateVersion, Expense, ExternalLaboratory, ExternalLaboratoryBranch, ExternalReferral, ExternalReferralEvent, ExternalTestMapping, Invoice, LabBranding, MembershipPermission, MembershipRole, MicroIsolate, MicroResult, MicroResultVersion, MicroSusceptibility, NarrativeResult, NarrativeResultVersion, NarrativeTemplate, NumberCounter, Order, OrderItem, Organism, Package, PackageTest, Patient, PatientDeliveryConsent, Payment, Permission, ReferenceRange, Report, ReportDelivery, ReportLinkAccess, ReportSignatory, ReportVersion, Result, ResultVersion, Role, RolePermission, Sample, SampleEvent, SampleItem, SampleType, Session, StoredFile, Tenant, TenantMembership, Test, TestParameter, TestParameterOption, TestTemplate, User, Visit, };
+export { Antibiotic, Branch, BranchMembership, Container, CriticalValueAcknowledgement, Department, Doctor, DocumentTemplate, DocumentTemplateVersion, AuditLog, Expense, ExternalLaboratory, ExternalLaboratoryBranch, ExternalReferral, ExternalReferralEvent, ExternalTestMapping, Invoice, LabBranding, MembershipPermission, MembershipRole, MicroIsolate, MicroResult, MicroResultVersion, MicroSusceptibility, NarrativeResult, NarrativeResultVersion, NarrativeTemplate, NumberCounter, Order, OrderItem, Organism, Package, PackageTest, Patient, PatientDeliveryConsent, Payment, Permission, ReferenceRange, Report, ReportDelivery, ReportLinkAccess, ReportSignatory, ReportVersion, Result, ResultVersion, Role, RolePermission, Sample, SampleEvent, SampleItem, SampleType, PasswordReset, Session, StoredFile, Tenant, TenantMembership, Test, TestParameter, TestParameterOption, TestTemplate, User, Visit, };
 //# sourceMappingURL=index.js.map

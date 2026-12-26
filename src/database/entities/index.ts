@@ -9,6 +9,7 @@
  *
  * Add new entities here as their phases introduce them.
  */
+import { PasswordReset } from "../../auth/entities/password-reset.entity.js";
 import { Session } from "../../auth/entities/session.entity.js";
 import { Invoice } from "../../billing/entities/invoice.entity.js";
 import { Payment } from "../../billing/entities/payment.entity.js";
@@ -18,6 +19,7 @@ import { Doctor } from "../../doctors/entities/doctor.entity.js";
 import { DocumentTemplateVersion } from "../../documents/entities/document-template-version.entity.js";
 import { DocumentTemplate } from "../../documents/entities/document-template.entity.js";
 import { LabBranding } from "../../documents/entities/lab-branding.entity.js";
+import { AuditLog } from "../../audit/entities/audit-log.entity.js";
 import { Expense } from "../../expenses/entities/expense.entity.js";
 import { ExternalLaboratoryBranch } from "../../external-labs/entities/external-laboratory-branch.entity.js";
 import { ExternalLaboratory } from "../../external-labs/entities/external-laboratory.entity.js";
@@ -74,6 +76,7 @@ export const ENTITIES = [
   // Tenancy and identity
   Tenant,
   User,
+  PasswordReset,
   Session,
   Branch,
   TenantMembership,
@@ -135,6 +138,7 @@ export const ENTITIES = [
   PatientDeliveryConsent,
   ReportDelivery,
   ReportLinkAccess,
+  AuditLog,
   Expense,
   // External laboratories (docs/PHASES.md Phase 19)
   ExternalLaboratory,
@@ -160,6 +164,7 @@ export {
   Doctor,
   DocumentTemplate,
   DocumentTemplateVersion,
+  AuditLog,
   Expense,
   ExternalLaboratory,
   ExternalLaboratoryBranch,
@@ -201,6 +206,7 @@ export {
   SampleEvent,
   SampleItem,
   SampleType,
+  PasswordReset,
   Session,
   StoredFile,
   Tenant,

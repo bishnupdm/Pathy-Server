@@ -7,7 +7,8 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { IsDateString, IsIn, IsOptional, IsUUID, Matches, MaxLength } from "class-validator";
+import { Transform } from "class-transformer";
+import { IsDateString, IsIn, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, } from "class-validator";
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
 import { INVOICE_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES, } from "../../database/entities/status.js";
 const AMOUNT_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
@@ -75,6 +76,16 @@ __decorate([
     IsDateString({ strict: true }),
     __metadata("design:type", String)
 ], CreatePaymentDto.prototype, "paidAt", void 0);
+export class VoidPaymentDto {
+    reason;
+}
+__decorate([
+    Transform(({ value }) => (typeof value === "string" ? value.trim() : value)),
+    IsString(),
+    IsNotEmpty({ message: "Say why this payment is being cancelled." }),
+    MaxLength(300),
+    __metadata("design:type", String)
+], VoidPaymentDto.prototype, "reason", void 0);
 export const INVOICE_AGES = ["0_7", "8_30", "31_90", "OVER_90"];
 export const INVOICE_SORTS = ["NEWEST", "OLDEST", "LARGEST_DUE"];
 export class InvoiceQueryDto extends PaginationQueryDto {

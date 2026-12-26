@@ -1,4 +1,4 @@
-import { IsEmail, IsString, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { Transform } from "class-transformer";
 
 export class LoginDto {
@@ -24,4 +24,10 @@ export class LoginDto {
   @MinLength(1)
   @MaxLength(256)
   password!: string;
+
+  /** From an authenticator app, or a recovery code. Asked for when needed. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  code?: string;
 }

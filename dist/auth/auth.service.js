@@ -14,11 +14,14 @@ var AuthService_1;
 import { ConflictException, Injectable, Logger, UnauthorizedException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Repository } from "typeorm";
+import { AuditService } from "../audit/audit.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
 import { User } from "../users/entities/user.entity.js";
+import { CredentialsService } from "./credentials.service.js";
 import { Session } from "./entities/session.entity.js";
 import { PasswordService } from "./password.service.js";
+import { SignInThrottleService, tooManyAttempts } from "./sign-in-throttle.service.js";
 import { TokenService } from "./token.service.js";
 let AuthService = AuthService_1 = class AuthService {
     users;
@@ -26,18 +29,30 @@ let AuthService = AuthService_1 = class AuthService {
     passwords;
     tokens;
     tenantContexts;
+    credentials;
+    throttle;
+    audit;
     logger = new Logger(AuthService_1.name);
-    constructor(users, sessions, passwords, tokens, tenantContexts) {
+    constructor(users, sessions, passwords, tokens, tenantContexts, credentials, throttle, audit) {
         this.users = users;
         this.sessions = sessions;
         this.passwords = passwords;
         this.tokens = tokens;
         this.tenantContexts = tenantContexts;
+        this.credentials = credentials;
+        this.throttle = throttle;
+        this.audit = audit;
     }
-    async login(email, password, context) {
-        const user = await this.users.findOne({
-            where: { email: email.trim().toLowerCase() },
-        });
+    async login(email, password, context, code) {
+        const address = email.trim().toLowerCase();
+        const attempt = await this.throttle.signIn(address, context.ipAddress);
+        const user = await this.users.findOne({ where: { email: address } });
+        if (!attempt.allowed) {
+            if (attempt.justLocked && user) {
+                await this.audit.recordAccount(user, "sign-in.locked", context);
+            }
+            throw tooManyAttempts(attempt.minutesLeft);
+        }
         if (!user) {
             await this.passwords.burnTime(password);
             throw this.invalidCredentials();
@@ -45,18 +60,37 @@ let AuthService = AuthService_1 = class AuthService {
         const passwordMatches = await this.passwords.verify(password, user.passwordHash);
         if (!passwordMatches) {
             this.logger.warn(`Failed login for user ${user.id}`);
+            await this.audit.recordAccount(user, "sign-in.failed", context);
             throw this.invalidCredentials();
         }
         if (user.status !== "ACTIVE") {
             this.logger.warn(`Login refused for ${user.status.toLowerCase()} user ${user.id}`);
             throw this.invalidCredentials();
         }
+        if (user.otpEnabledAt !== null) {
+            if (!code?.trim()) {
+                await this.throttle.forgiveOne(address);
+                throw new UnauthorizedException({
+                    code: ApiErrorCode.CODE_REQUIRED,
+                    message: "Enter the 6-digit code from your authenticator app.",
+                });
+            }
+            if (!(await this.credentials.passesTwoStep(user, code, context))) {
+                await this.audit.recordAccount(user, "sign-in.failed", context);
+                throw new UnauthorizedException({
+                    code: ApiErrorCode.CODE_REQUIRED,
+                    message: "That code is not right, or was already used. Try the next one.",
+                });
+            }
+        }
+        await this.throttle.clear(address);
         if (this.passwords.needsRehash(user.passwordHash)) {
             user.passwordHash = await this.passwords.hash(password);
             await this.users.save(user);
             this.logger.log(`Upgraded password hash parameters for user ${user.id}`);
         }
         const sole = await this.tenantContexts.soleMembership(user.id);
+        await this.audit.recordAccount(user, "sign-in", context);
         return this.startSession(user, context, sole?.membershipId ?? null);
     }
     async selectTenant(userId, sessionId, tenantId, context) {
@@ -118,7 +152,7 @@ let AuthService = AuthService_1 = class AuthService {
             tenantContext,
         };
     }
-    async updateProfile(userId, changes) {
+    async updateProfile(userId, changes, context) {
         const user = await this.users.findOne({ where: { id: userId } });
         if (!user)
             throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
@@ -136,7 +170,9 @@ let AuthService = AuthService_1 = class AuthService {
             user.name = changes.name;
         if (changes.phone !== undefined)
             user.phone = changes.phone === "" ? null : changes.phone;
-        return this.users.save(user);
+        const saved = await this.users.save(user);
+        await this.audit.recordAccount(saved, "profile.update", context);
+        return saved;
     }
     async purgeExpiredSessions() {
         const result = await this.sessions.delete({ expiresAt: LessThan(new Date()) });
@@ -198,7 +234,10 @@ AuthService = AuthService_1 = __decorate([
         Repository,
         PasswordService,
         TokenService,
-        TenantContextService])
+        TenantContextService,
+        CredentialsService,
+        SignInThrottleService,
+        AuditService])
 ], AuthService);
 export { AuthService };
 //# sourceMappingURL=auth.service.js.map

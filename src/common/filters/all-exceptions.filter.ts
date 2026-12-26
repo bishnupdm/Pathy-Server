@@ -3,6 +3,7 @@ import type { ExceptionFilter } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { QueryFailedError } from "typeorm";
 
+import { AlertsService } from "../alerts/alerts.service.js";
 import { ApiErrorCode, errorCodeForStatus } from "../http/api-error-code.js";
 import type { ApiErrorBody } from "../http/api-response.js";
 import { labLabelOf, stampLabId } from "../http/lab-id.js";
@@ -30,10 +31,13 @@ import { requestIdOf } from "../middleware/request-id.middleware.js";
  */
 /** `getStatus()` returns a plain number, so compare against one. */
 const SERVER_ERROR_STATUS = Number(HttpStatus.INTERNAL_SERVER_ERROR);
+const UNAVAILABLE_STATUS = Number(HttpStatus.SERVICE_UNAVAILABLE);
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
+
+  constructor(private readonly alerts: AlertsService) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
@@ -63,6 +67,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
       `${request.method} ${path} → ${String(status)} ` + `[${labLabelOf(request)}] [${requestId}]`;
     if (status >= SERVER_ERROR_STATUS) {
       this.logger.error(context, exception instanceof Error ? exception.stack : String(exception));
+      // 503 is a missing dependency somebody already knows about.
+      if (status !== UNAVAILABLE_STATUS) {
+        const route = (request.route as { path?: string } | undefined)?.path ?? "unknown route";
+        this.alerts.raise(`${request.method} ${route}`, [
+          `A request failed with status ${String(status)}.`,
+          `Request: ${request.method} ${route}`,
+          `Lab ID: ${labLabelOf(request)}`,
+          `Request id: ${requestId}`,
+        ]);
+      }
     } else {
       this.logger.warn(`${context} ${code}`);
     }

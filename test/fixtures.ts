@@ -81,6 +81,8 @@ const TABLES_IN_DELETE_ORDER = [
   "antibiotics",
   "tenant_memberships",
   "branches",
+  "audit_logs",
+  "sign_in_throttles",
   "users",
   "tenants",
 ];

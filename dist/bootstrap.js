@@ -12,6 +12,8 @@ export function configureApp(app) {
     app.useBodyParser("json", { limit: JSON_BODY_LIMIT });
     app.setGlobalPrefix("api", { exclude: ["health"] });
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
+    if (config.safety.trustProxyHops > 0)
+        app.set("trust proxy", config.safety.trustProxyHops);
     app.use(cookieParser());
     app.enableCors({
         origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,

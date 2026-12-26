@@ -58,6 +58,10 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
   app.setGlobalPrefix("api", { exclude: ["health"] });
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
 
+  // Whose address a request came from: only as many forwarded hops as the
+  // deployment vouches for, or a caller could name any address it liked.
+  if (config.safety.trustProxyHops > 0) app.set("trust proxy", config.safety.trustProxyHops);
+
   // The refresh token travels as an httpOnly cookie, so it must be parsed
   // before any handler reads it.
   app.use(cookieParser());

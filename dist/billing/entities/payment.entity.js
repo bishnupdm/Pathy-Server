@@ -28,6 +28,10 @@ let Payment = class Payment extends BaseEntity {
     paidAt;
     createdBy;
     createdByUser;
+    voidReason;
+    voidedAt;
+    voidedBy;
+    voidedByUser;
     templateVersionId;
 };
 __decorate([
@@ -93,6 +97,23 @@ __decorate([
     JoinColumn({ name: "created_by" }),
     __metadata("design:type", Object)
 ], Payment.prototype, "createdByUser", void 0);
+__decorate([
+    Column({ name: "void_reason", type: "varchar", length: 300, nullable: true }),
+    __metadata("design:type", Object)
+], Payment.prototype, "voidReason", void 0);
+__decorate([
+    Column({ name: "voided_at", type: "timestamptz", nullable: true }),
+    __metadata("design:type", Object)
+], Payment.prototype, "voidedAt", void 0);
+__decorate([
+    Column({ name: "voided_by", type: "uuid", nullable: true }),
+    __metadata("design:type", Object)
+], Payment.prototype, "voidedBy", void 0);
+__decorate([
+    ManyToOne(() => User, { onDelete: "RESTRICT", nullable: true }),
+    JoinColumn({ name: "voided_by" }),
+    __metadata("design:type", Object)
+], Payment.prototype, "voidedByUser", void 0);
 __decorate([
     Column({ name: "template_version_id", type: "uuid", nullable: true }),
     __metadata("design:type", Object)

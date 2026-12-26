@@ -108,6 +108,23 @@ export class Payment extends BaseEntity {
   createdByUser!: User | null;
 
   /**
+   * Why it was cancelled, when, and by whom. Null on one that stands, and on
+   * the few cancelled before the reason was asked for.
+   */
+  @Column({ name: "void_reason", type: "varchar", length: 300, nullable: true })
+  voidReason!: string | null;
+
+  @Column({ name: "voided_at", type: "timestamptz", nullable: true })
+  voidedAt!: Date | null;
+
+  @Column({ name: "voided_by", type: "uuid", nullable: true })
+  voidedBy!: string | null;
+
+  @ManyToOne(() => User, { onDelete: "RESTRICT", nullable: true })
+  @JoinColumn({ name: "voided_by" })
+  voidedByUser!: User | null;
+
+  /**
    * The document template version this was issued under
    * (docs/UI_IMPLEMENTATION_PLAN.md §AD.3).
    *

@@ -7,11 +7,12 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { IsEmail, IsString, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from "class-validator";
 import { Transform } from "class-transformer";
 export class LoginDto {
     email;
     password;
+    code;
 }
 __decorate([
     IsEmail({}, { message: "email must be a valid email address" }),
@@ -25,4 +26,10 @@ __decorate([
     MaxLength(256),
     __metadata("design:type", String)
 ], LoginDto.prototype, "password", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(40),
+    __metadata("design:type", String)
+], LoginDto.prototype, "code", void 0);
 //# sourceMappingURL=login.dto.js.map

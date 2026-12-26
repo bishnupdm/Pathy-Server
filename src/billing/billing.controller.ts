@@ -25,6 +25,7 @@ import {
   CreatePaymentDto,
   InvoiceQueryDto,
   PaymentQueryDto,
+  VoidPaymentDto,
 } from "./dto/billing.dto.js";
 
 /**
@@ -218,8 +219,12 @@ export class PaymentsController {
   @RequirePermissions("payment:refund")
   @Post(":id/void")
   @HttpCode(HttpStatus.OK)
-  void(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
-    return this.billing.voidPayment(tenant, id);
+  void(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: VoidPaymentDto,
+  ) {
+    return this.billing.voidPayment(tenant, id, dto.reason);
   }
 
   /**

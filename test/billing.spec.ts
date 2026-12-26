@@ -672,6 +672,7 @@ describe("billing", () => {
       await request(httpServer(app))
         .post(`/api/v1/payments/${payment.id}/void`)
         .set(auth(token))
+        .send({ reason: "Entered twice" })
         .expect(200);
 
       const response = await request(httpServer(app))
@@ -691,6 +692,21 @@ describe("billing", () => {
       const rows = dataOf<PaymentRow[]>(history);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.status).toBe("VOIDED");
+      expect(rows[0]).toMatchObject({
+        voidReason: "Entered twice",
+        voidedByUser: { name: expect.any(String) as string },
+      });
+      expect(JSON.stringify(rows)).not.toContain("scrypt");
+    });
+
+    it("refuses to void a payment without a reason", async () => {
+      const payment = await pay({ invoiceId: invoice.id, amount: "300.00", method: "CASH" });
+
+      await request(httpServer(app))
+        .post(`/api/v1/payments/${payment.id}/void`)
+        .set(auth(token))
+        .send({ reason: "  " })
+        .expect(400);
     });
 
     it("voiding is idempotent", async () => {
@@ -699,10 +715,12 @@ describe("billing", () => {
       await request(httpServer(app))
         .post(`/api/v1/payments/${payment.id}/void`)
         .set(auth(token))
+        .send({ reason: "Entered twice" })
         .expect(200);
       await request(httpServer(app))
         .post(`/api/v1/payments/${payment.id}/void`)
         .set(auth(token))
+        .send({ reason: "Entered twice" })
         .expect(200);
 
       const response = await request(httpServer(app))
@@ -951,6 +969,7 @@ describe("billing", () => {
       await request(httpServer(app))
         .post(`/api/v1/payments/${payment.id}/void`)
         .set(auth(t))
+        .send({ reason: "Entered twice" })
         .expect(403);
     });
 

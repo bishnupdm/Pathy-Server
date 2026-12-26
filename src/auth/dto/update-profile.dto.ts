@@ -7,8 +7,8 @@ import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from "class-valid
  * Three fields, and the absent ones are the point. **Their role is not
  * here** — access is granted by an administrator and `RolesService` is the
  * only thing that writes it — and neither is their status, their branches or
- * their password: the first three are somebody else's to decide, and there
- * is still no password route at all.
+ * their password: the first three are somebody else's to decide, and a
+ * password has its own route, which asks for the current one (§9.1).
  *
  * Every field is optional and only what the request names is written, the
  * rule `MembersService.update` and `BrandingService.update` both follow.

@@ -156,7 +156,7 @@ describe("business figures", () => {
   it("adds up the day the same way on every page", async () => {
     const paid = await makeCase({ doctorId: doctor.id, bill: true, pay: "600.10" });
     const voided = await makeCase({ bill: true, pay: "50.00" });
-    await post(`payments/${voided.payment?.id ?? ""}/void`);
+    await post(`payments/${voided.payment?.id ?? ""}/void`, { reason: "Entered twice" });
     await makeCase();
     const gone = await makeCase({ bill: true });
     await post(`invoices/${gone.invoice?.id ?? ""}/cancel`);
