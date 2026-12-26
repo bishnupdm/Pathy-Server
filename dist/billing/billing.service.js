@@ -12,18 +12,13 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { DataSource } from "typeorm";
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { phoneDigits } from "../common/http/phone-digits.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { Invoice } from "./entities/invoice.entity.js";
 import { Payment } from "./entities/payment.entity.js";
-function phoneDigits(search) {
-    if (!/^[\d\s+()-]+$/.test(search))
-        return null;
-    const digits = search.replace(/\D/g, "");
-    return digits.length >= 4 ? digits.slice(-10) : null;
-}
 const OUTSTANDING = ["ISSUED", "PARTIALLY_PAID"];
 let BillingService = class BillingService {
     repositories;

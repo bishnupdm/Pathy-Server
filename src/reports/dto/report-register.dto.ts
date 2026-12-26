@@ -30,7 +30,7 @@ import type { OrderPriority } from "../../database/entities/status.js";
  *   carrying one, and the order is not finished.
  * - `FINAL` — every live test line is reported, or a report has been
  *   generated. Ready to go out, not yet gone.
- * - `SIGNED_OFF` — a report has been released. The patient has it.
+ * - `SIGNED_OFF` — a report has been released. It may still need sending.
  * - `AMENDED` — released, then superseded by a newer version that has not
  *   been released. **Its own stage rather than a flag on `SIGNED_OFF`**,
  *   for the reason the reports screen already gives `AMENDED` the rejected
@@ -46,9 +46,17 @@ export type RegisterStage = (typeof REGISTER_STAGES)[number];
  * list screen — the same choice `WorklistService` makes and for the same
  * reason. A register is read to find what has been waiting longest, not to
  * admire the most recent registration.
+ *
+ * `URGENT` is oldest first with STAT and then urgent registrations above the
+ * rest. A released report is no longer waiting, so its priority stops
+ * counting. The screen asks for this one.
  */
-export const REGISTER_SORTS = ["OLDEST", "NEWEST"] as const;
+export const REGISTER_SORTS = ["OLDEST", "NEWEST", "URGENT"] as const;
 export type RegisterSort = (typeof REGISTER_SORTS)[number];
+
+/** `UNSENT`: released, and the current version has not been sent. */
+export const REGISTER_DELIVERIES = ["UNSENT"] as const;
+export type RegisterDelivery = (typeof REGISTER_DELIVERIES)[number];
 
 /**
  * What the register is asked for.
@@ -79,6 +87,8 @@ export class ReportRegisterQueryDto extends PaginationQueryDto {
 
   @IsOptional() @IsUUID("4") doctorId?: string;
 
+  @IsOptional() @IsIn([...REGISTER_DELIVERIES]) delivery?: RegisterDelivery;
+
   @IsOptional() @IsIn([...REGISTER_SORTS]) sort?: RegisterSort;
 }
 
@@ -98,6 +108,7 @@ export class ReportRegisterSummaryQueryDto {
   @IsOptional() @IsDateString({ strict: true }) to?: string;
   @IsOptional() @IsUUID("4") doctorId?: string;
   @IsOptional() @IsIn([...ORDER_PRIORITIES]) priority?: OrderPriority;
+  @IsOptional() @IsIn([...REGISTER_DELIVERIES]) delivery?: RegisterDelivery;
 
   /**
    * Narrowed by the same search the list is narrowed by, and by every

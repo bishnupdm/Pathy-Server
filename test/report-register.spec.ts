@@ -505,6 +505,29 @@ describe("report register", () => {
       expect((await register({ search: "Nobody" })).meta?.total).toBe(0);
     });
 
+    it("finds a patient by full name and by a formatted phone number", async () => {
+      await order([liver.id]);
+
+      for (const search of ["Diya Sharma", "diya  sharma", "+91 98765 43210"]) {
+        expect((await register({ search })).meta?.total).toBe(1);
+        expect((await summary({ search })).total).toBe(1);
+      }
+      expect((await register({ search: "Diya Rao" })).meta?.total).toBe(0);
+    });
+
+    it("puts STAT and then urgent first when asked, oldest first within each", async () => {
+      const routine = await order([liver.id]);
+      const urgent = await order([liver.id], "URGENT");
+      const stat = await order([liver.id], "STAT");
+      const later = await order([liver.id]);
+
+      const { data } = await register({ sort: "URGENT" });
+      expect(data.map((row) => row.orderId)).toEqual([stat.id, urgent.id, routine.id, later.id]);
+
+      // Unchanged where nothing is asked for.
+      expect((await register()).data[0]?.orderId).toBe(routine.id);
+    });
+
     it("reports no delivery denominator before anything is released", async () => {
       await order([liver.id]);
 
@@ -612,6 +635,8 @@ describe("report register", () => {
       // Generated is not sent: `delivered` is keyed on the current version
       // having actually gone out.
       expect(data[0]?.report?.delivered).toBe(false);
+      // Nor is it waiting to be sent: it has to be released first.
+      expect((await register({ delivery: "UNSENT" })).meta?.total).toBe(0);
     });
 
     it("becomes SIGNED_OFF when the report is released", async () => {
@@ -627,6 +652,11 @@ describe("report register", () => {
 
       expect(stageOf(data, placed.id)).toBe("SIGNED_OFF");
       expect((await summary()).released).toBe(1);
+
+      // Released and not sent, which is one filter on both endpoints.
+      expect((await register({ delivery: "UNSENT" })).meta?.total).toBe(1);
+      expect((await summary({ delivery: "UNSENT" })).total).toBe(1);
+      expect((await register({ delivery: "UNSENT" })).data[0]?.orderId).toBe(placed.id);
     });
 
     it("becomes AMENDED — never SIGNED_OFF — once a released report is superseded", async () => {

@@ -3,6 +3,7 @@ import type { SelectQueryBuilder } from "typeorm";
 
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
+import { phoneDigits } from "../common/http/phone-digits.js";
 import type {
   OrderPriority,
   OrderStatus,
@@ -117,6 +118,16 @@ const DELIVERED = `EXISTS (
      AND d."tenant_id" = "report"."tenant_id"
      AND d."status" = 'SENT'
 )`;
+
+/** STAT, then urgent, then the rest. A released report is no longer waiting. */
+const URGENCY = `
+  CASE
+    WHEN "report"."status" = 'RELEASED' THEN 2
+    WHEN "order"."priority" = 'STAT' THEN 0
+    WHEN "order"."priority" = 'URGENT' THEN 1
+    ELSE 2
+  END
+`;
 
 /** One registration, as the register reads it. */
 export interface RegisterRow {
@@ -301,7 +312,7 @@ export class ReportRegisterService {
 
     const direction = query.sort === "NEWEST" ? "DESC" : "ASC";
 
-    const raw = await this.scoped(context, branchIds, query)
+    const listing = this.scoped(context, branchIds, query)
       .select(`"order"."id"`, "order_id")
       .addSelect(`"order"."order_number"`, "order_number")
       .addSelect(`"order"."created_at"`, "registered_at")
@@ -328,8 +339,12 @@ export class ReportRegisterService {
       .addSelect(`"report"."status"`, "report_status")
       .addSelect(`"version"."version_number"`, "version_number")
       .addSelect(`"report"."released_at"`, "released_at")
-      .addSelect(DELIVERED, "delivered")
-      .orderBy(`"order"."created_at"`, direction)
+      .addSelect(DELIVERED, "delivered");
+
+    if (query.sort === "URGENT") listing.orderBy(URGENCY, "ASC");
+
+    const raw = await listing
+      .addOrderBy(`"order"."created_at"`, direction)
       // Orders written in one transaction share `created_at` to the
       // microsecond, so the id breaks the tie and keeps the order stable
       // between requests — without it a row can appear on two pages.
@@ -471,15 +486,23 @@ export class ReportRegisterService {
     if (query.stage && query.stage !== "ALL") {
       builder.andWhere(`${STAGE} = :stage`, { stage: query.stage });
     }
+    if (query.delivery === "UNSENT") {
+      builder.andWhere(`"report"."status" = 'RELEASED' AND NOT ${DELIVERED}`);
+    }
     if (query.search) {
+      const phone = phoneDigits(query.search);
       builder.andWhere(
         `("order"."order_number" ILIKE :search` +
           ` OR "patient"."patient_code" ILIKE :search` +
           ` OR "patient"."first_name" ILIKE :search` +
           ` OR "patient"."last_name" ILIKE :search` +
-          ` OR "patient"."phone" ILIKE :search` +
+          ` OR ("patient"."first_name" || ' ' || coalesce("patient"."last_name", '')) ILIKE :search` +
+          (phone ? ` OR regexp_replace("patient"."phone", '\\D', '', 'g') LIKE :phone` : "") +
           ` OR "report"."report_number" ILIKE :search)`,
-        { search: `%${query.search}%` },
+        {
+          search: `%${query.search.trim().replace(/\s+/g, " ")}%`,
+          ...(phone ? { phone: `%${phone}%` } : {}),
+        },
       );
     }
 
