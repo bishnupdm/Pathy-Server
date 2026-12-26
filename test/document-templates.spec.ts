@@ -11,6 +11,13 @@ import { PasswordService } from "../src/auth/password.service.js";
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
 import { DocumentChromeService } from "../src/documents/document-chrome.service.js";
+import {
+  chromeCss,
+  chromeFooterHtml,
+  chromeFrameOpen,
+  chromeHeaderHtml,
+  pdfOptionsFor,
+} from "../src/documents/document-chrome.html.js";
 import { probeImage } from "../src/files/image-probe.js";
 import { createTestingApp, dataOf, httpServer, seedTenant, truncateAll } from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
@@ -28,6 +35,9 @@ interface TemplateRow {
   headerMode: string;
   headerFileId: string | null;
   headerHeightMm: number;
+  footerHeightMm: number;
+  letterheadTopMm: number;
+  letterheadBottomMm: number;
   footerMode: string;
   footerAccreditationText: string | null;
   showReferenceRanges: boolean;
@@ -46,7 +56,7 @@ interface BrandingRow {
 interface ChromeRow {
   theme: string;
   pageImage: string | null;
-  page: { size: string; marginTopMm: number };
+  page: { size: string; marginTopMm: number; marginBottomMm: number };
   palette: { primary: string; secondary: string; text: string; accent: string };
   fontStack: string;
   header: {
@@ -878,6 +888,48 @@ describe("document templates", () => {
       expect(chosen.palette.primary).toBe("#201a2e");
     });
 
+    it.each([
+      ["BOLD", "#1d3557"],
+      ["ELEGANT", "#5a1e3c"],
+    ])("draws %s with its own ink and every contact detail", async (theme, primary) => {
+      const save = (path: string, body: object) =>
+        request(httpServer(app)).put(`/api/v1/${path}`).set(auth(token)).send(body).expect(200);
+      await save("branding", {
+        name: "Alpha <Labs>",
+        phone: "+91 1",
+        address: "12 Lake Road",
+        registrationNumber: "CIN-1",
+      });
+      await save("document-templates/REPORT", { theme, footerThankYouText: "Thank you" });
+
+      const chrome = await chromes.forBranch(alpha.context, alpha.branch.id, "REPORT");
+      expect(chrome.palette.primary).toBe(primary);
+
+      const header = chromeHeaderHtml(chrome);
+      expect(header).toContain("Alpha &lt;Labs&gt;");
+      for (const printed of ["+91 1", "12 Lake Road", "Reg. CIN-1", primary]) {
+        expect(header).toContain(printed);
+      }
+      expect(chromeFooterHtml(chrome)).toContain("Thank you");
+    });
+
+    it("holds a repeated header clear of every page with the frame, not a margin", async () => {
+      // A fixed band pushed into an @page margin prints across the foot of
+      // the page before, which is what every built report did.
+      const chrome = await chromes.forBranch(alpha.context, alpha.branch.id, "REPORT");
+      const css = chromeCss(chrome);
+      expect(css).toMatch(/margin: 0\s*;/);
+      expect(css).not.toMatch(/(top|bottom): -/);
+      expect(chromeFrameOpen(chrome)).toContain("<thead>");
+
+      // A transformed path is dropped from the second page on.
+      expect(chromeHeaderHtml(chrome) + chromeFooterHtml(chrome)).not.toContain("transform=");
+
+      const once = await chromes.forBranch(alpha.context, alpha.branch.id, "RECEIPT");
+      expect(chromeFrameOpen(once)).toBe("");
+      expect(chromeCss(once)).not.toContain("position: fixed; left");
+    });
+
     it("keeps CLASSIC on the ink it always had, so configuring nothing stays a no-op", async () => {
       await request(httpServer(app))
         .put("/api/v1/document-templates/REPORT")
@@ -979,7 +1031,7 @@ describe("document templates", () => {
       expect(JSON.stringify(response.body)).toContain("not an A4 page");
     });
 
-    it("draws no band, and still keeps their heights clear", async () => {
+    it("draws no band, and keeps the letterhead's own space clear", async () => {
       await request(httpServer(app))
         .post("/api/v1/document-templates/REPORT/image?band=PAGE")
         .set(auth(token))
@@ -988,12 +1040,82 @@ describe("document templates", () => {
 
       const chrome = await chromeFor("REPORT");
 
-      // The artwork carries its own head and foot. The heights survive so
-      // body text cannot run over them — which is the whole of what a
-      // letterhead screen's "header height" means.
+      // Measured from the paper's edge, so no margin is added on top.
       expect(chrome.pageImage).toMatch(/^data:image\/png;base64,/);
-      expect(chrome.header?.heightMm).toBe(38);
-      expect(chrome.footer?.heightMm).toBe(26);
+      expect(chrome.header?.heightMm).toBe(50);
+      expect(chrome.footer?.heightMm).toBe(38);
+      expect(chrome.page).toMatchObject({ marginTopMm: 0, marginBottomMm: 0 });
+    });
+
+    it("keeps the letterhead's space and the design's heights apart", async () => {
+      await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+        .expect(200);
+      await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ letterheadTopMm: 90, letterheadBottomMm: 20, footerMode: "NONE" })
+        .expect(200);
+
+      // The clear space holds even where the design has no footer.
+      const letterhead = await chromeFor("REPORT");
+      expect(letterhead.header?.heightMm).toBe(90);
+      expect(letterhead.footer?.heightMm).toBe(20);
+
+      await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ headerMode: "BUILT", footerMode: "BUILT", headerHeightMm: 41 })
+        .expect(200);
+
+      const design = await chromeFor("REPORT");
+      expect(design.header?.heightMm).toBe(41);
+      expect(design.footer?.heightMm).toBe(26);
+      expect(design.page.marginTopMm).toBe(12);
+      expect(await templateOf("REPORT")).toMatchObject({
+        letterheadTopMm: 90,
+        letterheadBottomMm: 20,
+      });
+    });
+
+    it("goes back to the header there was before the letterhead", async () => {
+      await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ headerMode: "NONE" })
+        .expect(200);
+      await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+        .expect(200);
+
+      const cleared = dataOf<TemplateRow>(
+        await request(httpServer(app))
+          .delete("/api/v1/document-templates/REPORT/image?band=PAGE")
+          .set(auth(token))
+          .expect(200),
+      );
+      expect(cleared.headerMode).toBe("NONE");
+    });
+
+    it("numbers the pages above the letterhead's foot, except on older versions", async () => {
+      await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/image?band=PAGE")
+        .set(auth(token))
+        .attach("file", PNG_A4, { filename: "page.png", contentType: "image/png" })
+        .expect(200);
+
+      const chrome = await chromes.forBranch(alpha.context, alpha.branch.id, "REPORT");
+      expect(pdfOptionsFor(chrome).pageNumbers).toMatchObject({ bottomMm: 38 });
+
+      const { footer } = chrome;
+      if (footer === null) throw new Error("The letterhead has no foot.");
+      const { numbersOnLetterhead, ...before } = footer;
+      expect(numbersOnLetterhead).toBe(true);
+      expect(pdfOptionsFor({ ...chrome, footer: before })).toEqual({});
     });
 
     it("gives the bands back when the mode is switched away", async () => {

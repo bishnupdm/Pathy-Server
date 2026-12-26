@@ -18,6 +18,8 @@ import {
   curveInk,
   withAlpha,
 } from "./curve-theme.js";
+import { footerDesign, headerDesign, isDesign } from "./designs.js";
+import type { Css, Design } from "./designs.js";
 import type { Alignment, ImageFit } from "./document-types.js";
 import type { ChromeFooter, ChromeHeader, DocumentChrome } from "./document-chrome.js";
 
@@ -33,11 +35,12 @@ import type { ChromeFooter, ChromeHeader, DocumentChrome } from "./document-chro
  *
  * ## How a band repeats
  *
- * A repeating header is `position: fixed` and sits in the page's **top
- * margin**, which `pageCss` has already widened by the band's height. A
- * printing engine paints a fixed element once per page, and the widened
- * margin is what guarantees body text can never run underneath it — the
- * two have to move together, which is why one function emits both.
+ * A repeating band is `position: fixed`, which a printing engine paints
+ * once per page, and `.doc-frame` keeps the body clear of it on each one.
+ * The page itself has **no margin**: Chromium places a fixed element inside
+ * the page's content box, so a band pushed up into an `@page` margin leaves
+ * page one and lands across the foot of the page before
+ * (docs/UI_IMPLEMENTATION_PLAN.md §AF.3).
  *
  * A band that does not repeat is an ordinary block at the top of the body:
  * no reserved margin, no fixed positioning, page one only. That is the
@@ -54,6 +57,9 @@ import type { ChromeFooter, ChromeHeader, DocumentChrome } from "./document-chro
 
 /** The strip left at the foot of the page for "Page 1 of 3". */
 export const PAGE_NUMBER_STRIP_MM = 7;
+
+/** Between a repeated head and the first line of a page that carries on. */
+const CONTINUATION_GAP_MM = 3;
 
 /**
  * Every interpolation goes through this, without exception.
@@ -111,6 +117,18 @@ export function pageMargins(chrome: DocumentChrome): {
 }
 
 /**
+ * Whether the page gives up its margins and `.doc-frame` holds the space.
+ *
+ * True for page artwork, which has to reach the paper's edge, and for any
+ * band painted on every page.
+ */
+function framed(chrome: DocumentChrome): boolean {
+  return (
+    chrome.pageImage !== null || chrome.header?.repeat === true || chrome.footer?.repeat === true
+  );
+}
+
+/**
  * What the renderer needs that the document cannot say.
  *
  * Here rather than in each caller because every document that prints under
@@ -120,18 +138,21 @@ export function pageMargins(chrome: DocumentChrome): {
 export function pdfOptionsFor(chrome: DocumentChrome): PdfRenderOptions {
   if (chrome.footer === null || !chrome.footer.showPageNumbers) return {};
   /*
-   * A whole-page letterhead sets the page margins to zero, and the
-   * engine's own footer template is drawn **into** a margin — with none
-   * there is nowhere to put it. So a full-bleed document carries no page
-   * number rather than one painted over the artwork.
+   * A letterhead has no page margin, so the number is lifted above the
+   * artwork's foot, into the strip the frame keeps clear for it. A version
+   * stored before this could be done goes on printing none.
    */
-  if (chrome.pageImage !== null) return {};
+  const whole = chrome.pageImage !== null;
+  if (whole && chrome.footer.numbersOnLetterhead !== true) return {};
+
+  const margins = pageMargins(chrome);
 
   return {
     pageNumbers: {
       fontStack: chrome.fontStack,
       color: chrome.palette.secondary,
-      insetMm: pageMargins(chrome).left,
+      insetMm: margins.left,
+      ...(whole ? { bottomMm: margins.bottom - PAGE_NUMBER_STRIP_MM } : {}),
     },
   };
 }
@@ -146,7 +167,8 @@ export function pdfOptionsFor(chrome: DocumentChrome): PdfRenderOptions {
 export function chromeCss(chrome: DocumentChrome): string {
   const margins = pageMargins(chrome);
   const { header, footer, palette } = chrome;
-  const whole = chrome.pageImage !== null;
+  const frame = framed(chrome);
+  const gap = chrome.pageImage === null && header?.repeat === true ? CONTINUATION_GAP_MM : 0;
 
   const numbers = footer !== null && footer.showPageNumbers ? PAGE_NUMBER_STRIP_MM : 0;
 
@@ -154,17 +176,17 @@ export function chromeCss(chrome: DocumentChrome): string {
   @page {
     size: ${chrome.page.size} portrait;
     /*
-     * A whole-page letterhead takes the page margins to **zero**.
+     * Anything painted on every page takes the page margins to **zero**.
      *
-     * Measured: with any @page margin, Chromium clips a position:fixed
-     * element to the page's content box, so artwork can never
-     * reach the paper's edge. With no margin it bleeds correctly — and
-     * nothing is left to keep the body out of the artwork's own head and
-     * foot, which is what .doc-frame below is for
+     * Measured: with any @page margin, Chromium keeps a position:fixed
+     * element inside the page's content box, so artwork can never reach
+     * the paper's edge and a band can never sit in the margin. With no
+     * margin both are where they are put — and nothing is left to keep the
+     * body clear of them, which is what .doc-frame below is for
      * (docs/UI_IMPLEMENTATION_PLAN.md §AF.2).
      */
     margin: ${
-      whole
+      frame
         ? "0"
         : `${mm(margins.top)} ${mm(margins.right)} ${mm(margins.bottom)} ${mm(margins.left)}`
     };
@@ -189,7 +211,7 @@ export function chromeCss(chrome: DocumentChrome): string {
   }
   .doc-band, main, section, header, footer, table { position: relative; z-index: 1; }
 ${
-  !whole
+  !frame
     ? ""
     : `  /*
    * The frame that reserves a zone on **every** page.
@@ -197,16 +219,17 @@ ${
    * A printing engine repeats thead and tfoot on each page it
    * breaks across, so two spacer rows hold the head and the foot clear
    * without anything here having to know how many pages there are or
-   * where the breaks fall. That is what replaces the page margins the
-   * full-bleed artwork had to give up.
+   * where the breaks fall. That is what replaces the page margins.
    */
   .doc-frame { width: 100%; border-collapse: collapse; position: relative; z-index: 1; }
-  .doc-frame > thead > tr > td { height: ${mm(margins.top)}; padding: 0; }
+  .doc-frame > thead > tr > td { height: ${mm(margins.top + gap)}; padding: 0; }
+  /* The first page has the document's own space under its head. */
+  .doc-frame-start { margin-bottom: ${mm(-gap)}; }
   .doc-frame > tfoot > tr > td { height: ${mm(margins.bottom)}; padding: 0; }
   .doc-frame-body { padding: 0 ${mm(margins.right)} 0 ${mm(margins.left)}; vertical-align: top; }`
 }
 ${chrome.theme === "CURVE" ? curveCss(chrome) : ""}
-  .doc-band { box-sizing: border-box; width: 100%; overflow: hidden; }
+  .doc-band { box-sizing: border-box; width: 100%; overflow: hidden; break-inside: avoid; }
   .doc-page-image {
     position: fixed;
     top: 0;
@@ -224,7 +247,7 @@ ${
     ? ""
     : `  .doc-header {
     height: ${mm(header.heightMm)};
-    ${header.repeat ? `position: fixed; top: ${mm(-header.heightMm)}; left: 0; right: 0;` : `margin-bottom: 3mm;`}
+    ${header.repeat ? `${fixedAcross(chrome)} top: ${mm(chrome.page.marginTopMm)};` : `margin-bottom: 3mm;`}
     ${header.rule ? `border-bottom: 0.5mm solid var(--doc-primary);` : ""}
     display: flex;
     align-items: center;
@@ -244,7 +267,7 @@ ${
     ? ""
     : `  .doc-footer {
     height: ${mm(footer.heightMm)};
-    ${footer.repeat ? `position: fixed; bottom: ${mm(-(footer.heightMm + numbers))}; left: 0; right: 0;` : `margin-top: 4mm;`}
+    ${footer.repeat ? `${fixedAcross(chrome)} bottom: ${mm(chrome.page.marginBottomMm + numbers)};` : `margin-top: 4mm;`}
     ${footer.rule ? `border-top: 0.3mm solid var(--doc-rule);` : ""}
     display: flex;
     flex-direction: column;
@@ -261,6 +284,12 @@ ${
   .doc-footer .doc-disclaimer { font-size: 7pt; font-style: italic; }`
 }
 `;
+}
+
+/** On every page, between the side margins the page no longer has. */
+function fixedAcross(chrome: DocumentChrome): string {
+  const { marginLeftMm, marginRightMm } = chrome.page;
+  return `position: fixed; left: ${mm(marginLeftMm)}; right: ${mm(marginRightMm)}; width: auto;`;
 }
 
 /** The head, or nothing when the document has none. */
@@ -290,6 +319,7 @@ export function chromeHeaderHtml(chrome: DocumentChrome): string {
 </div>`;
 
   if (header.theme === "CURVE") return curveHeaderHtml(chrome, header);
+  if (isDesign(header.theme)) return designHeaderHtml(chrome, header, header.theme);
 
   const marks = [header.logo, header.secondaryLogo]
     .filter((mark): mark is string => mark !== null)
@@ -321,6 +351,7 @@ export function chromeFooterHtml(chrome: DocumentChrome): string {
   }
 
   if (footer.theme === "CURVE") return curveFooterHtml(chrome, footer);
+  if (isDesign(footer.theme)) return designFooterHtml(chrome, footer, footer.theme);
 
   // Nothing is inferred. An empty footer is the correct rendering for a
   // laboratory that has configured no claims — never a seeded one.
@@ -385,7 +416,7 @@ ${
     background: ${chrome.palette.accent};
     z-index: 2;
   }
-  .curve-mark { max-height: ${(header.heightMm * 0.6).toFixed(1)}mm; width: auto; flex: none; }
+  .curve-header .curve-mark { height: auto; max-height: ${(header.heightMm * 0.6).toFixed(1)}mm; width: auto; flex: none; }
   .curve-title { font-size: ${(header.heightMm * 0.46).toFixed(1)}pt; }`
 }
   .curve-identity {
@@ -480,6 +511,91 @@ ${
 `;
 }
 
+// -------------------------------------------------------- bold and elegant
+
+/**
+ * `BOLD` and `ELEGANT`: one structure, told apart by `designs.ts`.
+ * `design-bands.tsx` writes the same elements in the same order.
+ */
+function designHeaderHtml(chrome: DocumentChrome, header: ChromeHeader, design: Design): string {
+  const look = headerDesign(design, header.heightMm, chrome.palette);
+
+  const marks = [header.logo, header.secondaryLogo]
+    .filter((mark): mark is string => mark !== null)
+    .map(
+      (mark) =>
+        `<span ${css(look.tile)}><img src="${escapeHtml(mark)}" alt="" ${css(look.mark)} /></span>`,
+    )
+    .join("");
+
+  const rows = contactRows(header)
+    .map(
+      (row) => `<li ${css(look.row)}>
+    ${discIcon(CONTACT_GLYPHS[row.glyph], look.disc, look.glyph, css(look.icon))}
+    <span>${escapeHtml(row.value)}</span>
+  </li>`,
+    )
+    .join("");
+
+  return `<header class="doc-band doc-header" ${css(look.band)}>
+  <div ${css(look.identity)}>
+    ${marks === "" ? "" : `<div style="display:flex;align-items:center;gap:2mm;">${marks}</div>`}
+    <div ${css(look.names)}>
+      <p ${css(look.name)}>${escapeHtml(header.name)}</p>
+      ${header.tagline === null ? "" : `<p ${css(look.tagline)}>${escapeHtml(header.tagline)}</p>`}
+      ${
+        header.registrationNumber === null
+          ? ""
+          : `<p ${css(look.registration)}>Reg. ${escapeHtml(header.registrationNumber)}</p>`
+      }
+    </div>
+  </div>
+  ${rows === "" ? "" : `<ul ${css(look.contact)}>${rows}</ul>`}
+  ${look.rules.map((rule) => `<span ${css(rule)}></span>`).join("")}
+</header>`;
+}
+
+function designFooterHtml(chrome: DocumentChrome, footer: ChromeFooter, design: Design): string {
+  const look = footerDesign(design, chrome.palette);
+
+  // Only what the laboratory wrote, as in every design.
+  const claims = footer.lines
+    .map(
+      (line, index) =>
+        `<li ${css(index === 0 ? look.claim : { ...look.claim, ...look.divider })}>${escapeHtml(line)}</li>`,
+    )
+    .join("");
+
+  return `<footer class="doc-band doc-footer" ${css(look.band)}>
+  ${look.rules.map((rule) => `<span ${css(rule)}></span>`).join("")}
+  ${claims === "" ? "" : `<ul ${css(look.claims)}>${claims}</ul>`}
+  ${footer.contact.length === 0 ? "" : `<p ${css(look.contact)}>${footer.contact.map(escapeHtml).join(" · ")}</p>`}
+  ${footer.disclaimer === null ? "" : `<p ${css(look.note)}>${escapeHtml(oneLine(footer.disclaimer))}</p>`}
+</footer>`;
+}
+
+/**
+ * A white-on-colour icon, or whatever ink reads on the disc.
+ *
+ * The disc is drawn around the icon at the icon's own size, so nothing is
+ * moved or scaled: Chromium drops a transformed path from the second page on
+ * when the band holding it repeats, and the disc came out blank.
+ */
+function discIcon(path: string, disc: string, glyph: string, attributes: string): string {
+  return `<svg viewBox="-5.143 -5.143 34.286 34.286" aria-hidden="true" ${attributes}>
+      <circle cx="12" cy="12" r="17.143" fill="${escapeHtml(disc)}" />
+      <path d="${path}" fill="${glyph}" />
+    </svg>`;
+}
+
+/** A style attribute. The values are this software's and a checked colour. */
+function css(style: Css): string {
+  const body = Object.entries(style)
+    .map(([key, value]) => `${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}:${value}`)
+    .join(";");
+  return `style="${escapeHtml(body)}"`;
+}
+
 // ------------------------------------------------------------ curve theme
 
 /**
@@ -507,10 +623,7 @@ function curveHeaderHtml(chrome: DocumentChrome, header: ChromeHeader): string {
   const contact = rows
     .map(
       (row) => `<li>
-    <svg class="curve-glyph" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="12" fill="${escapeHtml(ink.disc)}" />
-      <path d="${CONTACT_GLYPHS[row.glyph]}" fill="#ffffff" transform="translate(3.6 3.6) scale(0.7)" />
-    </svg>
+    ${discIcon(CONTACT_GLYPHS[row.glyph], ink.disc, "#ffffff", 'class="curve-glyph"')}
     <span>${escapeHtml(row.value)}</span>
   </li>`,
     )
@@ -552,10 +665,7 @@ function curveFooterHtml(chrome: DocumentChrome, footer: ChromeFooter): string {
   const marks = strip
     .map(
       (badge) => `<li>
-    <svg class="curve-glyph" viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="12" r="12" fill="${escapeHtml(ink.disc)}" />
-      <path d="${BADGE_PATHS[badge.glyph]}" fill="#ffffff" transform="translate(3.6 3.6) scale(0.7)" />
-    </svg>
+    ${discIcon(BADGE_PATHS[badge.glyph], ink.disc, "#ffffff", 'class="curve-glyph"')}
     <span>
       <b>${escapeHtml(badge.lines[0])}</b>
       ${badge.lines[1] === "" ? "" : `<i>${escapeHtml(badge.lines[1])}</i>`}
@@ -594,30 +704,30 @@ function curveFooterHtml(chrome: DocumentChrome, footer: ChromeFooter): string {
  * be worse than no watermark at all.
  */
 /**
- * The frame a whole-page letterhead needs, opened and closed around the
- * document's own body (docs/UI_IMPLEMENTATION_PLAN.md §AF.2).
+ * The frame that keeps every page's head and foot clear, opened and closed
+ * around the document's own body (docs/UI_IMPLEMENTATION_PLAN.md §AF.3).
  *
  * Two functions rather than one wrapper because each document composes
  * its own body and nothing here should have to know the shape of a
  * report, a bill or a receipt.
  *
- * Both answer with nothing when there is no page artwork, so a document
- * that calls them unconditionally is unchanged without one — which is how
- * every other chrome helper behaves.
+ * Both answer with nothing when nothing repeats, so a document that calls
+ * them unconditionally is unchanged — which is how every other chrome
+ * helper behaves.
  */
 export function chromeFrameOpen(chrome: DocumentChrome): string {
-  if (chrome.pageImage === null) return "";
+  if (!framed(chrome)) return "";
 
   // The spacer rows carry no content: their height is the whole point,
   // and `thead` / `tfoot` are what make a printing engine repeat them.
   return `<table class="doc-frame">
   <thead><tr><td></td></tr></thead>
   <tfoot><tr><td></td></tr></tfoot>
-  <tbody><tr><td class="doc-frame-body">`;
+  <tbody><tr><td class="doc-frame-body"><div class="doc-frame-start"></div>`;
 }
 
 export function chromeFrameClose(chrome: DocumentChrome): string {
-  if (chrome.pageImage === null) return "";
+  if (!framed(chrome)) return "";
   return `</td></tr></tbody></table>`;
 }
 

@@ -42,6 +42,14 @@ export const CURVE_PALETTE: ChromePalette = {
   accent: CURVE_DEFAULT_ACCENT,
 };
 
+/** What each design prints in until the laboratory chooses its own inks. */
+export const THEME_PALETTES: Record<DocumentTheme, ChromePalette> = {
+  CLASSIC: DEFAULT_PALETTE,
+  CURVE: CURVE_PALETTE,
+  BOLD: { ...DEFAULT_PALETTE, primary: "#1d3557", accent: "#f2a03d" },
+  ELEGANT: { ...DEFAULT_PALETTE, primary: "#5a1e3c", accent: "#b8935a" },
+};
+
 export const DEFAULT_FONT: DocumentFont = "HELVETICA";
 
 /** Branding as the API carries it. */
@@ -247,7 +255,7 @@ export class BrandingService {
     // The theme decides only what an *unset* colour falls back to. A
     // laboratory that has chosen its inks gets them whichever layout it
     // prints in.
-    const fallback = theme === "CURVE" ? CURVE_PALETTE : DEFAULT_PALETTE;
+    const fallback = THEME_PALETTES[theme];
 
     return {
       // Three deep, and the order is a compliance decision rather than a

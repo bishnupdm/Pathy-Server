@@ -122,6 +122,11 @@ export interface ChromeFooter extends ChromeBandBase {
   contact: readonly string[];
   showPageNumbers: boolean;
   /**
+   * Page numbers print over a full-page letterhead too. Absent from versions
+   * stored before they could, which go on printing without them.
+   */
+  numbersOnLetterhead?: boolean;
+  /**
    * The five configured lines, in print order, already filtered to the ones
    * the laboratory actually wrote. **Nothing is inferred**: an empty list
    * means a footer with no claims on it, which is the correct output for a

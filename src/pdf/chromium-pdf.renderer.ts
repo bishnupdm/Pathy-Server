@@ -178,13 +178,15 @@ function pageNumberTemplate(numbers: {
   fontStack: string;
   color: string;
   insetMm: number;
+  bottomMm?: number;
 }): string {
   const inset = numbers.insetMm.toFixed(1);
+  const bottom = ((numbers.bottomMm ?? 0) + 2.5).toFixed(1);
 
   return (
     `<div style="width:100%;height:100%;display:flex;flex-direction:column;` +
     `justify-content:flex-end;align-items:center;` +
-    `padding:0 ${inset}mm 2.5mm;box-sizing:border-box;` +
+    `padding:0 ${inset}mm ${bottom}mm;box-sizing:border-box;` +
     `font-family:${numbers.fontStack};font-size:7pt;color:${numbers.color};">` +
     `<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>` +
     `</div>`

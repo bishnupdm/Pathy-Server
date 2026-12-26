@@ -36,6 +36,8 @@ export interface PdfRenderOptions {
     color: string;
     /** Left and right insets, matching the document's own page margins. */
     insetMm: number;
+    /** Up from the paper's edge. Left out, the strip is at the very foot. */
+    bottomMm?: number;
   };
 }
 

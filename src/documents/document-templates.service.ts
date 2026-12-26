@@ -8,7 +8,7 @@ import { FilesService } from "../files/files.service.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { Branch } from "../branch/entities/branch.entity.js";
-import { BrandingService, CURVE_PALETTE, DEFAULT_PALETTE } from "./branding.service.js";
+import { BrandingService, THEME_PALETTES } from "./branding.service.js";
 import type {
   ChromeBody,
   ChromePage,
@@ -17,7 +17,13 @@ import type {
   SnapshotHeader,
 } from "./document-chrome.js";
 import type { TemplateSnapshot } from "./document-chrome.js";
-import type { DocumentFont, DocumentType, PageSize } from "./document-types.js";
+import type {
+  DesignHeaderMode,
+  DocumentFont,
+  DocumentTheme,
+  DocumentType,
+  PageSize,
+} from "./document-types.js";
 import { DocumentTemplateVersion } from "./entities/document-template-version.entity.js";
 import { FONT_STACKS } from "./document-types.js";
 import type { ContactGlyph } from "./curve-theme.js";
@@ -43,7 +49,7 @@ export interface DraftResolution {
     accreditationNumber: string | null;
     footerText: string | null;
   };
-  fallback: { CLASSIC: ChromePalette; CURVE: ChromePalette };
+  fallback: Record<DocumentTheme, ChromePalette>;
   /** What each typeface choice is drawn in. */
   fontStacks: Record<DocumentFont, string>;
 }
@@ -93,6 +99,8 @@ export interface DocumentTemplateView extends Omit<
   | "marginRightMm"
   | "marginBottomMm"
   | "marginLeftMm"
+  | "letterheadTopMm"
+  | "letterheadBottomMm"
   | "headerHeightMm"
   | "footerHeightMm"
   | "signatureHeightMm"
@@ -101,6 +109,8 @@ export interface DocumentTemplateView extends Omit<
   marginRightMm: number;
   marginBottomMm: number;
   marginLeftMm: number;
+  letterheadTopMm: number;
+  letterheadBottomMm: number;
   headerHeightMm: number;
   footerHeightMm: number;
   signatureHeightMm: number;
@@ -269,6 +279,9 @@ export class DocumentTemplatesService {
       throw this.needsImage("footer");
     }
 
+    // A caller that only names the letterhead still gets its design back later.
+    if (headerMode === "FULL_PAGE") changes.designHeaderMode ??= designUnder(template);
+
     return this.dataSource.transaction(async (manager) => {
       const templates = this.repositories.inTransaction(DocumentTemplate, context, manager);
 
@@ -367,7 +380,11 @@ export class DocumentTemplatesService {
       await templates.update(
         { id: template.id },
         slot === "PAGE"
-          ? { pageImageFileId: stored.id, headerMode: "FULL_PAGE" as const }
+          ? {
+              pageImageFileId: stored.id,
+              headerMode: "FULL_PAGE" as const,
+              designHeaderMode: designUnder(template),
+            }
           : slot === "HEADER"
             ? { headerFileId: stored.id, headerMode: "UPLOAD" as const }
             : { footerFileId: stored.id, footerMode: "UPLOAD" as const },
@@ -398,7 +415,7 @@ export class DocumentTemplatesService {
       await templates.update(
         { id: template.id },
         slot === "PAGE"
-          ? { pageImageFileId: null, headerMode: "BUILT" as const }
+          ? { pageImageFileId: null, headerMode: designUnder(template) }
           : slot === "HEADER"
             ? { headerFileId: null, headerMode: "BUILT" as const }
             : { footerFileId: null, footerMode: "BUILT" as const },
@@ -498,7 +515,7 @@ export class DocumentTemplatesService {
         accreditationNumber: branch.accreditationNumber,
         footerText: branch.reportFooter,
       },
-      fallback: { CLASSIC: DEFAULT_PALETTE, CURVE: CURVE_PALETTE },
+      fallback: THEME_PALETTES,
       fontStacks: FONT_STACKS,
     };
   }
@@ -583,7 +600,7 @@ export class DocumentTemplatesService {
     // The plain head sets the address on a line of its own, so its contact
     // line leaves it out rather than printing it twice.
     const headerRows = template.headerShowContact
-      ? rows.filter((row) => template.theme === "CURVE" || row.kind !== "PLACE")
+      ? rows.filter((row) => template.theme !== "CLASSIC" || row.kind !== "PLACE")
       : [];
 
     /*
@@ -592,9 +609,10 @@ export class DocumentTemplatesService {
      * over it would be two heads on one page.
      *
      * The bands are still **described**, because their heights are what
-     * keeps body text off the artwork's own head and foot. What changes is
-     * that nothing is painted into them; the renderers read `pageImage`
-     * for that.
+     * keeps body text off the artwork's own head and foot. The heights are
+     * the letterhead's own and run from the paper's edge, so the top and
+     * bottom margins are nothing here. Nothing is painted into the bands;
+     * the renderers read `pageImage` for that.
      */
     const fullPage = template.headerMode === "FULL_PAGE";
 
@@ -604,7 +622,7 @@ export class DocumentTemplatesService {
         : {
             mode: template.headerMode,
             theme: template.theme,
-            heightMm: Number(template.headerHeightMm),
+            heightMm: Number(fullPage ? template.letterheadTopMm : template.headerHeightMm),
             align: template.headerAlign,
             repeat: template.headerRepeat,
             rule: template.headerRule,
@@ -630,12 +648,12 @@ export class DocumentTemplatesService {
           };
 
     const footer: SnapshotFooter | null =
-      template.footerMode === "NONE"
+      template.footerMode === "NONE" && !fullPage
         ? null
         : {
             mode: template.footerMode,
             theme: template.theme,
-            heightMm: Number(template.footerHeightMm),
+            heightMm: Number(fullPage ? template.letterheadBottomMm : template.footerHeightMm),
             align: template.footerAlign,
             repeat: template.footerRepeat,
             rule: template.footerRule,
@@ -643,6 +661,7 @@ export class DocumentTemplatesService {
             imageFileId: template.footerMode === "UPLOAD" ? template.footerFileId : null,
             contact: template.footerShowContact ? contact : [],
             showPageNumbers: template.footerShowPageNumbers,
+            ...(fullPage ? { numbersOnLetterhead: true } : {}),
             // Only what the laboratory wrote, in print order. An empty list
             // is the correct output for a laboratory that has claimed
             // nothing — never a seeded accreditation line.
@@ -668,9 +687,9 @@ export class DocumentTemplatesService {
 
     const page: ChromePage = {
       size: template.pageSize,
-      marginTopMm: Number(template.marginTopMm),
+      marginTopMm: fullPage ? 0 : Number(template.marginTopMm),
       marginRightMm: Number(template.marginRightMm),
-      marginBottomMm: Number(template.marginBottomMm),
+      marginBottomMm: fullPage ? 0 : Number(template.marginBottomMm),
       marginLeftMm: Number(template.marginLeftMm),
     };
 
@@ -817,6 +836,11 @@ export class DocumentTemplatesService {
       headerMode: "BUILT" as const,
       headerFileId: null,
       pageImageFileId: null,
+      designHeaderMode: "BUILT" as const,
+      // The bands below with the margin outside them: a fair first guess at
+      // where a printed letterhead's own head and foot end.
+      letterheadTopMm: a4 ? "50.0" : "36.0",
+      letterheadBottomMm: a4 ? "38.0" : "27.0",
       // Tall enough for the mark beside four contact rows, and for the
       // swept edge beneath them. A5 gets less of both.
       headerHeightMm: a4 ? "38.0" : "28.0",
@@ -882,6 +906,8 @@ export class DocumentTemplatesService {
       "marginRightMm",
       "marginBottomMm",
       "marginLeftMm",
+      "letterheadTopMm",
+      "letterheadBottomMm",
       "headerHeightMm",
       "footerHeightMm",
       "signatureHeightMm",
@@ -969,6 +995,8 @@ export class DocumentTemplatesService {
       marginRightMm: Number(template.marginRightMm),
       marginBottomMm: Number(template.marginBottomMm),
       marginLeftMm: Number(template.marginLeftMm),
+      letterheadTopMm: Number(template.letterheadTopMm),
+      letterheadBottomMm: Number(template.letterheadBottomMm),
       headerHeightMm: Number(template.headerHeightMm),
       footerHeightMm: Number(template.footerHeightMm),
       signatureHeightMm: Number(template.signatureHeightMm),
@@ -983,4 +1011,11 @@ export class DocumentTemplatesService {
       message: `Upload a ${band} image before switching the ${band} to an uploaded design.`,
     });
   }
+}
+
+/** The header a template prints without its letterhead. */
+function designUnder(template: DocumentTemplate): DesignHeaderMode {
+  const mode =
+    template.headerMode === "FULL_PAGE" ? template.designHeaderMode : template.headerMode;
+  return mode === "UPLOAD" && template.headerFileId === null ? "BUILT" : mode;
 }

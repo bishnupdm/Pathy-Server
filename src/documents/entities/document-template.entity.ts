@@ -5,6 +5,7 @@ import type { RecordStatus } from "../../database/entities/status.js";
 import type {
   Alignment,
   ChromeMode,
+  DesignHeaderMode,
   DocumentTheme,
   DocumentType,
   HeaderLayout,
@@ -131,6 +132,22 @@ export class DocumentTemplate extends BaseEntity {
    */
   @Column({ name: "page_image_file_id", type: "uuid", nullable: true })
   pageImageFileId!: string | null;
+
+  /**
+   * The space a letterhead keeps clear, measured from the paper's edge.
+   *
+   * Its own pair rather than the band heights: borrowing those meant that
+   * fitting a letterhead changed the design kept underneath it.
+   */
+  @Column({ name: "letterhead_top_mm", type: "numeric", precision: 5, scale: 1, default: 50 })
+  letterheadTopMm!: string;
+
+  @Column({ name: "letterhead_bottom_mm", type: "numeric", precision: 5, scale: 1, default: 38 })
+  letterheadBottomMm!: string;
+
+  /** The header to go back to when the letterhead is switched off. */
+  @Column({ name: "design_header_mode", type: "varchar", length: 10, default: "BUILT" })
+  designHeaderMode!: DesignHeaderMode;
 
   @Column({ name: "header_fit", type: "varchar", length: 10, default: "CONTAIN" })
   headerFit!: ImageFit;

@@ -19,16 +19,19 @@ import {
   ALIGNMENTS,
   BAND_HEIGHT_MM,
   CHROME_MODES,
+  DESIGN_HEADER_MODES,
   DOCUMENT_THEMES,
   DOCUMENT_TYPES,
   HEADER_LAYOUTS,
   IMAGE_FITS,
+  LETTERHEAD_SPACE_MM,
   MARGIN_MM,
   PAGE_SIZES,
 } from "../document-types.js";
 import type {
   Alignment,
   ChromeMode,
+  DesignHeaderMode,
   DocumentTheme,
   DocumentType,
   HeaderLayout,
@@ -61,6 +64,15 @@ const BandHeight = () =>
     Max(BAND_HEIGHT_MM.max),
   );
 
+const LetterheadSpace = () =>
+  applyDecorators(
+    IsOptional(),
+    Type(() => Number),
+    IsNumber({ maxDecimalPlaces: 1 }),
+    Min(LETTERHEAD_SPACE_MM.min),
+    Max(LETTERHEAD_SPACE_MM.max),
+  );
+
 const Margin = () =>
   applyDecorators(
     IsOptional(),
@@ -87,7 +99,7 @@ export class UpdateDocumentTemplateDto {
 
   @IsOptional() @IsIn([...RECORD_STATUSES]) status?: RecordStatus;
 
-  /** How a `BUILT` band is composed — `CLASSIC` or `CURVE`. */
+  /** Which design a `BUILT` band is drawn in. */
   @IsOptional() @IsIn([...DOCUMENT_THEMES]) theme?: DocumentTheme;
 
   // --- Page ----------------------------------------------------------------
@@ -112,6 +124,14 @@ export class UpdateDocumentTemplateDto {
    * violation tells an administrator nothing about which control to use.
    */
   @IsOptional() @IsIn([...CHROME_MODES]) headerMode?: ChromeMode;
+
+  /** The header kept underneath a letterhead. */
+  @IsOptional() @IsIn([...DESIGN_HEADER_MODES]) designHeaderMode?: DesignHeaderMode;
+
+  /** Clear space from the paper's edge, under `FULL_PAGE` only. */
+  @LetterheadSpace() letterheadTopMm?: number;
+
+  @LetterheadSpace() letterheadBottomMm?: number;
 
   @BandHeight() headerHeightMm?: number;
 

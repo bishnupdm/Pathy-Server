@@ -47,6 +47,10 @@ export type DocumentType = (typeof DOCUMENT_TYPES)[number];
 export const CHROME_MODES = ["NONE", "BUILT", "UPLOAD", "FULL_PAGE"] as const;
 export type ChromeMode = (typeof CHROME_MODES)[number];
 
+/** The header a laboratory designed here, which a letterhead covers. */
+export const DESIGN_HEADER_MODES = ["NONE", "BUILT", "UPLOAD"] as const;
+export type DesignHeaderMode = (typeof DESIGN_HEADER_MODES)[number];
+
 /** How an uploaded header or footer image fills the band reserved for it. */
 export const IMAGE_FITS = ["CONTAIN", "COVER", "FILL"] as const;
 export type ImageFit = (typeof IMAGE_FITS)[number];
@@ -64,13 +68,14 @@ export type HeaderLayout = (typeof HEADER_LAYOUTS)[number];
  * `CLASSIC` is the typeset block §AD shipped — a mark beside a stack of
  * lines. `CURVE` is the designed letterhead: a coloured band with a swept
  * edge, the mark at the left, an icon contact list at the right, and an
- * accreditation strip along the foot.
+ * accreditation strip along the foot. `BOLD` sets everything on a solid
+ * band and `ELEGANT` centres it between fine lines (`designs.ts`).
  *
  * A theme is a **layout**, never a palette. The colours and the band
  * heights are columns of their own, and a theme that carried its own would
  * be a second place to ask what colour this laboratory prints in.
  */
-export const DOCUMENT_THEMES = ["CLASSIC", "CURVE"] as const;
+export const DOCUMENT_THEMES = ["CLASSIC", "CURVE", "BOLD", "ELEGANT"] as const;
 export type DocumentTheme = (typeof DOCUMENT_THEMES)[number];
 
 export const PAGE_SIZES = ["A4", "A5"] as const;
@@ -119,6 +124,9 @@ export const HEX_COLOR = /^#[0-9a-f]{6}$/;
  * for a band that is switched off entirely.
  */
 export const BAND_HEIGHT_MM = { min: 0, max: 80 } as const;
+
+/** A letterhead's clear space: a band and a margin together. */
+export const LETTERHEAD_SPACE_MM = { min: 0, max: 120 } as const;
 
 /**
  * What `CURVE` prints in when the laboratory has chosen nothing.
