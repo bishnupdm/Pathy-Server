@@ -61,6 +61,13 @@ export class OrdersController {
     return this.orders.summary(tenant, query);
   }
 
+  /** What the listed orders are worth. Declared before `:id`. */
+  @RequirePermissions("order:read", "billing:read", "business:read")
+  @Get("money")
+  money(@CurrentTenant() tenant: TenantContext, @Query() query: OrderQueryDto) {
+    return this.orders.money(tenant, query);
+  }
+
   @RequirePermissions("order:read")
   @Get(":id")
   findOne(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {

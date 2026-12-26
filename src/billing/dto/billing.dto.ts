@@ -108,6 +108,12 @@ export class CreatePaymentDto {
   @IsOptional() @IsDateString({ strict: true }) paidAt?: string;
 }
 
+/** How long ago an invoice was raised, in days: `0_7`, `8_30`, `31_90`, over 90. */
+export const INVOICE_AGES = ["0_7", "8_30", "31_90", "OVER_90"] as const;
+export type InvoiceAge = (typeof INVOICE_AGES)[number];
+
+export const INVOICE_SORTS = ["NEWEST", "OLDEST", "LARGEST_DUE"] as const;
+
 export class InvoiceQueryDto extends PaginationQueryDto {
   @IsOptional() @IsUUID("4") orderId?: string;
   @IsOptional() @IsUUID("4") patientId?: string;
@@ -132,6 +138,9 @@ export class InvoiceQueryDto extends PaginationQueryDto {
    * an order, which was placed on a visit, which names one or none.
    */
   @IsOptional() @IsUUID("4") doctorId?: string;
+
+  @IsOptional() @IsIn(INVOICE_AGES) age?: InvoiceAge;
+  @IsOptional() @IsIn(INVOICE_SORTS) sort?: (typeof INVOICE_SORTS)[number];
 }
 
 export class PaymentQueryDto extends PaginationQueryDto {

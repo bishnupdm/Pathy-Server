@@ -76,7 +76,10 @@ const URGENCY = `
   END
 `;
 
-export type OrderListBill = Pick<Invoice, "id" | "balanceAmount"> & { status: InvoiceStatus };
+export type OrderListBill = Pick<
+  Invoice,
+  "id" | "invoiceNumber" | "discount" | "total" | "paidAmount" | "balanceAmount"
+> & { status: InvoiceStatus };
 
 /** An order as the list states it: itself, plus what a row has to say. */
 export type OrderListRow = Order & {
@@ -86,6 +89,19 @@ export type OrderListRow = Order & {
   /** Null when nothing is billed; absent without `billing:read`. */
   bill?: OrderListBill | null;
 };
+
+/** What the listed orders are worth. Cancelled ones are worth nothing. */
+export interface OrderMoney {
+  cases: number;
+  /** Before any discount. */
+  price: string;
+  discount: string;
+  /** The bill's total, or the order's own where it is not billed yet. */
+  value: string;
+  received: string;
+  due: string;
+  notBilled: { cases: number; value: string };
+}
 
 export interface OrderSummary {
   total: number;
@@ -169,11 +185,57 @@ export class OrdersService {
     return { total: raw.reduce((sum, row) => sum + Number(row.count), 0), counts };
   }
 
-  /** The orders a list is about, before it is sorted, paged or counted. */
-  private listQuery(
-    context: TenantContext,
-    query: Partial<OrderQueryDto>,
-  ): SelectQueryBuilder<Order> {
+  /** The listed orders added up, over the list's own filters. Summed in SQL. */
+  async money(context: TenantContext, query: OrderQueryDto): Promise<OrderMoney> {
+    const zero = "0.00";
+    const empty: OrderMoney = {
+      cases: 0,
+      price: zero,
+      discount: zero,
+      value: zero,
+      received: zero,
+      due: zero,
+      notBilled: { cases: 0, value: zero },
+    };
+    if (context.authorizedBranchIds.length === 0) return empty;
+
+    const sum = (expression: string, only = ""): string =>
+      `round(coalesce(sum(${expression})${only}, 0), 2)`;
+    const row = await this.listQuery(context, query)
+      .leftJoin(
+        Invoice,
+        "bill",
+        "bill.orderId = order.id AND bill.tenantId = order.tenantId AND bill.status <> 'CANCELLED'",
+      )
+      .andWhere("order.status <> 'CANCELLED'")
+      .select("count(*)", "cases")
+      .addSelect(sum("coalesce(bill.subtotal, order.totalAmount)"), "price")
+      .addSelect(sum("coalesce(bill.discount, order.discountAmount)"), "discount")
+      .addSelect(sum("coalesce(bill.total, order.netAmount)"), "value")
+      .addSelect(sum("bill.paidAmount"), "received")
+      .addSelect(sum("bill.balanceAmount"), "due")
+      .addSelect("count(*) FILTER (WHERE bill.id IS NULL)", "unbilled")
+      .addSelect(sum("order.netAmount", " FILTER (WHERE bill.id IS NULL)"), "unbilledValue")
+      .getRawOne<
+        Record<"cases" | "price" | "discount" | "value" | "received" | "due", string> &
+          Record<"unbilled" | "unbilledValue", string>
+      >();
+
+    if (!row) return empty;
+    const { cases, unbilled, unbilledValue, ...amounts } = row;
+    return {
+      cases: Number(cases),
+      ...amounts,
+      notBilled: { cases: Number(unbilled), value: unbilledValue },
+    };
+  }
+
+  /**
+   * The orders a list is about, before it is sorted, paged or counted.
+   *
+   * Public for `BusinessService`, whose figures are about these same orders.
+   */
+  listQuery(context: TenantContext, query: Partial<OrderQueryDto>): SelectQueryBuilder<Order> {
     const builder = this.repositories
       .for(Order, context)
       .createQueryBuilder("order")
@@ -193,7 +255,8 @@ export class OrdersService {
       builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
     }
     if (query.visitId) builder.andWhere("order.visitId = :visitId", { visitId: query.visitId });
-    if (query.status && query.status !== "ALL") {
+    if (query.status === "LIVE") builder.andWhere("order.status <> 'CANCELLED'");
+    else if (query.status && query.status !== "ALL") {
       builder.andWhere("order.status = :status", { status: query.status });
     }
     if (query.priority)
@@ -217,8 +280,8 @@ export class OrdersService {
       }
       // A withdrawn order is not waiting to be billed.
       builder.andWhere(
-        query.bill === "DUE"
-          ? liveBill(`AND i."balance_amount" > 0`)
+        query.bill !== "NONE"
+          ? liveBill(`AND i."balance_amount" ${query.bill === "DUE" ? ">" : "="} 0`)
           : `NOT ${liveBill()} AND "order"."status" <> 'CANCELLED'`,
       );
     }
@@ -292,9 +355,17 @@ export class OrdersService {
       .getMany();
 
     return new Map(
-      invoices.map(({ orderId, id, status, balanceAmount }) => [
-        orderId,
-        { id, status, balanceAmount },
+      invoices.map((invoice) => [
+        invoice.orderId,
+        {
+          id: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          status: invoice.status,
+          discount: invoice.discount,
+          total: invoice.total,
+          paidAmount: invoice.paidAmount,
+          balanceAmount: invoice.balanceAmount,
+        },
       ]),
     );
   }

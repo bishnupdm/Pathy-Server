@@ -136,8 +136,8 @@ export class UpdateOrderItemDto {
 export const ORDER_SORTS = ["NEWEST", "OLDEST", "URGENT"] as const;
 export type OrderSort = (typeof ORDER_SORTS)[number];
 
-/** `NONE`: nothing billed yet. `DUE`: billed, with money still owed. */
-export const ORDER_BILLS = ["NONE", "DUE"] as const;
+/** `NONE`: nothing billed yet. `DUE`: billed, with money still owed. `PAID`: settled. */
+export const ORDER_BILLS = ["NONE", "DUE", "PAID"] as const;
 export type OrderBill = (typeof ORDER_BILLS)[number];
 
 export class OrderQueryDto extends PaginationQueryDto {
@@ -150,7 +150,8 @@ export class OrderQueryDto extends PaginationQueryDto {
    */
   @IsOptional() @IsUUID("4") branchId?: string;
 
-  @IsOptional() @IsIn([...ORDER_STATUSES, "ALL"]) status?: OrderStatus | "ALL";
+  /** `LIVE` is every status but cancelled. */
+  @IsOptional() @IsIn([...ORDER_STATUSES, "ALL", "LIVE"]) status?: OrderStatus | "ALL" | "LIVE";
   @IsOptional() @IsIn(ORDER_PRIORITIES) priority?: OrderPriority;
 
   /** The visit's referring doctor. */

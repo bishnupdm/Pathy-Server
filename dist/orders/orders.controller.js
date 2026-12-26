@@ -28,6 +28,9 @@ let OrdersController = class OrdersController {
     summary(tenant, query) {
         return this.orders.summary(tenant, query);
     }
+    money(tenant, query) {
+        return this.orders.money(tenant, query);
+    }
     findOne(tenant, id) {
         return this.orders.findOne(tenant, id);
     }
@@ -71,6 +74,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, OrderQueryDto]),
     __metadata("design:returntype", void 0)
 ], OrdersController.prototype, "summary", null);
+__decorate([
+    RequirePermissions("order:read", "billing:read", "business:read"),
+    Get("money"),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, OrderQueryDto]),
+    __metadata("design:returntype", void 0)
+], OrdersController.prototype, "money", null);
 __decorate([
     RequirePermissions("order:read"),
     Get(":id"),

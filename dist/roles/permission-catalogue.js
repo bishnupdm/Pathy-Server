@@ -38,6 +38,9 @@ export const PERMISSION_CATALOGUE = [
     { code: "payment:read", description: "View payments" },
     { code: "payment:create", description: "Record payments" },
     { code: "payment:refund", description: "Issue refunds" },
+    { code: "business:read", description: "View business figures and reports" },
+    { code: "expense:read", description: "View expenses" },
+    { code: "expense:manage", description: "Record, correct and void expenses" },
     { code: "externallab:read", description: "View external laboratories and their test mappings" },
     {
         code: "externallab:manage",

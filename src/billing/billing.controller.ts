@@ -69,6 +69,12 @@ export class InvoicesController {
   }
 
   @RequirePermissions("billing:read")
+  @Get("ageing")
+  ageing(@CurrentTenant() tenant: TenantContext, @Query() query: InvoiceQueryDto) {
+    return this.billing.ageing(tenant, query);
+  }
+
+  @RequirePermissions("billing:read")
   @Get(":id")
   findOne(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
     return this.billing.findInvoice(tenant, id);

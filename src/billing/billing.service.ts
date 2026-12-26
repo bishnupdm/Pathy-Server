@@ -24,7 +24,20 @@ import type {
   CreatePaymentDto,
   InvoiceQueryDto,
   PaymentQueryDto,
+  InvoiceAge,
 } from "./dto/billing.dto.js";
+import { INVOICE_AGES } from "./dto/billing.dto.js";
+
+/** Whole days since it was raised, as the database counts them. */
+const DAYS_OLD = "(current_date - CAST(invoice.createdAt AS date))";
+const AGE_PREDICATE: Record<InvoiceAge, string> = {
+  "0_7": `${DAYS_OLD} <= 7`,
+  "8_30": `${DAYS_OLD} BETWEEN 8 AND 30`,
+  "31_90": `${DAYS_OLD} BETWEEN 31 AND 90`,
+  OVER_90: `${DAYS_OLD} > 90`,
+};
+
+export type InvoiceAgeing = Record<InvoiceAge, { count: number; due: string }>;
 
 /** Totals over a filtered set of invoices. Amounts are decimal strings. */
 export interface InvoiceSummary {
@@ -115,8 +128,12 @@ export class BillingService {
       return { rows: [], meta: paginatedMeta(page, pageSize, 0) };
     }
 
-    const builder = this.invoiceQuery(context)
-      .orderBy("invoice.createdAt", "DESC")
+    const builder = this.invoiceQuery(context);
+    if (query.sort === "LARGEST_DUE") builder.orderBy("invoice.balanceAmount", "DESC");
+    builder
+      .addOrderBy("invoice.createdAt", query.sort === "OLDEST" ? "ASC" : "DESC")
+      // Breaks a tie, so that no row appears on two pages.
+      .addOrderBy("invoice.id", "DESC")
       .skip(skip)
       .take(take);
 
@@ -162,6 +179,40 @@ export class BillingService {
       received: row.received,
       due: row.due,
     };
+  }
+
+  /**
+   * What is still owed, by how long ago it was billed.
+   *
+   * The list's own filters except the age, which is what is being counted.
+   */
+  async ageing(context: TenantContext, query: InvoiceQueryDto): Promise<InvoiceAgeing> {
+    const ages = Object.fromEntries(
+      INVOICE_AGES.map((age) => [age, { count: 0, due: "0.00" }]),
+    ) as InvoiceAgeing;
+    if (context.authorizedBranchIds.length === 0) return ages;
+
+    const builder = this.invoiceQuery(context);
+    this.applyInvoiceFilters(builder, { ...query, age: undefined, status: "OUTSTANDING" });
+    builder.select("1", "one");
+    INVOICE_AGES.forEach((age, index) => {
+      const only = `FILTER (WHERE ${AGE_PREDICATE[age]})`;
+      builder
+        .addSelect(`count(*) ${only}`, `count_${String(index)}`)
+        .addSelect(
+          `round(coalesce(sum(invoice.balanceAmount) ${only}, 0), 2)`,
+          `due_${String(index)}`,
+        );
+    });
+
+    const row = await builder.getRawOne<Record<string, string>>();
+    INVOICE_AGES.forEach((age, index) => {
+      ages[age] = {
+        count: Number(row?.[`count_${String(index)}`] ?? 0),
+        due: row?.[`due_${String(index)}`] ?? "0.00",
+      };
+    });
+    return ages;
   }
 
   /**
@@ -755,6 +806,7 @@ export class BillingService {
       // column is an instant, so a plain `<=` would exclude that morning.
       builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
     }
+    if (query.age) builder.andWhere(AGE_PREDICATE[query.age]);
     if (query.doctorId) {
       builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
     }

@@ -32,6 +32,9 @@ let InvoicesController = class InvoicesController {
     summary(tenant, query) {
         return this.billing.summariseInvoices(tenant, query);
     }
+    ageing(tenant, query) {
+        return this.billing.ageing(tenant, query);
+    }
     findOne(tenant, id) {
         return this.billing.findInvoice(tenant, id);
     }
@@ -82,6 +85,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, InvoiceQueryDto]),
     __metadata("design:returntype", void 0)
 ], InvoicesController.prototype, "summary", null);
+__decorate([
+    RequirePermissions("billing:read"),
+    Get("ageing"),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, InvoiceQueryDto]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "ageing", null);
 __decorate([
     RequirePermissions("billing:read"),
     Get(":id"),

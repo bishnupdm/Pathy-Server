@@ -169,6 +169,28 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const PAYMENT_METHODS = ["CASH", "UPI", "CARD", "BANK_TRANSFER", "OTHER"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
+/** What the laboratory spends money on (docs/DATABASE.md §48). */
+export const EXPENSE_CATEGORIES = [
+  "REAGENTS",
+  "CONSUMABLES",
+  "SALARY",
+  "RENT",
+  "UTILITIES",
+  "EQUIPMENT",
+  "MAINTENANCE",
+  "OUTSIDE_LAB",
+  "TRANSPORT",
+  "OFFICE",
+  "MARKETING",
+  "TAXES",
+  "OTHER",
+] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
+
+/** A voided expense stays on the list and leaves every total. */
+export const EXPENSE_STATUSES = ["RECORDED", "VOIDED"] as const;
+export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number];
+
 /**
  * What shape a test's result takes (docs/PHASES.md Phase 11.1).
  *

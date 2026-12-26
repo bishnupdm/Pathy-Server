@@ -45,6 +45,7 @@ const TABLES_IN_DELETE_ORDER = [
   "sample_events",
   "sample_items",
   "samples",
+  "expenses",
   "payments",
   "invoices",
   // Document templates (docs/UI_IMPLEMENTATION_PLAN.md §AD). After the two

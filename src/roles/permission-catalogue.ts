@@ -83,6 +83,13 @@ export const PERMISSION_CATALOGUE: readonly PermissionDefinition[] = [
   { code: "payment:create", description: "Record payments" },
   { code: "payment:refund", description: "Issue refunds" },
 
+  // --- Business (docs/UI_IMPLEMENTATION_PLAN.md §AZ) -----------------------
+  // Separate from `billing:read`: seeing the bill at the counter is not a
+  // reason to see the month's takings, and what is spent is a third thing.
+  { code: "business:read", description: "View business figures and reports" },
+  { code: "expense:read", description: "View expenses" },
+  { code: "expense:manage", description: "Record, correct and void expenses" },
+
   // --- External laboratories (docs/PHASES.md Phase 19) ---------------------
   //
   // Ten codes, and two codes that are deliberately **absent**. There is no

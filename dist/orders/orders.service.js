@@ -100,6 +100,41 @@ let OrdersService = class OrdersService {
             counts[row.status] = Number(row.count);
         return { total: raw.reduce((sum, row) => sum + Number(row.count), 0), counts };
     }
+    async money(context, query) {
+        const zero = "0.00";
+        const empty = {
+            cases: 0,
+            price: zero,
+            discount: zero,
+            value: zero,
+            received: zero,
+            due: zero,
+            notBilled: { cases: 0, value: zero },
+        };
+        if (context.authorizedBranchIds.length === 0)
+            return empty;
+        const sum = (expression, only = "") => `round(coalesce(sum(${expression})${only}, 0), 2)`;
+        const row = await this.listQuery(context, query)
+            .leftJoin(Invoice, "bill", "bill.orderId = order.id AND bill.tenantId = order.tenantId AND bill.status <> 'CANCELLED'")
+            .andWhere("order.status <> 'CANCELLED'")
+            .select("count(*)", "cases")
+            .addSelect(sum("coalesce(bill.subtotal, order.totalAmount)"), "price")
+            .addSelect(sum("coalesce(bill.discount, order.discountAmount)"), "discount")
+            .addSelect(sum("coalesce(bill.total, order.netAmount)"), "value")
+            .addSelect(sum("bill.paidAmount"), "received")
+            .addSelect(sum("bill.balanceAmount"), "due")
+            .addSelect("count(*) FILTER (WHERE bill.id IS NULL)", "unbilled")
+            .addSelect(sum("order.netAmount", " FILTER (WHERE bill.id IS NULL)"), "unbilledValue")
+            .getRawOne();
+        if (!row)
+            return empty;
+        const { cases, unbilled, unbilledValue, ...amounts } = row;
+        return {
+            cases: Number(cases),
+            ...amounts,
+            notBilled: { cases: Number(unbilled), value: unbilledValue },
+        };
+    }
     listQuery(context, query) {
         const builder = this.repositories
             .for(Order, context)
@@ -118,7 +153,9 @@ let OrdersService = class OrdersService {
         }
         if (query.visitId)
             builder.andWhere("order.visitId = :visitId", { visitId: query.visitId });
-        if (query.status && query.status !== "ALL") {
+        if (query.status === "LIVE")
+            builder.andWhere("order.status <> 'CANCELLED'");
+        else if (query.status && query.status !== "ALL") {
             builder.andWhere("order.status = :status", { status: query.status });
         }
         if (query.priority)
@@ -139,8 +176,8 @@ let OrdersService = class OrdersService {
                     message: "Filtering by bill needs billing:read.",
                 });
             }
-            builder.andWhere(query.bill === "DUE"
-                ? liveBill(`AND i."balance_amount" > 0`)
+            builder.andWhere(query.bill !== "NONE"
+                ? liveBill(`AND i."balance_amount" ${query.bill === "DUE" ? ">" : "="} 0`)
                 : `NOT ${liveBill()} AND "order"."status" <> 'CANCELLED'`);
         }
         if (query.search) {
@@ -192,9 +229,17 @@ let OrdersService = class OrdersService {
             .andWhere("invoice.orderId IN (:...orderIds)", { orderIds: orders.map((order) => order.id) })
             .andWhere("invoice.status <> 'CANCELLED'")
             .getMany();
-        return new Map(invoices.map(({ orderId, id, status, balanceAmount }) => [
-            orderId,
-            { id, status, balanceAmount },
+        return new Map(invoices.map((invoice) => [
+            invoice.orderId,
+            {
+                id: invoice.id,
+                invoiceNumber: invoice.invoiceNumber,
+                status: invoice.status,
+                discount: invoice.discount,
+                total: invoice.total,
+                paidAmount: invoice.paidAmount,
+                balanceAmount: invoice.balanceAmount,
+            },
         ]));
     }
     async findOne(context, id) {

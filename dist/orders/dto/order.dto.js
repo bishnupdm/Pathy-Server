@@ -110,7 +110,7 @@ __decorate([
     __metadata("design:type", String)
 ], UpdateOrderItemDto.prototype, "discount", void 0);
 export const ORDER_SORTS = ["NEWEST", "OLDEST", "URGENT"];
-export const ORDER_BILLS = ["NONE", "DUE"];
+export const ORDER_BILLS = ["NONE", "DUE", "PAID"];
 export class OrderQueryDto extends PaginationQueryDto {
     patientId;
     visitId;
@@ -140,7 +140,7 @@ __decorate([
 ], OrderQueryDto.prototype, "branchId", void 0);
 __decorate([
     IsOptional(),
-    IsIn([...ORDER_STATUSES, "ALL"]),
+    IsIn([...ORDER_STATUSES, "ALL", "LIVE"]),
     __metadata("design:type", String)
 ], OrderQueryDto.prototype, "status", void 0);
 __decorate([

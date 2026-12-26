@@ -75,6 +75,8 @@ __decorate([
     IsDateString({ strict: true }),
     __metadata("design:type", String)
 ], CreatePaymentDto.prototype, "paidAt", void 0);
+export const INVOICE_AGES = ["0_7", "8_30", "31_90", "OVER_90"];
+export const INVOICE_SORTS = ["NEWEST", "OLDEST", "LARGEST_DUE"];
 export class InvoiceQueryDto extends PaginationQueryDto {
     orderId;
     patientId;
@@ -83,6 +85,8 @@ export class InvoiceQueryDto extends PaginationQueryDto {
     from;
     to;
     doctorId;
+    age;
+    sort;
 }
 __decorate([
     IsOptional(),
@@ -119,6 +123,16 @@ __decorate([
     IsUUID("4"),
     __metadata("design:type", String)
 ], InvoiceQueryDto.prototype, "doctorId", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(INVOICE_AGES),
+    __metadata("design:type", String)
+], InvoiceQueryDto.prototype, "age", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(INVOICE_SORTS),
+    __metadata("design:type", Object)
+], InvoiceQueryDto.prototype, "sort", void 0);
 export class PaymentQueryDto extends PaginationQueryDto {
     invoiceId;
     branchId;
