@@ -5,6 +5,7 @@ import type { Sample } from "../samples/entities/sample.entity.js";
 import type { NarrativeResultVersion } from "./entities/narrative-result-version.entity.js";
 import type { NarrativeResult } from "./entities/narrative-result.entity.js";
 import type { SheetContext } from "./result-lifecycle.service.js";
+import { narrativeRevision } from "./stale-sheet.js";
 
 /** A narrative report on the wire (docs/DATABASE.md §25.2, docs/API.md §17.2). */
 export interface NarrativeResultView {
@@ -55,6 +56,8 @@ export interface NarrativeSheet {
   /** Whether submitting hands the sheet on, or finishes it — see `EntrySheet`. */
   requiresVerification: boolean;
   result: NarrativeResultView | null;
+  /** What the finding says now, for `expectedRevision` on the next save. */
+  revision: string;
   templates: NarrativeTemplate[];
   versions: NarrativeResultVersionView[];
 }
@@ -76,6 +79,7 @@ export function narrativeSheetView(input: {
     blockedReason: input.blockedReason,
     requiresVerification: input.requiresVerification,
     result: input.result === null ? null : narrativeResultView(input.result),
+    revision: narrativeRevision(input.result),
     templates: input.templates,
     versions: input.versions.map(narrativeVersionView),
   };

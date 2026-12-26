@@ -250,6 +250,8 @@ let SamplesService = class SamplesService {
     }
     async transition(context, id, to, dto, stamps, after) {
         const sample = await this.findOne(context, id);
+        if (await this.isRecorded(context, id, to, dto.id))
+            return sample;
         this.assertTransitionAllowed(sample.status, to);
         if (to !== "REJECTED" && sample.order?.status === "CANCELLED") {
             throw new ConflictException({
@@ -283,14 +285,23 @@ let SamplesService = class SamplesService {
             });
         }
         catch (error) {
+            if (await this.isRecorded(context, id, to, dto.id))
+                return this.findOne(context, id);
             if (sqlStateOf(error) !== SqlState.UNIQUE_VIOLATION)
                 throw error;
             throw new ConflictException({
                 code: ApiErrorCode.CONFLICT,
-                message: "That event has already been recorded against this sample.",
+                message: "That event identifier is already in use. Generate a new one and retry.",
             });
         }
         return this.findOne(context, id);
+    }
+    async isRecorded(context, sampleId, eventType, id) {
+        if (id === undefined)
+            return false;
+        return ((await this.repositories
+            .for(SampleEvent, context)
+            .count({ where: { id, sampleId, eventType } })) > 0);
     }
     async startWork(manager, context, sample) {
         const orders = this.repositories.inTransaction(Order, context, manager);

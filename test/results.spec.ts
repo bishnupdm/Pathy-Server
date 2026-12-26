@@ -491,6 +491,39 @@ describe("results", () => {
       expect(rowFor(sheet, totalProtein).result?.value).toBe("7.0000");
     });
 
+    it("refuses a value somebody else changed, and lets two people fill in one panel", async () => {
+      const order = await orderAndReceive([liver.id]);
+      const line = lineFor(order, liver);
+      const value = (parameter: TestParameter, was: string | null, now: string | null) => ({
+        testParameterId: parameter.id,
+        was,
+        value: now,
+      });
+      const stored = async (parameter: TestParameter) =>
+        rowFor(dataOf<Sheet>(await sheetOf(line)), parameter).result?.value ?? null;
+
+      await save(line, [value(totalProtein, null, "7.2")]);
+
+      // Another person opened the sheet blank and typed only the albumin.
+      await save(line, [value(totalProtein, null, null), value(albumin, null, "4")]);
+      expect(await stored(totalProtein)).toMatch(/^7\.2/);
+      expect(await stored(albumin)).toMatch(/^4/);
+
+      // They cannot replace a value they never saw…
+      const refused = await save(line, [value(totalProtein, null, "6.5")], token, 409);
+      expect(errorOf(refused).message).toMatch(/Somebody else has changed .* to 7\.2/);
+      expect(await stored(totalProtein)).toMatch(/^7\.2/);
+
+      // …nor sign one, even by leaving it alone.
+      await submit(line, [value(totalProtein, null, null), value(albumin, "4", "4")], token, 409);
+
+      // A save whose answer was lost is sent again and goes through, and so
+      // does one that knew the value it is replacing.
+      await save(line, [value(totalProtein, null, "7.2000")]);
+      await save(line, [value(totalProtein, "7.2", "6.5")]);
+      expect(await stored(totalProtein)).toMatch(/^6\.5/);
+    });
+
     /**
      * The flag is computed by PostgreSQL against the range pinned onto the
      * row, and critical outranks high: a value past `critical_high` is also

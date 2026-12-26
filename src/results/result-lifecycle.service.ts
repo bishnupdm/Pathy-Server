@@ -276,6 +276,17 @@ export class ResultLifecycleService {
   }
 
   /**
+   * One writer at a time on one ordered test, until the transaction ends.
+   *
+   * Without it two people saving together each find the sheet unmoved and the
+   * second erases the first. An advisory lock rather than a row lock, because
+   * a sheet nobody has saved yet has no row to lock.
+   */
+  async lockSheet(manager: EntityManager, orderItemId: string): Promise<void> {
+    await manager.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [orderItemId]);
+  }
+
+  /**
    * The ordered test, its discipline and the specimen it was measured on.
    *
    * The specimen is reached through `sample_items`, never by matching

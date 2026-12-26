@@ -1,3 +1,4 @@
+import { cultureRevision } from "./stale-sheet.js";
 export function microSheetView(input) {
     return {
         orderItem: input.entry.orderItem,
@@ -7,6 +8,7 @@ export function microSheetView(input) {
         blockedReason: input.blockedReason,
         requiresVerification: input.requiresVerification,
         result: input.result === null ? null : microResultView(input.result),
+        revision: cultureRevision(input.result),
         organisms: input.organisms,
         antibiotics: input.antibiotics,
         versions: input.versions.map(microVersionView),

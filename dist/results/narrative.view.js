@@ -1,3 +1,4 @@
+import { narrativeRevision } from "./stale-sheet.js";
 export function narrativeSheetView(input) {
     return {
         orderItem: input.entry.orderItem,
@@ -7,6 +8,7 @@ export function narrativeSheetView(input) {
         blockedReason: input.blockedReason,
         requiresVerification: input.requiresVerification,
         result: input.result === null ? null : narrativeResultView(input.result),
+        revision: narrativeRevision(input.result),
         templates: input.templates,
         versions: input.versions.map(narrativeVersionView),
     };

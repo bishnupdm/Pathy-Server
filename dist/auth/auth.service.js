@@ -107,7 +107,7 @@ let AuthService = AuthService_1 = class AuthService {
         const session = await this.sessions.findOne({ where: { tokenHash } });
         if (!session)
             throw this.invalidSession();
-        if (!session.isUsable()) {
+        if (!session.isUsable() && !(await this.withdrawUnused(session))) {
             if (session.replacedById !== null) {
                 this.logger.error(`Refresh token reuse detected for user ${session.userId}; revoking all sessions`);
                 await this.revokeAllForUser(session.userId);
@@ -125,6 +125,12 @@ let AuthService = AuthService_1 = class AuthService {
         await this.sessions.save(session);
         return issued;
     }
+    async withdrawUnused(session) {
+        if (session.replacedById === null || session.expiresAt <= new Date())
+            return false;
+        const { affected } = await this.sessions.update({ id: session.replacedById, usedAt: IsNull(), revokedAt: IsNull() }, { revokedAt: new Date() });
+        return affected === 1;
+    }
     async logout(refreshToken) {
         if (!refreshToken)
             return;
@@ -138,6 +144,11 @@ let AuthService = AuthService_1 = class AuthService {
         const user = await this.users.findOne({ where: { id: userId } });
         if (!user || user.status !== "ACTIVE")
             return null;
+        if (session.usedAt === null) {
+            const { affected } = await this.sessions.update({ id: session.id, revokedAt: IsNull() }, { usedAt: new Date() });
+            if (affected === 0)
+                return null;
+        }
         const tenantContext = session.membershipId
             ? await this.tenantContexts.resolve(session.membershipId, user.id)
             : null;
@@ -187,6 +198,7 @@ let AuthService = AuthService_1 = class AuthService {
             expiresAt: refresh.expiresAt,
             revokedAt: null,
             replacedById: null,
+            usedAt: null,
             userAgent: context.userAgent?.slice(0, 400) ?? null,
             ipAddress: context.ipAddress,
         }));

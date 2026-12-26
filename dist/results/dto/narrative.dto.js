@@ -21,6 +21,7 @@ export class SaveNarrativeResultDto {
     microscopy;
     impression;
     note;
+    expectedRevision;
 }
 __decorate([
     IsOptional(),
@@ -50,6 +51,12 @@ __decorate([
     Transform(trimToNull),
     __metadata("design:type", Object)
 ], SaveNarrativeResultDto.prototype, "note", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(64),
+    __metadata("design:type", String)
+], SaveNarrativeResultDto.prototype, "expectedRevision", void 0);
 export class SubmitNarrativeResultDto extends SaveNarrativeResultDto {
 }
 export class AmendNarrativeResultDto extends SaveNarrativeResultDto {

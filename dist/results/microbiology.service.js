@@ -19,6 +19,7 @@ import { MicroResult } from "./entities/micro-result.entity.js";
 import { MicroSusceptibility } from "./entities/micro-susceptibility.entity.js";
 import { AMENDABLE, ResultLifecycleService } from "./result-lifecycle.service.js";
 import { microSheetView } from "./micro.view.js";
+import { assertUnmoved, cultureRevision } from "./stale-sheet.js";
 let MicrobiologyService = class MicrobiologyService {
     repositories;
     lifecycle;
@@ -58,10 +59,12 @@ let MicrobiologyService = class MicrobiologyService {
     }
     async save(context, orderItemId, dto) {
         await this.dataSource.transaction(async (manager) => {
+            await this.lifecycle.lockSheet(manager, orderItemId);
             const entry = await this.lifecycle.loadSheet(context, orderItemId, "MICROBIOLOGY", manager);
             this.lifecycle.assertEnterable(entry);
             const result = await this.upsert(manager, context, entry);
             this.assertDraft(result);
+            assertUnmoved(dto.expectedRevision, cultureRevision(await this.load(context, orderItemId, manager)), cultureRevision(dto));
             await this.writeSheet(manager, context, result, dto, {
                 status: "DRAFT",
                 enteredBy: result.enteredBy,
@@ -71,10 +74,12 @@ let MicrobiologyService = class MicrobiologyService {
     }
     async submit(context, orderItemId, dto) {
         await this.dataSource.transaction(async (manager) => {
+            await this.lifecycle.lockSheet(manager, orderItemId);
             const entry = await this.lifecycle.loadSheet(context, orderItemId, "MICROBIOLOGY", manager);
             this.lifecycle.assertEnterable(entry);
             const result = await this.upsert(manager, context, entry);
             this.assertDraft(result);
+            assertUnmoved(dto.expectedRevision, cultureRevision(await this.load(context, orderItemId, manager)), cultureRevision(dto));
             await this.writeSheet(manager, context, result, dto, {
                 status: "SUBMITTED",
                 enteredBy: context.userId,
@@ -85,6 +90,7 @@ let MicrobiologyService = class MicrobiologyService {
     }
     async amend(context, orderItemId, dto) {
         await this.dataSource.transaction(async (manager) => {
+            await this.lifecycle.lockSheet(manager, orderItemId);
             const entry = await this.lifecycle.loadSheet(context, orderItemId, "MICROBIOLOGY", manager);
             this.lifecycle.assertAmendable(entry);
             const result = await this.load(context, orderItemId, manager);
@@ -95,6 +101,7 @@ let MicrobiologyService = class MicrobiologyService {
                         "Save it as a draft and submit it in the usual way.",
                 });
             }
+            assertUnmoved(dto.expectedRevision, cultureRevision(result), cultureRevision(dto));
             await this.writeSheet(manager, context, result, dto, {
                 status: "SUBMITTED",
                 enteredBy: context.userId,

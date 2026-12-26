@@ -437,6 +437,51 @@ describe("safety", () => {
       ["owner@lab.example", "Lab server problem: GET /b"],
     ]);
   });
+
+  describe("renewing a session over a weak connection", () => {
+    const cookieOf = (response: { headers: unknown }): string =>
+      (
+        (response.headers as Record<string, string[] | undefined>)["set-cookie"]?.find((cookie) =>
+          cookie.startsWith("labman_refresh="),
+        ) ?? ""
+      ).split(";")[0] ?? "";
+    const renew = (cookie: string) =>
+      request(httpServer(app)).post("/api/v1/auth/refresh").set("Cookie", cookie);
+    const start = async () => cookieOf(await signIn(alpha.user.email, alpha.password).expect(200));
+
+    it("renews again when the first answer never arrived", async () => {
+      const old = await start();
+      const lost = dataOf<TokenResponse>(await renew(old).expect(200)).accessToken;
+
+      const second = await renew(old).expect(200);
+      await get("auth/me", dataOf<TokenResponse>(second).accessToken).expect(200);
+      // One live session, not two: the one nobody received is closed.
+      await get("auth/me", lost).expect(401);
+      // And nobody else was signed out.
+      await get("auth/me").expect(200);
+      await renew(cookieOf(second)).expect(200);
+    });
+
+    it("still signs everybody out when the replacement was used", async () => {
+      const old = await start();
+      const renewed = dataOf<TokenResponse>(await renew(old).expect(200)).accessToken;
+      await get("auth/me", renewed).expect(200);
+
+      await renew(old).expect(401);
+      await get("auth/me", renewed).expect(401);
+      await get("auth/me").expect(401);
+    });
+
+    it("does not bring back a session that was signed out", async () => {
+      const old = await start();
+      const renewed = await renew(old).expect(200);
+      await request(httpServer(app))
+        .post("/api/v1/auth/logout")
+        .set("Cookie", cookieOf(renewed))
+        .expect(200);
+      await renew(old).expect(401);
+    });
+  });
 });
 
 function fromBase32(text: string): Buffer {

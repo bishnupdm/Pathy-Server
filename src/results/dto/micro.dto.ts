@@ -90,6 +90,9 @@ export class SaveMicroResultDto {
   @ValidateNested({ each: true })
   @Type(() => IsolateDto)
   isolates?: IsolateDto[];
+
+  /** The `revision` of the sheet this was typed on. Refused if it has moved. */
+  @IsOptional() @IsString() @MaxLength(64) expectedRevision?: string;
 }
 
 /**

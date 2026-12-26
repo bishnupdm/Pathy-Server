@@ -61,6 +61,7 @@ interface MicroSheet {
   orderItem: { id: string };
   enterable: boolean;
   blockedReason: string | null;
+  revision: string;
   result: MicroResultRow | null;
   organisms: { id: string; name: string }[];
   antibiotics: { id: string; name: string }[];
@@ -79,6 +80,7 @@ interface NarrativeResultRow {
 }
 
 interface NarrativeSheet {
+  revision: string;
   enterable: boolean;
   result: NarrativeResultRow | null;
   templates: { id: string; name: string }[];
@@ -475,6 +477,24 @@ describe("microbiology and narrative results", () => {
       ]);
     });
 
+    it("refuses to replace a culture that moved since it was opened", async () => {
+      const order = await orderAndReceive([culture.id]);
+      const line = lineFor(order, culture);
+      const path = `/order-items/${line}/micro-result`;
+      const opened = (await microSheet(line)).revision;
+
+      const saved = dataOf<MicroSheet>(await post(path, { ...growth(), expectedRevision: opened }));
+      expect(saved.revision).not.toBe(opened);
+      // The same save again, its first answer lost.
+      await post(path, { ...growth(), expectedRevision: opened });
+
+      await post(path, { cultureResult: "NO_GROWTH", expectedRevision: opened }, token, 409);
+      expect((await microSheet(line)).result?.cultureResult).toBe("GROWTH");
+
+      const now = (await microSheet(line)).revision;
+      await post(path, { cultureResult: "NO_GROWTH", expectedRevision: now });
+    });
+
     it("refuses the same organism twice on one culture", async () => {
       const order = await orderAndReceive([culture.id]);
       const line = lineFor(order, culture);
@@ -710,6 +730,18 @@ describe("microbiology and narrative results", () => {
       // An omitted section is absent, not merged: a narrative is one
       // document, and merging would make deleting a paragraph impossible.
       expect(saved.result?.microscopy).toBeNull();
+    });
+
+    it("refuses to replace a report that moved since it was opened", async () => {
+      const order = await orderAndReceive([biopsy.id]);
+      const line = lineFor(order, biopsy);
+      const path = `/order-items/${line}/narrative-result`;
+      const opened = (await narrativeSheet(line)).revision;
+
+      await post(path, { impression: "Chronic gastritis", expectedRevision: opened });
+      await post(path, { impression: "Chronic gastritis", expectedRevision: opened });
+      await post(path, { impression: "Normal", expectedRevision: opened }, token, 409);
+      expect((await narrativeSheet(line)).result?.impression).toBe("Chronic gastritis");
     });
 
     it("copies a template into the draft rather than referencing it", async () => {

@@ -17,6 +17,7 @@ import type {
   ApplyNarrativeTemplateDto,
   SaveNarrativeResultDto,
 } from "./dto/narrative.dto.js";
+import { assertUnmoved, narrativeRevision } from "./stale-sheet.js";
 
 /** The four sections, in the order a report prints them. */
 type Section = "grossDescription" | "microscopy" | "impression" | "note";
@@ -105,11 +106,13 @@ export class NarrativeService {
     dto: SaveNarrativeResultDto,
   ): Promise<NarrativeSheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.lifecycle.loadSheet(context, orderItemId, "NARRATIVE", manager);
       this.lifecycle.assertEnterable(entry);
 
       const result = await this.upsert(manager, context, entry);
       this.assertDraft(result);
+      assertUnmoved(dto.expectedRevision, narrativeRevision(result), narrativeRevision(dto));
 
       await this.repositories
         .inTransaction(NarrativeResult, context, manager)
@@ -134,6 +137,7 @@ export class NarrativeService {
     dto: ApplyNarrativeTemplateDto,
   ): Promise<NarrativeSheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.lifecycle.loadSheet(context, orderItemId, "NARRATIVE", manager);
       this.lifecycle.assertEnterable(entry);
 
@@ -172,12 +176,14 @@ export class NarrativeService {
     dto: SaveNarrativeResultDto,
   ): Promise<NarrativeSheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.lifecycle.loadSheet(context, orderItemId, "NARRATIVE", manager);
       this.lifecycle.assertEnterable(entry);
 
       const results = this.repositories.inTransaction(NarrativeResult, context, manager);
       const result = await this.upsert(manager, context, entry);
       this.assertDraft(result);
+      assertUnmoved(dto.expectedRevision, narrativeRevision(result), narrativeRevision(dto));
 
       const sections = this.sections(dto);
       const impression = sections.impression ?? null;
@@ -217,6 +223,7 @@ export class NarrativeService {
     dto: AmendNarrativeResultDto,
   ): Promise<NarrativeSheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.lifecycle.loadSheet(context, orderItemId, "NARRATIVE", manager);
       this.lifecycle.assertAmendable(entry);
 
@@ -230,6 +237,7 @@ export class NarrativeService {
             "Save it as a draft and submit it in the usual way.",
         });
       }
+      assertUnmoved(dto.expectedRevision, narrativeRevision(result), narrativeRevision(dto));
 
       const sections = this.sections(dto);
       const impression = sections.impression ?? null;

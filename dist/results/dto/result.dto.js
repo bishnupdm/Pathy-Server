@@ -20,6 +20,7 @@ const trimToNull = ({ value }) => {
 export class ResultValueDto {
     testParameterId;
     value;
+    was;
 }
 __decorate([
     IsUUID("4"),
@@ -32,6 +33,13 @@ __decorate([
     Transform(trimToNull),
     __metadata("design:type", Object)
 ], ResultValueDto.prototype, "value", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(2000),
+    Transform(trimToNull),
+    __metadata("design:type", Object)
+], ResultValueDto.prototype, "was", void 0);
 export class SaveResultsDto {
     values;
 }

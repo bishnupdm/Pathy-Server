@@ -506,6 +506,10 @@ export class SamplesService {
    * = … AND status = …` — so two technicians scanning the same tube at once
    * cannot both succeed. The loser gets the same refusal as someone who
    * tried an illegal transition, which is what actually happened.
+   *
+   * **The same event sent again is answered with the sample**, not refused.
+   * The first answer was lost, the work is done, and an error would send
+   * somebody looking for a problem that is not there.
    */
   private async transition(
     context: TenantContext,
@@ -516,6 +520,7 @@ export class SamplesService {
     after?: (manager: EntityManager, sample: Sample) => Promise<void>,
   ): Promise<Sample> {
     const sample = await this.findOne(context, id);
+    if (await this.isRecorded(context, id, to as SampleEventType, dto.id)) return sample;
     this.assertTransitionAllowed(sample.status, to);
 
     // Rejection stays open on a withdrawn order: a specimen already drawn
@@ -560,17 +565,33 @@ export class SamplesService {
         if (to === "RECEIVED") await this.startWork(manager, context, sample);
       });
     } catch (error) {
+      // Two copies of one request at once: the other one landed.
+      if (await this.isRecorded(context, id, to as SampleEventType, dto.id))
+        return this.findOne(context, id);
       if (sqlStateOf(error) !== SqlState.UNIQUE_VIOLATION) throw error;
 
-      // Only reachable when the client minted the event id. A replay is not
-      // an error the caller can act on beyond knowing it already landed.
+      // The id belongs to something else — another sample, or another step.
       throw new ConflictException({
         code: ApiErrorCode.CONFLICT,
-        message: "That event has already been recorded against this sample.",
+        message: "That event identifier is already in use. Generate a new one and retry.",
       });
     }
 
     return this.findOne(context, id);
+  }
+
+  private async isRecorded(
+    context: TenantContext,
+    sampleId: string,
+    eventType: SampleEventType,
+    id: string | undefined,
+  ): Promise<boolean> {
+    if (id === undefined) return false;
+    return (
+      (await this.repositories
+        .for(SampleEvent, context)
+        .count({ where: { id, sampleId, eventType } })) > 0
+    );
   }
 
   /**

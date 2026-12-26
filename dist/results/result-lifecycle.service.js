@@ -117,6 +117,9 @@ let ResultLifecycleService = class ResultLifecycleService {
     get verificationRequired() {
         return this.requireVerification;
     }
+    async lockSheet(manager, orderItemId) {
+        await manager.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [orderItemId]);
+    }
     async loadSheet(context, orderItemId, expected, manager) {
         const items = manager
             ? this.repositories.inTransaction(OrderItem, context, manager)

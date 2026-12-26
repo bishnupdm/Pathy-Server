@@ -22,6 +22,7 @@ import { CriticalValueAcknowledgement } from "./entities/critical-value-acknowle
 import { ResultVersion } from "./entities/result-version.entity.js";
 import { Result } from "./entities/result.entity.js";
 import { resultVersionView, resultView } from "./result.view.js";
+import { sameValue, staleSheet } from "./stale-sheet.js";
 const NUMERIC_VALUE = /^-?\d{1,10}(\.\d{1,4})?$/;
 const FLAG_FROM_RANGE = `
   CASE
@@ -96,6 +97,7 @@ let ResultsService = class ResultsService {
     }
     async saveDraft(context, orderItemId, dto) {
         await this.dataSource.transaction(async (manager) => {
+            await this.lifecycle.lockSheet(manager, orderItemId);
             const entry = await this.loadContext(context, orderItemId, manager);
             this.lifecycle.assertEnterable(entry);
             await this.applyValues(manager, context, entry, dto.values);
@@ -104,10 +106,11 @@ let ResultsService = class ResultsService {
     }
     async submit(context, orderItemId, dto) {
         await this.dataSource.transaction(async (manager) => {
+            await this.lifecycle.lockSheet(manager, orderItemId);
             const entry = await this.loadContext(context, orderItemId, manager);
             this.lifecycle.assertEnterable(entry);
             if (dto.values && dto.values.length > 0) {
-                await this.applyValues(manager, context, entry, dto.values);
+                await this.applyValues(manager, context, entry, dto.values, true);
             }
             await this.evaluateCalculated(manager, context, entry);
             const results = this.repositories.inTransaction(Result, context, manager);
@@ -296,7 +299,7 @@ let ResultsService = class ResultsService {
             await results.update({ id: row.id }, { referenceRangeId: applicable.get(row.testParameterId)?.id ?? null });
         }
     }
-    async applyValues(manager, context, entry, values) {
+    async applyValues(manager, context, entry, values, stating = false) {
         const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
         const results = this.repositories.inTransaction(Result, context, manager);
         const existing = await results.find({ where: { orderItemId: entry.orderItem.id } });
@@ -319,7 +322,20 @@ let ResultsService = class ResultsService {
                 });
             }
             const columns = this.valueColumns(parameter, entered.value ?? null, options.filter((option) => option.testParameterId === parameter.id));
-            await this.writeValue(results, entry, rows.get(parameter.id), parameter, columns);
+            const row = rows.get(parameter.id);
+            if (entered.was !== undefined) {
+                const stored = row?.valueNumeric ?? row?.valueText ?? null;
+                const sent = columns.valueNumeric ?? columns.valueText;
+                const same = (left, right) => sameValue(left, right, parameter.dataType);
+                if (!stating && same(sent, entered.was))
+                    continue;
+                if (!same(stored, entered.was) && !same(stored, sent)) {
+                    throw staleSheet(`Somebody else has ${stored === null ? "cleared" : "changed"} ${parameter.name}` +
+                        `${stored === null ? "" : ` to ${stored}`} since you opened this sheet. ` +
+                        "Nothing was saved.");
+                }
+            }
+            await this.writeValue(results, entry, row, parameter, columns);
         }
     }
     async evaluateCalculated(manager, context, entry, restate = false) {

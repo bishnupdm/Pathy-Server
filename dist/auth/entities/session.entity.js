@@ -18,6 +18,7 @@ let Session = class Session extends BaseEntity {
     expiresAt;
     revokedAt;
     replacedById;
+    usedAt;
     userAgent;
     ipAddress;
     isUsable(now = new Date()) {
@@ -53,6 +54,10 @@ __decorate([
     Column({ name: "replaced_by_id", type: "uuid", nullable: true }),
     __metadata("design:type", Object)
 ], Session.prototype, "replacedById", void 0);
+__decorate([
+    Column({ name: "used_at", type: "timestamptz", nullable: true }),
+    __metadata("design:type", Object)
+], Session.prototype, "usedAt", void 0);
 __decorate([
     Column({ name: "user_agent", type: "varchar", length: 400, nullable: true }),
     __metadata("design:type", Object)

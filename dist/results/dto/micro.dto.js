@@ -82,6 +82,7 @@ export class SaveMicroResultDto {
     colonyCount;
     note;
     isolates;
+    expectedRevision;
 }
 __decorate([
     IsOptional(),
@@ -110,6 +111,12 @@ __decorate([
     Type(() => IsolateDto),
     __metadata("design:type", Array)
 ], SaveMicroResultDto.prototype, "isolates", void 0);
+__decorate([
+    IsOptional(),
+    IsString(),
+    MaxLength(64),
+    __metadata("design:type", String)
+], SaveMicroResultDto.prototype, "expectedRevision", void 0);
 export class SubmitMicroResultDto extends SaveMicroResultDto {
 }
 export class AmendMicroResultDto extends SaveMicroResultDto {

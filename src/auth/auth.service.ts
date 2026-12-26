@@ -167,10 +167,17 @@ export class AuthService {
   /**
    * Rotate a refresh token.
    *
-   * Each refresh mints a new session row and closes the old one. Presenting a
-   * token that was already rotated means two parties hold it, which can only
-   * happen if it was captured — so the entire chain for that user is revoked
-   * rather than merely refusing the request.
+   * Each refresh mints a new session row and closes the old one. A token that
+   * was already rotated comes back for one of two reasons.
+   *
+   * **The answer was lost.** The connection dropped after the server renewed
+   * and before the browser heard, so the browser still holds the old token
+   * and nobody has ever used the new one. That replacement is closed and a
+   * fresh one issued. There is no time limit: the connection may be down for
+   * an hour.
+   *
+   * **It was captured.** The replacement has been used, so two parties hold
+   * this chain, and every session for that user is revoked.
    */
   async refresh(refreshToken: string, context: SignInContext): Promise<AuthTokens> {
     const tokenHash = this.tokens.hashRefreshToken(refreshToken);
@@ -178,7 +185,7 @@ export class AuthService {
 
     if (!session) throw this.invalidSession();
 
-    if (!session.isUsable()) {
+    if (!session.isUsable() && !(await this.withdrawUnused(session))) {
       if (session.replacedById !== null) {
         this.logger.error(
           `Refresh token reuse detected for user ${session.userId}; revoking all sessions`,
@@ -203,6 +210,24 @@ export class AuthService {
     await this.sessions.save(session);
 
     return issued;
+  }
+
+  /**
+   * Close the replacement of a renewed session, if nobody ever used it.
+   *
+   * One conditional statement, so a request arriving with the replacement at
+   * the same moment either counts as its first use or finds it closed. A
+   * replacement that was signed out, or itself renewed, is already closed and
+   * does not match.
+   */
+  private async withdrawUnused(session: Session): Promise<boolean> {
+    if (session.replacedById === null || session.expiresAt <= new Date()) return false;
+
+    const { affected } = await this.sessions.update(
+      { id: session.replacedById, usedAt: IsNull(), revokedAt: IsNull() },
+      { revokedAt: new Date() },
+    );
+    return affected === 1;
   }
 
   /**
@@ -235,6 +260,16 @@ export class AuthService {
 
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user || user.status !== "ACTIVE") return null;
+
+    // Once per session, and before anything is answered: this is the proof
+    // the browser received it (see `refresh`).
+    if (session.usedAt === null) {
+      const { affected } = await this.sessions.update(
+        { id: session.id, revokedAt: IsNull() },
+        { usedAt: new Date() },
+      );
+      if (affected === 0) return null;
+    }
 
     // Resolved here, where the session row is already loaded: one round trip,
     // and no dependence on the order Nest happens to run two global guards.
@@ -337,6 +372,7 @@ export class AuthService {
         expiresAt: refresh.expiresAt,
         revokedAt: null,
         replacedById: null,
+        usedAt: null,
         userAgent: context.userAgent?.slice(0, 400) ?? null,
         ipAddress: context.ipAddress,
       }),

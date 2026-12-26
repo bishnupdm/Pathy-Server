@@ -17,8 +17,9 @@ import { User } from "../../users/entities/user.entity.js";
  * there is no dictionary to defend against and the lookup must stay indexable.
  *
  * `replaced_by_id` records rotation. Each refresh mints a new row and closes
- * the old one, so presenting an already-rotated token means the token was
- * captured — see `AuthService.refresh`.
+ * the old one. Presenting an already-rotated token means either that the
+ * answer carrying its replacement was lost or that the token was captured, and
+ * `used_at` on the replacement tells which — see `AuthService.refresh`.
  */
 @Entity("sessions")
 @Index("uq_sessions_token_hash", ["tokenHash"], { unique: true })
@@ -60,6 +61,10 @@ export class Session extends BaseEntity {
   /** The session this one was rotated into, if any. */
   @Column({ name: "replaced_by_id", type: "uuid", nullable: true })
   replacedById!: string | null;
+
+  /** When a request was first made with this session. Null until one is. */
+  @Column({ name: "used_at", type: "timestamptz", nullable: true })
+  usedAt!: Date | null;
 
   /**
    * Device metadata for security review (docs/PRD.md §19).

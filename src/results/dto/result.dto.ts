@@ -41,6 +41,18 @@ export class ResultValueDto {
   @MaxLength(2000)
   @Transform(trimToNull)
   value?: string | null;
+
+  /**
+   * What the sheet showed when it was opened, `null` for blank.
+   *
+   * With it, a value somebody else has changed meanwhile is refused instead
+   * of overwritten. Without it the write is unconditional.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  @Transform(trimToNull)
+  was?: string | null;
 }
 
 /** Values keyed in against one ordered test. Saved as drafts. */

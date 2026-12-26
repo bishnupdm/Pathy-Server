@@ -9,6 +9,7 @@ import type {
 } from "./entities/micro-result-version.entity.js";
 import type { MicroResult } from "./entities/micro-result.entity.js";
 import type { SheetContext } from "./result-lifecycle.service.js";
+import { cultureRevision } from "./stale-sheet.js";
 
 /** One cell of the grid on the wire. */
 export interface SusceptibilityView {
@@ -84,6 +85,8 @@ export interface MicroSheet {
   /** Whether submitting hands the sheet on, or finishes it — see `EntrySheet`. */
   requiresVerification: boolean;
   result: MicroResultView | null;
+  /** What the finding says now, for `expectedRevision` on the next save. */
+  revision: string;
   organisms: Organism[];
   antibiotics: Antibiotic[];
   versions: MicroResultVersionView[];
@@ -107,6 +110,7 @@ export function microSheetView(input: {
     blockedReason: input.blockedReason,
     requiresVerification: input.requiresVerification,
     result: input.result === null ? null : microResultView(input.result),
+    revision: cultureRevision(input.result),
     organisms: input.organisms,
     antibiotics: input.antibiotics,
     versions: input.versions.map(microVersionView),

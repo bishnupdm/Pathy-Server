@@ -30,6 +30,7 @@ import type {
   SaveResultsDto,
   SubmitResultsDto,
 } from "./dto/result.dto.js";
+import { sameValue, staleSheet } from "./stale-sheet.js";
 
 /**
  * What a `NUMERIC` parameter will accept.
@@ -223,6 +224,9 @@ export class ResultsService {
    * often as the technician likes. What it may not be is a value that has
    * already been stated — a submitted result is superseded by a new version
    * carrying a reason (Phase 11.5), never edited in place.
+   *
+   * Where the request says what each value `was`, one this person did not
+   * touch is left alone, so two people can fill in one panel together.
    */
   async saveDraft(
     context: TenantContext,
@@ -230,6 +234,7 @@ export class ResultsService {
     dto: SaveResultsDto,
   ): Promise<EntrySheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.loadContext(context, orderItemId, manager);
       this.lifecycle.assertEnterable(entry);
       await this.applyValues(manager, context, entry, dto.values);
@@ -270,11 +275,12 @@ export class ResultsService {
     dto: SubmitResultsDto,
   ): Promise<EntrySheet> {
     await this.dataSource.transaction(async (manager) => {
+      await this.lifecycle.lockSheet(manager, orderItemId);
       const entry = await this.loadContext(context, orderItemId, manager);
       this.lifecycle.assertEnterable(entry);
 
       if (dto.values && dto.values.length > 0) {
-        await this.applyValues(manager, context, entry, dto.values);
+        await this.applyValues(manager, context, entry, dto.values, true);
       }
 
       await this.evaluateCalculated(manager, context, entry);
@@ -659,12 +665,16 @@ export class ResultsService {
    * numeric parameter takes a number, an option parameter one of its own
    * options, and a calculated parameter takes nothing at all, because it is
    * derived rather than measured.
+   *
+   * `stating` is a submission. It may sign the whole sheet, so there even a
+   * value this person left alone has to be the one they were looking at.
    */
   private async applyValues(
     manager: EntityManager,
     context: TenantContext,
     entry: EntryContext,
     values: readonly ResultValueDto[],
+    stating = false,
   ): Promise<void> {
     const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
     const results = this.repositories.inTransaction(Result, context, manager);
@@ -698,7 +708,24 @@ export class ResultsService {
         options.filter((option) => option.testParameterId === parameter.id),
       );
 
-      await this.writeValue(results, entry, rows.get(parameter.id), parameter, columns);
+      const row = rows.get(parameter.id);
+      if (entered.was !== undefined) {
+        const stored = row?.valueNumeric ?? row?.valueText ?? null;
+        const sent = columns.valueNumeric ?? columns.valueText;
+        const same = (left: string | null, right: string | null) =>
+          sameValue(left, right, parameter.dataType);
+
+        if (!stating && same(sent, entered.was)) continue;
+        if (!same(stored, entered.was) && !same(stored, sent)) {
+          throw staleSheet(
+            `Somebody else has ${stored === null ? "cleared" : "changed"} ${parameter.name}` +
+              `${stored === null ? "" : ` to ${stored}`} since you opened this sheet. ` +
+              "Nothing was saved.",
+          );
+        }
+      }
+
+      await this.writeValue(results, entry, row, parameter, columns);
     }
   }
 

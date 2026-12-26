@@ -34,6 +34,9 @@ export class SaveNarrativeResultDto {
   @IsOptional() @IsString() @MaxLength(20000) @Transform(trimToNull) impression?: string | null;
 
   @IsOptional() @IsString() @MaxLength(20000) @Transform(trimToNull) note?: string | null;
+
+  /** The `revision` of the sheet this was typed on. Refused if it has moved. */
+  @IsOptional() @IsString() @MaxLength(64) expectedRevision?: string;
 }
 
 export class SubmitNarrativeResultDto extends SaveNarrativeResultDto {}

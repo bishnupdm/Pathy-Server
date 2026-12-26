@@ -601,13 +601,20 @@ describe("samples", () => {
       expect(events[0]?.eventType).toBe("COLLECTED");
     });
 
-    it("treats a replayed client-minted event id as a conflict, not a duplicate", async () => {
+    it("answers a replayed event with the sample, and records it once", async () => {
       const eventId = "11111111-1111-4111-8111-111111111111";
       await act(sampleId, "collect", { id: eventId });
 
-      // The sample has moved on, so the replay is refused on the transition
-      // rule before the id is ever reached — and the history stays at three.
-      await act(sampleId, "collect", { id: eventId }, token, 400);
+      // The first answer was lost, so the device sends the same event again —
+      // even after a colleague has moved the tube on.
+      const replayed = await act(sampleId, "collect", { id: eventId });
+      expect(dataOf<SampleRow>(replayed).status).toBe("COLLECTED");
+      await act(sampleId, "receive");
+      const later = await act(sampleId, "collect", { id: eventId });
+      expect(dataOf<SampleRow>(later).status).toBe("RECEIVED");
+
+      // The same id for a different step is not a replay.
+      await act(sampleId, "reject", { id: eventId, reason: "Clotted" }, token, 409);
 
       const events = await eventsOf(sampleId);
       expect(events.filter((event) => event.id === eventId)).toHaveLength(1);
