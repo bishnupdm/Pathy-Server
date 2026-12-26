@@ -1,7 +1,9 @@
 import { VersioningType } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import compression from "compression";
 import cookieParser from "cookie-parser";
+import type { NextFunction, Request, Response } from "express";
 
 import { LAB_ID_HEADER } from "./common/http/lab-id.js";
 import { REQUEST_ID_HEADER } from "./common/middleware/request-id.middleware.js";
@@ -28,6 +30,30 @@ const LOG_LEVEL_ORDER = ["error", "warn", "log", "debug", "verbose"] as const;
  * error envelope.
  */
 const JSON_BODY_LIMIT = "2mb";
+
+/**
+ * How long a browser may remember that it is allowed to call this API.
+ *
+ * Without it the browser asks before almost every request, which on a weak
+ * connection is the slowest part of it. Two hours is the most Chrome honours.
+ * Where the application and the API share one address nothing is asked at all
+ * (docs/DEPLOYMENT.md, "One address").
+ */
+const PERMISSION_SECONDS = 2 * 60 * 60;
+
+/**
+ * Nothing here may be kept by a cache on the way, nor on a shared computer's
+ * disk: almost every answer is about a patient. A handler that knows better
+ * sets its own.
+ */
+function keepNothing(_request: Request, response: Response, next: NextFunction): void {
+  response.setHeader("Cache-Control", "no-store");
+  next();
+}
+
+/** Tokens are left out: a secret is never compressed beside anything else. */
+const compressed = (request: Request, response: Response): boolean =>
+  !request.path.startsWith("/api/v1/auth/") && compression.filter(request, response);
 
 /**
  * Everything that must be true of the application before it serves a
@@ -62,6 +88,9 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
   // deployment vouches for, or a caller could name any address it liked.
   if (config.safety.trustProxyHops > 0) app.set("trust proxy", config.safety.trustProxyHops);
 
+  app.use(keepNothing);
+  app.use(compression({ filter: compressed }));
+
   // The refresh token travels as an httpOnly cookie, so it must be parsed
   // before any handler reads it.
   app.use(cookieParser());
@@ -69,6 +98,7 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
   app.enableCors({
     origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
     credentials: true,
+    maxAge: PERMISSION_SECONDS,
     // Without this the browser cannot read the correlation id, which makes
     // a failed request much harder to report. `x-lab-id` is exposed beside
     // it for the same reason: a screenshot of the network tab, or a saved
