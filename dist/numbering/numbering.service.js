@@ -19,7 +19,7 @@ export const NumberScope = {
 const PREFIX = {
     PATIENT: "P",
     VISIT: "V",
-    ORDER: "ORD",
+    ORDER: "",
     INVOICE: "INV",
     PAYMENT: "RCP",
     SAMPLE: "S",
@@ -28,10 +28,14 @@ const PREFIX = {
     DISPATCH: "DSP",
 };
 const WIDTH = 6;
+const ORDER_WIDTH = 5;
 const NO_PARTITION = "-";
+const NO_PERIOD = "-";
+const PATIENT_BASE = 10000n;
 let NumberingService = class NumberingService {
     async next(manager, scope, tenantId, scopeKey = NO_PARTITION, now = new Date()) {
-        const period = String(now.getUTCFullYear());
+        const isPatient = scope === NumberScope.PATIENT;
+        const period = isPatient ? NO_PERIOD : String(now.getUTCFullYear());
         const rows = await manager.query(`INSERT INTO "number_counters" ("tenant_id", "scope", "scope_key", "period", "last_value")
        VALUES ($1, $2, $3, $4, 1)
        ON CONFLICT ("tenant_id", "scope", "scope_key", "period")
@@ -39,6 +43,11 @@ let NumberingService = class NumberingService {
                        "updated_at" = now()
        RETURNING "last_value"`, [tenantId, scope, scopeKey, period]);
         const value = rows[0]?.last_value ?? "1";
+        if (isPatient)
+            return `${PREFIX[scope]}${String(PATIENT_BASE + BigInt(value))}`;
+        if (scope === NumberScope.ORDER) {
+            return `${period.slice(-2)}${value.padStart(ORDER_WIDTH, "0")}`;
+        }
         return `${PREFIX[scope]}-${period}-${value.padStart(WIDTH, "0")}`;
     }
 };

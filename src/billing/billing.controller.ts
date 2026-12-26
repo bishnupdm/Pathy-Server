@@ -60,6 +60,14 @@ export class InvoicesController {
     return withMeta(rows, meta);
   }
 
+  /** Totals over the list's own filters. Declared before `:id`, which would
+   * otherwise claim the path. */
+  @RequirePermissions("billing:read")
+  @Get("summary")
+  summary(@CurrentTenant() tenant: TenantContext, @Query() query: InvoiceQueryDto) {
+    return this.billing.summariseInvoices(tenant, query);
+  }
+
   @RequirePermissions("billing:read")
   @Get(":id")
   findOne(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {

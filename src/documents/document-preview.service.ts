@@ -114,7 +114,7 @@ function sampleReport(): ReportDocument {
       ageIsEstimated: false,
     },
     order: {
-      number: "ORD-000456",
+      number: "2600456",
       placedAt: AT("2026-03-04T09:15:00+05:30"),
       priority: "ROUTINE",
       referringDoctor: "Dr. R. Example",
@@ -302,7 +302,7 @@ function sampleBill(): BillDocument {
       status: "PARTIALLY_PAID",
     },
     order: {
-      number: "ORD-000456",
+      number: "2600456",
       placedAt: AT("2026-03-04T09:15:00+05:30"),
       referringDoctor: "Dr. R. Example",
       visitNumber: "VIS-000210",
@@ -420,7 +420,7 @@ function sampleReceipt(): ReceiptDocument {
       balanceAfter: "500.00",
     },
     order: {
-      number: "ORD-000456",
+      number: "2600456",
       placedAt: AT("2026-03-04T09:15:00+05:30"),
       visitNumber: "VIS-000210",
       referringDoctor: "Dr. R. Example",

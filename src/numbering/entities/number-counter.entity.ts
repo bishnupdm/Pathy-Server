@@ -17,7 +17,8 @@ import { Column, Entity, PrimaryColumn, UpdateDateColumn } from "typeorm";
  * branch id for visit numbers, whose uniqueness is per branch
  * (docs/DATABASE.md §18), and a single placeholder for patient codes, whose
  * uniqueness is per tenant (§17). `period` restarts the count each year so
- * the identifiers stay short and readable.
+ * the identifiers stay short and readable — except for patients, whose
+ * count never restarts and whose `period` is the placeholder `-`.
  */
 @Entity("number_counters")
 export class NumberCounter {
@@ -32,7 +33,7 @@ export class NumberCounter {
   @PrimaryColumn({ name: "scope_key", type: "varchar", length: 64 })
   scopeKey!: string;
 
-  /** Calendar year the count belongs to. */
+  /** Calendar year the count belongs to, or `-` when it never restarts. */
   @PrimaryColumn({ name: "period", type: "varchar", length: 8 })
   period!: string;
 

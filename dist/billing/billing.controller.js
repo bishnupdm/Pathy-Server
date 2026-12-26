@@ -29,6 +29,9 @@ let InvoicesController = class InvoicesController {
         const { rows, meta } = await this.billing.listInvoices(tenant, query);
         return withMeta(rows, meta);
     }
+    summary(tenant, query) {
+        return this.billing.summariseInvoices(tenant, query);
+    }
     findOne(tenant, id) {
         return this.billing.findInvoice(tenant, id);
     }
@@ -70,6 +73,15 @@ __decorate([
     __metadata("design:paramtypes", [Object, InvoiceQueryDto]),
     __metadata("design:returntype", Promise)
 ], InvoicesController.prototype, "list", null);
+__decorate([
+    RequirePermissions("billing:read"),
+    Get("summary"),
+    __param(0, CurrentTenant()),
+    __param(1, Query()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, InvoiceQueryDto]),
+    __metadata("design:returntype", void 0)
+], InvoicesController.prototype, "summary", null);
 __decorate([
     RequirePermissions("billing:read"),
     Get(":id"),

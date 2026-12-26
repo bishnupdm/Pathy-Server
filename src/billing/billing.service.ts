@@ -25,6 +25,28 @@ import type {
   PaymentQueryDto,
 } from "./dto/billing.dto.js";
 
+/** Totals over a filtered set of invoices. Amounts are decimal strings. */
+export interface InvoiceSummary {
+  count: number;
+  billed: string;
+  received: string;
+  due: string;
+}
+
+/**
+ * The digits to look a phone number up by, or null when the text is not one.
+ *
+ * Only something written like a phone number counts: taking the digits out of
+ * any search would make the patient code `P10001` match every number holding
+ * 10001. Ten trailing digits at most, so "+91 98765 43210" and "09876543210"
+ * both find a patient recorded as 9876543210.
+ */
+function phoneDigits(search: string): string | null {
+  if (!/^[\d\s+()-]+$/.test(search)) return null;
+  const digits = search.replace(/\D/g, "");
+  return digits.length >= 4 ? digits.slice(-10) : null;
+}
+
 /** The statuses an invoice holds while money is still owed. */
 const OUTSTANDING: readonly string[] = ["ISSUED", "PARTIALLY_PAID"];
 
@@ -111,43 +133,48 @@ export class BillingService {
       .skip(skip)
       .take(take);
 
-    // Asking for a branch outside the grant narrows the result to nothing
-    // rather than widening it: the predicate above still stands.
-    if (query.branchId) {
-      builder.andWhere("invoice.branchId = :branchId", { branchId: query.branchId });
-    }
-    if (query.orderId) builder.andWhere("invoice.orderId = :orderId", { orderId: query.orderId });
-    if (query.patientId) {
-      builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
-    }
-    if (query.status === "OUTSTANDING") {
-      builder.andWhere("invoice.status IN (:...outstanding)", { outstanding: OUTSTANDING });
-    } else if (query.status && query.status !== "ALL") {
-      builder.andWhere("invoice.status = :status", { status: query.status });
-    }
-    if (query.from) builder.andWhere("invoice.createdAt >= :from", { from: query.from });
-    if (query.to) {
-      // Inclusive of the whole closing day: `to` is a calendar date and the
-      // column is an instant, so a plain `<=` would exclude that morning.
-      builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
-    }
-    if (query.doctorId) {
-      builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
-    }
-    if (query.search) {
-      builder.andWhere(
-        "(invoice.invoiceNumber ILIKE :search" +
-          " OR order.orderNumber ILIKE :search" +
-          " OR patient.patientCode ILIKE :search" +
-          " OR patient.firstName ILIKE :search" +
-          " OR patient.lastName ILIKE :search)",
-        { search: `%${query.search}%` },
-      );
-    }
+    this.applyInvoiceFilters(builder, query);
 
     const [rows, total] = await builder.getManyAndCount();
 
     return { rows, meta: paginatedMeta(page, pageSize, total) };
+  }
+
+  /**
+   * What the listed invoices add up to: billed, received and still due.
+   *
+   * Takes the list's own filters through the same function, so the figures
+   * describe exactly the rows beneath them — every page of them, not the one
+   * on screen. A cancelled invoice is left out: nobody was billed for it and
+   * nobody owes it.
+   *
+   * `received` is what has been received **against these invoices**, whenever
+   * it came in. It is not the cash taken in the window, which is a question
+   * about payments.
+   *
+   * Summed in SQL over NUMERIC and returned as strings, like every amount.
+   */
+  async summariseInvoices(context: TenantContext, query: InvoiceQueryDto): Promise<InvoiceSummary> {
+    const empty: InvoiceSummary = { count: 0, billed: "0.00", received: "0.00", due: "0.00" };
+    if (context.authorizedBranchIds.length === 0) return empty;
+
+    const builder = this.invoiceQuery(context).andWhere("invoice.status <> 'CANCELLED'");
+    this.applyInvoiceFilters(builder, query);
+
+    const row = await builder
+      .select("count(*)", "count")
+      .addSelect("round(coalesce(sum(invoice.total), 0), 2)", "billed")
+      .addSelect("round(coalesce(sum(invoice.paidAmount), 0), 2)", "received")
+      .addSelect("round(coalesce(sum(invoice.balanceAmount), 0), 2)", "due")
+      .getRawOne<{ count: string; billed: string; received: string; due: string }>();
+
+    if (!row) return empty;
+    return {
+      count: Number(row.count),
+      billed: row.billed,
+      received: row.received,
+      due: row.due,
+    };
   }
 
   /**
@@ -717,6 +744,50 @@ export class BillingService {
       .andWhere("invoice.branchId IN (:...authorizedBranches)", {
         authorizedBranches: context.authorizedBranchIds,
       });
+  }
+
+  /** What a caller asked to narrow by. Shared, so a total matches its list. */
+  private applyInvoiceFilters(builder: SelectQueryBuilder<Invoice>, query: InvoiceQueryDto): void {
+    // Asking for a branch outside the grant narrows the result to nothing
+    // rather than widening it: the predicate above still stands.
+    if (query.branchId) {
+      builder.andWhere("invoice.branchId = :branchId", { branchId: query.branchId });
+    }
+    if (query.orderId) builder.andWhere("invoice.orderId = :orderId", { orderId: query.orderId });
+    if (query.patientId) {
+      builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
+    }
+    if (query.status === "OUTSTANDING") {
+      builder.andWhere("invoice.status IN (:...outstanding)", { outstanding: OUTSTANDING });
+    } else if (query.status && query.status !== "ALL") {
+      builder.andWhere("invoice.status = :status", { status: query.status });
+    }
+    if (query.from) builder.andWhere("invoice.createdAt >= :from", { from: query.from });
+    if (query.to) {
+      // Inclusive of the whole closing day: `to` is a calendar date and the
+      // column is an instant, so a plain `<=` would exclude that morning.
+      builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
+    }
+    if (query.doctorId) {
+      builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
+    }
+    if (query.search) {
+      const phone = phoneDigits(query.search);
+      builder.andWhere(
+        "(invoice.invoiceNumber ILIKE :search" +
+          " OR order.orderNumber ILIKE :search" +
+          " OR patient.patientCode ILIKE :search" +
+          " OR patient.firstName ILIKE :search" +
+          " OR patient.lastName ILIKE :search" +
+          " OR (patient.firstName || ' ' || coalesce(patient.lastName, '')) ILIKE :search" +
+          (phone ? " OR regexp_replace(patient.phone, '\\D', '', 'g') LIKE :phone" : "") +
+          ")",
+        {
+          search: `%${query.search.trim().replace(/\s+/g, " ")}%`,
+          ...(phone ? { phone: `%${phone}%` } : {}),
+        },
+      );
+    }
   }
 
   /** Branch access is a second axis of authorisation, checked on every read. */

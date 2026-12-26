@@ -209,7 +209,7 @@ describe("orders", () => {
     it("assigns a branch-scoped order number and derives patient and branch from the visit", async () => {
       const order = await placeOrder({ items: [{ testId: cbc.id }] });
 
-      expect(order.orderNumber).toMatch(/^ORD-\d{4}-\d{6}$/);
+      expect(order.orderNumber).toMatch(/^\d{7}$/);
       expect(order.patientId).toBe(patientId);
       expect(order.branchId).toBe(alpha.branch.id);
       expect(order.visitId).toBe(visitId);

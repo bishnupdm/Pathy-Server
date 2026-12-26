@@ -20,8 +20,9 @@ export type NumberScope = (typeof NumberScope)[keyof typeof NumberScope];
 const PREFIX: Record<NumberScope, string> = {
   PATIENT: "P",
   VISIT: "V",
-  // "ORD" rather than "O", which reads as a zero in a column of digits.
-  ORDER: "ORD",
+  // None: a registration number is digits only (`2600006`), which is also
+  // what keeps it from being mistaken for a patient code.
+  ORDER: "",
   INVOICE: "INV",
   // A payment's business identifier is the receipt number the patient is
   // handed, and "RCP" is what it says on the paper (docs/PRD.md §17).
@@ -48,8 +49,23 @@ const PREFIX: Record<NumberScope, string> = {
 /** Zero padding. Six digits is a million a year per counter. */
 const WIDTH = 6;
 
+/**
+ * Padding for a registration number, after its two-digit year. A branch that
+ * passes 99,999 in a year simply gets a longer number, still unique.
+ */
+const ORDER_WIDTH = 5;
+
 /** `scope_key` for a family that is not partitioned within the tenant. */
 const NO_PARTITION = "-";
+
+/** `period` for a family whose count never restarts. */
+const NO_PERIOD = "-";
+
+/**
+ * Added to a patient's count, so the first is `P10001` and every code is
+ * five digits from the start without zero padding.
+ */
+const PATIENT_BASE = 10_000n;
 
 /**
  * Server assignment of business identifiers (docs/DATABASE.md §37).
@@ -95,7 +111,18 @@ const NO_PARTITION = "-";
 @Injectable()
 export class NumberingService {
   /**
-   * Take the next identifier in a family, as `P-2026-000123`.
+   * Take the next identifier in a family, as `INV-2026-000123` — or, for a
+   * patient, as `P10001`, and for an order, as `2600123`.
+   *
+   * A patient code carries no year and its count never restarts: a patient
+   * is registered once and returns for years, whereas an order or a bill
+   * belongs to a date. Codes issued before this format (`P-2026-000008`)
+   * are kept as they are; the hyphens mean the two can never collide.
+   *
+   * An order's number is the "Reg. no." staff read aloud and type, so it is
+   * the two-digit year and the count with nothing between them. Orders
+   * numbered before this keep `ORD-2026-000006`; the letters mean the two
+   * can never collide. Treat both as opaque text.
    *
    * @param manager  the transaction the record itself is being written in
    * @param tenantId from the request's `TenantContext`, never from a client
@@ -108,7 +135,8 @@ export class NumberingService {
     scopeKey: string = NO_PARTITION,
     now: Date = new Date(),
   ): Promise<string> {
-    const period = String(now.getUTCFullYear());
+    const isPatient = scope === NumberScope.PATIENT;
+    const period = isPatient ? NO_PERIOD : String(now.getUTCFullYear());
 
     const rows = await manager.query<{ last_value: string }[]>(
       `INSERT INTO "number_counters" ("tenant_id", "scope", "scope_key", "period", "last_value")
@@ -120,9 +148,14 @@ export class NumberingService {
       [tenantId, scope, scopeKey, period],
     );
 
-    // `bigint` comes back as a string; it is only ever formatted, never
-    // used in arithmetic, so it stays one.
+    // `bigint` comes back as a string, and never passes through a double.
     const value = rows[0]?.last_value ?? "1";
+
+    if (isPatient) return `${PREFIX[scope]}${String(PATIENT_BASE + BigInt(value))}`;
+
+    if (scope === NumberScope.ORDER) {
+      return `${period.slice(-2)}${value.padStart(ORDER_WIDTH, "0")}`;
+    }
 
     return `${PREFIX[scope]}-${period}-${value.padStart(WIDTH, "0")}`;
   }

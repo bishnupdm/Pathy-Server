@@ -990,6 +990,71 @@ describe("billing", () => {
       expect(dataOf<InvoiceRow[]>(response)).toHaveLength(1);
     });
 
+    it("finds an invoice by the patient's full name or phone number", async () => {
+      const invoice = await raiseInvoice({ orderId });
+      await dataSource.query(`UPDATE "patients" SET "phone" = '98765 43210'`);
+
+      const find = async (search: string): Promise<string[]> => {
+        const response = await request(httpServer(app))
+          .get("/api/v1/invoices")
+          .query({ status: "ALL", search })
+          .set(auth(token))
+          .expect(200);
+        return dataOf<InvoiceRow[]>(response).map((row) => row.id);
+      };
+
+      expect(await find("ramesh kumar")).toEqual([invoice.id]);
+      expect(await find("Ramesh  Kumar")).toEqual([invoice.id]);
+      expect(await find("+91 98765-43210")).toEqual([invoice.id]);
+      expect(await find("43210")).toEqual([invoice.id]);
+      expect(await find("Ramesh Rao")).toEqual([]);
+      // Digits inside a code are not a phone number.
+      expect(await find("P43210")).toEqual([]);
+    });
+
+    it("totals what the filters match, leaving cancelled invoices out", async () => {
+      const summary = async (query: Record<string, unknown>, t = token) => {
+        const response = await request(httpServer(app))
+          .get("/api/v1/invoices/summary")
+          .query(query)
+          .set(auth(t))
+          .expect(200);
+        return dataOf<{ count: number; billed: string; received: string; due: string }>(response);
+      };
+      const none = { count: 0, billed: "0.00", received: "0.00", due: "0.00" };
+      expect(await summary({ status: "ALL" })).toEqual(none);
+
+      const invoiceFor = async (): Promise<InvoiceRow> => {
+        const order = await placeOrder(token, [{ testId: cbc.id }]);
+        return raiseInvoice({ orderId: order.id });
+      };
+      const part = await invoiceFor();
+      await pay({ invoiceId: part.id, amount: "100.10", method: "CASH" });
+      const settled = await invoiceFor();
+      await pay({ invoiceId: settled.id, amount: "300.00", method: "CASH" });
+      const withdrawn = await invoiceFor();
+      await request(httpServer(app))
+        .post(`/api/v1/invoices/${withdrawn.id}/cancel`)
+        .set(auth(token))
+        .expect(200);
+
+      // One row a page: the totals are over the match, not the page.
+      expect(await summary({ status: "ALL", pageSize: 1 })).toEqual({
+        count: 2,
+        billed: "600.00",
+        received: "400.10",
+        due: "199.90",
+      });
+      expect(await summary({ status: "OUTSTANDING" })).toEqual({
+        count: 1,
+        billed: "300.00",
+        received: "100.10",
+        due: "199.90",
+      });
+      expect(await summary({ status: "ALL", to: "2020-01-01" })).toEqual(none);
+      expect(await summary({ status: "ALL" }, betaToken)).toEqual(none);
+    });
+
     it("caps page size so one request cannot pull the whole ledger", async () => {
       await request(httpServer(app))
         .get("/api/v1/invoices")

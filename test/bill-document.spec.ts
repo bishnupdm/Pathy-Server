@@ -403,7 +403,7 @@ describe("bill document", () => {
       expect(bill.patient.phone).toBe("8847866051");
       expect(bill.bill.number).toMatch(/^INV-\d{4}-\d{6}$/);
       expect(bill.bill.status).toBe("ISSUED");
-      expect(bill.order.number).toMatch(/^ORD-/);
+      expect(bill.order.number).toMatch(/^\d{7}$/);
       expect(bill.watermark).toBeNull();
     });
 

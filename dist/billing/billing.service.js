@@ -18,6 +18,12 @@ import { Order } from "../orders/entities/order.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { Invoice } from "./entities/invoice.entity.js";
 import { Payment } from "./entities/payment.entity.js";
+function phoneDigits(search) {
+    if (!/^[\d\s+()-]+$/.test(search))
+        return null;
+    const digits = search.replace(/\D/g, "");
+    return digits.length >= 4 ? digits.slice(-10) : null;
+}
 const OUTSTANDING = ["ISSUED", "PARTIALLY_PAID"];
 let BillingService = class BillingService {
     repositories;
@@ -39,37 +45,30 @@ let BillingService = class BillingService {
             .orderBy("invoice.createdAt", "DESC")
             .skip(skip)
             .take(take);
-        if (query.branchId) {
-            builder.andWhere("invoice.branchId = :branchId", { branchId: query.branchId });
-        }
-        if (query.orderId)
-            builder.andWhere("invoice.orderId = :orderId", { orderId: query.orderId });
-        if (query.patientId) {
-            builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
-        }
-        if (query.status === "OUTSTANDING") {
-            builder.andWhere("invoice.status IN (:...outstanding)", { outstanding: OUTSTANDING });
-        }
-        else if (query.status && query.status !== "ALL") {
-            builder.andWhere("invoice.status = :status", { status: query.status });
-        }
-        if (query.from)
-            builder.andWhere("invoice.createdAt >= :from", { from: query.from });
-        if (query.to) {
-            builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
-        }
-        if (query.doctorId) {
-            builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
-        }
-        if (query.search) {
-            builder.andWhere("(invoice.invoiceNumber ILIKE :search" +
-                " OR order.orderNumber ILIKE :search" +
-                " OR patient.patientCode ILIKE :search" +
-                " OR patient.firstName ILIKE :search" +
-                " OR patient.lastName ILIKE :search)", { search: `%${query.search}%` });
-        }
+        this.applyInvoiceFilters(builder, query);
         const [rows, total] = await builder.getManyAndCount();
         return { rows, meta: paginatedMeta(page, pageSize, total) };
+    }
+    async summariseInvoices(context, query) {
+        const empty = { count: 0, billed: "0.00", received: "0.00", due: "0.00" };
+        if (context.authorizedBranchIds.length === 0)
+            return empty;
+        const builder = this.invoiceQuery(context).andWhere("invoice.status <> 'CANCELLED'");
+        this.applyInvoiceFilters(builder, query);
+        const row = await builder
+            .select("count(*)", "count")
+            .addSelect("round(coalesce(sum(invoice.total), 0), 2)", "billed")
+            .addSelect("round(coalesce(sum(invoice.paidAmount), 0), 2)", "received")
+            .addSelect("round(coalesce(sum(invoice.balanceAmount), 0), 2)", "due")
+            .getRawOne();
+        if (!row)
+            return empty;
+        return {
+            count: Number(row.count),
+            billed: row.billed,
+            received: row.received,
+            due: row.due,
+        };
     }
     async findInvoice(context, id) {
         const invoice = await this.invoiceQuery(context).andWhere("invoice.id = :id", { id }).getOne();
@@ -360,6 +359,44 @@ let BillingService = class BillingService {
             .andWhere("invoice.branchId IN (:...authorizedBranches)", {
             authorizedBranches: context.authorizedBranchIds,
         });
+    }
+    applyInvoiceFilters(builder, query) {
+        if (query.branchId) {
+            builder.andWhere("invoice.branchId = :branchId", { branchId: query.branchId });
+        }
+        if (query.orderId)
+            builder.andWhere("invoice.orderId = :orderId", { orderId: query.orderId });
+        if (query.patientId) {
+            builder.andWhere("order.patientId = :patientId", { patientId: query.patientId });
+        }
+        if (query.status === "OUTSTANDING") {
+            builder.andWhere("invoice.status IN (:...outstanding)", { outstanding: OUTSTANDING });
+        }
+        else if (query.status && query.status !== "ALL") {
+            builder.andWhere("invoice.status = :status", { status: query.status });
+        }
+        if (query.from)
+            builder.andWhere("invoice.createdAt >= :from", { from: query.from });
+        if (query.to) {
+            builder.andWhere("invoice.createdAt < (:to::date + interval '1 day')", { to: query.to });
+        }
+        if (query.doctorId) {
+            builder.andWhere("visit.doctorId = :doctorId", { doctorId: query.doctorId });
+        }
+        if (query.search) {
+            const phone = phoneDigits(query.search);
+            builder.andWhere("(invoice.invoiceNumber ILIKE :search" +
+                " OR order.orderNumber ILIKE :search" +
+                " OR patient.patientCode ILIKE :search" +
+                " OR patient.firstName ILIKE :search" +
+                " OR patient.lastName ILIKE :search" +
+                " OR (patient.firstName || ' ' || coalesce(patient.lastName, '')) ILIKE :search" +
+                (phone ? " OR regexp_replace(patient.phone, '\\D', '', 'g') LIKE :phone" : "") +
+                ")", {
+                search: `%${query.search.trim().replace(/\s+/g, " ")}%`,
+                ...(phone ? { phone: `%${phone}%` } : {}),
+            });
+        }
     }
     assertVisibleBranch(context, branchId) {
         if (context.authorizedBranchIds.includes(branchId))

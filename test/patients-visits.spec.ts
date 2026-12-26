@@ -9,6 +9,7 @@ import { PasswordService } from "../src/auth/password.service.js";
 import { Branch } from "../src/branch/entities/branch.entity.js";
 import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
 import { Doctor } from "../src/doctors/entities/doctor.entity.js";
+import { NumberingService, NumberScope } from "../src/numbering/numbering.service.js";
 import {
   createTestingApp,
   dataOf,
@@ -119,8 +120,23 @@ describe("patients and visits", () => {
     it("assigns a tenant-scoped patient code the client never supplies", async () => {
       const patient = await register({ firstName: "Ramesh", lastName: "Kumar", gender: "MALE" });
 
-      expect(patient.patientCode).toMatch(/^P-\d{4}-\d{6}$/);
+      expect(patient.patientCode).toBe("P10001");
       expect(patient.version).toBe(1);
+    });
+
+    it("never restarts the patient count when the year turns", async () => {
+      const numbering = app.get(NumberingService);
+      const next = (scope: NumberScope, at: string): Promise<string> =>
+        dataSource.transaction((manager) =>
+          numbering.next(manager, scope, alpha.tenant.id, undefined, new Date(at)),
+        );
+
+      expect(await next(NumberScope.PATIENT, "2026-12-31T12:00:00Z")).toBe("P10001");
+      expect(await next(NumberScope.PATIENT, "2027-01-01T12:00:00Z")).toBe("P10002");
+
+      // Everything dated still restarts.
+      expect(await next(NumberScope.ORDER, "2026-12-31T12:00:00Z")).toBe("2600001");
+      expect(await next(NumberScope.ORDER, "2027-01-01T12:00:00Z")).toBe("2700001");
     });
 
     it("numbers each laboratory independently", async () => {
@@ -220,7 +236,7 @@ describe("patients and visits", () => {
       const response = await request(httpServer(app))
         .post("/api/v1/patients")
         .set(auth(token))
-        .send({ firstName: "Nobody", gender: "MALE", patientCode: "P-2026-000001" })
+        .send({ firstName: "Nobody", gender: "MALE", patientCode: "P10001" })
         .expect(400);
 
       expect(errorOf(response).code).toBe("VALIDATION_FAILED");
