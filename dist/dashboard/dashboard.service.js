@@ -9,6 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 import { Injectable } from "@nestjs/common";
 import { Invoice } from "../billing/entities/invoice.entity.js";
+import { Payment } from "../billing/entities/payment.entity.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
@@ -107,7 +108,12 @@ let DashboardService = class DashboardService {
                 ? { awaitingRelease: 0, oldestAwaiting: [] }
                 : undefined,
             billing: context.permissions.has("billing:read")
-                ? { outstanding: "0.00", unpaidCount: 0, unpaid: [] }
+                ? {
+                    outstanding: "0.00",
+                    unpaidCount: 0,
+                    unpaid: [],
+                    ...(context.permissions.has("payment:read") ? { recentPayments: [] } : {}),
+                }
                 : undefined,
         };
     }
@@ -298,6 +304,30 @@ let DashboardService = class DashboardService {
             .orderBy(`"invoice"."created_at"`, "ASC")
             .limit(ATTENTION_ROWS)
             .getRawMany();
+        const recent = context.permissions.has("payment:read")
+            ? await this.repositories
+                .for(Payment, context)
+                .createQueryBuilder("payment")
+                .innerJoin("payment.invoice", "invoice")
+                .leftJoin("invoice.order", "order")
+                .leftJoin("order.patient", "patient")
+                .select(`"payment"."id"`, "id")
+                .addSelect(`"payment"."payment_number"`, "payment_number")
+                .addSelect(`"payment"."amount"`, "amount")
+                .addSelect(`"payment"."method"`, "method")
+                .addSelect(`"payment"."status"`, "status")
+                .addSelect(`"payment"."paid_at"`, "paid_at")
+                .addSelect(`"invoice"."id"`, "invoice_id")
+                .addSelect(`"invoice"."invoice_number"`, "invoice_number")
+                .addSelect(`"patient"."first_name"`, "first_name")
+                .addSelect(`"patient"."last_name"`, "last_name")
+                .addSelect(`"patient"."patient_code"`, "patient_code")
+                .andWhere("payment.branchId IN (:...branchIds)", { branchIds })
+                .orderBy(`"payment"."paid_at"`, "DESC")
+                .addOrderBy(`"payment"."id"`, "DESC")
+                .limit(ATTENTION_ROWS)
+                .getRawMany()
+            : undefined;
         return {
             outstanding: totals?.outstanding ?? "0.00",
             unpaidCount: Number(totals?.unpaidCount ?? 0),
@@ -311,6 +341,22 @@ let DashboardService = class DashboardService {
                 patientName: fullName(row.first_name, row.last_name),
                 patientCode: row.patient_code,
             })),
+            ...(recent === undefined
+                ? {}
+                : {
+                    recentPayments: recent.map((row) => ({
+                        id: row.id,
+                        paymentNumber: row.payment_number,
+                        amount: row.amount,
+                        method: row.method,
+                        status: row.status,
+                        paidAt: row.paid_at,
+                        invoiceId: row.invoice_id,
+                        invoiceNumber: row.invoice_number,
+                        patientName: fullName(row.first_name, row.last_name),
+                        patientCode: row.patient_code,
+                    })),
+                }),
         };
     }
 };

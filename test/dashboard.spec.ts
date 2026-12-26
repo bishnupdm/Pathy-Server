@@ -31,6 +31,8 @@ interface DashboardSummary {
     outstanding: string;
     unpaidCount: number;
     unpaid: { invoiceNumber: string; balanceAmount: string }[];
+    /** Absent without `payment:read`. */
+    recentPayments?: { amount: string; status: string; patientName: string | null }[];
   };
 }
 
@@ -228,6 +230,65 @@ describe("dashboard", () => {
 
       expect(result.samples?.oldestPending[0]?.priority).toBe("STAT");
       expect(result.samples?.oldestPending).toHaveLength(2);
+    });
+  });
+
+  describe("recent payments", () => {
+    const pay = async (t: string, testId: string, amounts: string[]) => {
+      const order = await placeOrder(t, testId);
+      const invoice = dataOf<{ id: string }>(
+        await request(httpServer(app))
+          .post("/api/v1/invoices")
+          .set(auth(t))
+          .send({ orderId: order.id })
+          .expect(201),
+      );
+      const ids: string[] = [];
+      for (const amount of amounts) {
+        const paid = await request(httpServer(app))
+          .post("/api/v1/payments")
+          .set(auth(t))
+          .send({ invoiceId: invoice.id, amount, method: "CASH" })
+          .expect(201);
+        ids.push(dataOf<{ id: string }>(paid).id);
+      }
+      return ids;
+    };
+
+    it("lists this laboratory's, newest first, and keeps a voided one", async () => {
+      const mine = await seedTest(alpha, "CBC", "300.00");
+      const theirs = await seedTest(beta, "CBC", "300.00");
+      const [first] = await pay(token, mine.id, ["100.00", "50.00"]);
+      await pay(betaToken, theirs.id, ["300.00"]);
+
+      await request(httpServer(app))
+        .post(`/api/v1/payments/${String(first)}/void`)
+        .set(auth(token))
+        .send({ reason: "Entered twice" })
+        .expect(200);
+
+      const { billing } = await summary(token);
+      expect(
+        billing?.recentPayments?.map(({ amount, status, patientName }) => ({
+          amount,
+          status,
+          patientName,
+        })),
+      ).toEqual([
+        { amount: "50.00", status: "COMPLETED", patientName: "Ramesh Kumar" },
+        { amount: "100.00", status: "VOIDED", patientName: "Ramesh Kumar" },
+      ]);
+    });
+
+    it("leaves them out for somebody who may not read payments", async () => {
+      const clerk = await seedTenant(dataSource, passwords, "CLERK", [
+        "dashboard:read",
+        "billing:read",
+      ]);
+
+      const { billing } = await summary(await login(clerk));
+      expect(billing).toBeDefined();
+      expect(billing?.recentPayments).toBeUndefined();
     });
   });
 
