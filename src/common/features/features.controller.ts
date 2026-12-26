@@ -1,6 +1,7 @@
 import { Controller, Get } from "@nestjs/common";
 
-import { TenantOptional } from "../../tenant/decorators/tenant.decorators.js";
+import { CurrentTenant, TenantOptional } from "../../tenant/decorators/tenant.decorators.js";
+import type { TenantContext } from "../../tenant/types/tenant-context.js";
 import { FeaturesService } from "./features.service.js";
 import type { FeatureView } from "./features.service.js";
 
@@ -28,7 +29,7 @@ export class FeaturesController {
 
   @TenantOptional()
   @Get()
-  list(): { features: readonly FeatureView[] } {
-    return { features: this.features.describe() };
+  list(@CurrentTenant() tenant: TenantContext | undefined): { features: readonly FeatureView[] } {
+    return { features: this.features.describe(tenant) };
   }
 }

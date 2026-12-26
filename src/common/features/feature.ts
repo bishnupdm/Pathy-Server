@@ -34,6 +34,8 @@ export const FEATURES = {
       "Report rendering needs a Chromium browser and storage that keeps a file " +
       "permanently. This deployment has neither, so reports are part of the " +
       "premium plan.",
+    /** The other way to be without it: the server can, the plan does not. */
+    notInPlan: "Reports are not part of this laboratory's plan. Contact support to add them.",
     /** What stops working. Rendered as the badge's explanation. */
     covers: [
       "Generating, previewing and releasing reports",

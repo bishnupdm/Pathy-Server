@@ -82,6 +82,10 @@ const TABLES_IN_DELETE_ORDER = [
   "tenant_memberships",
   "branches",
   "audit_logs",
+  "lab_signups",
+  "platform_audit_logs",
+  "platform_sessions",
+  "platform_operators",
   "sign_in_throttles",
   "users",
   "tenants",
@@ -269,6 +273,7 @@ export async function seedTenant(
       membershipId: membership.id,
       authorizedBranchIds: [branch.id],
       permissions: new Set(permissions),
+      reportsIncluded: true,
     },
   };
 }

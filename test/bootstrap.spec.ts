@@ -40,6 +40,7 @@ class TokenController {
         getOrThrow: () => ({
           logLevel: "error",
           corsOrigins: ["https://app.lab.example"],
+          platform: { adminOrigins: [] },
           safety: { trustProxyHops: 0 },
         }),
       },

@@ -13,6 +13,8 @@ let Tenant = class Tenant extends BaseEntity {
     name;
     code;
     status;
+    reportsIncluded;
+    trialEndsAt;
 };
 __decorate([
     Column({ name: "name", type: "varchar", length: 200 }),
@@ -26,6 +28,14 @@ __decorate([
     Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" }),
     __metadata("design:type", String)
 ], Tenant.prototype, "status", void 0);
+__decorate([
+    Column({ name: "reports_included", type: "boolean", default: true }),
+    __metadata("design:type", Boolean)
+], Tenant.prototype, "reportsIncluded", void 0);
+__decorate([
+    Column({ name: "trial_ends_at", type: "timestamptz", nullable: true }),
+    __metadata("design:type", Object)
+], Tenant.prototype, "trialEndsAt", void 0);
 Tenant = __decorate([
     Entity("tenants"),
     Index("uq_tenants_code", ["code"], { unique: true })

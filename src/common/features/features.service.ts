@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import type { AppEnvironment } from "../../config/configuration.js";
+import type { TenantContext } from "../../tenant/types/tenant-context.js";
 import { FEATURES, FEATURE_NAMES } from "./feature.js";
 import type { FeatureName } from "./feature.js";
 
@@ -25,12 +26,11 @@ export interface FeatureView {
 }
 
 /**
- * Answers what this deployment can do.
+ * Answers what this deployment can do, and what a laboratory's plan includes.
  *
- * Reads configuration once at construction. A feature flag cannot change
- * while the process runs — it is a property of how the application was
- * deployed — so re-reading it per request would only invite a cache that
- * disagrees with the guard.
+ * The first is read once at construction: it is a property of how the
+ * application was deployed. The second is the operator's to change at any
+ * time, so it comes with the request's own context (docs/SAAS_PLAN.md §4.3).
  */
 @Injectable()
 export class FeaturesService {
@@ -40,13 +40,18 @@ export class FeaturesService {
     this.enabled = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).features;
   }
 
-  isEnabled(name: FeatureName): boolean {
-    return this.enabled[name];
+  /**
+   * Whether the server can do it and this laboratory's plan includes it. With
+   * no laboratory, the server's answer alone.
+   */
+  isEnabled(name: FeatureName, context?: TenantContext): boolean {
+    return this.enabled[name] && (context?.reportsIncluded ?? true);
   }
 
   /** The reason a feature is off, or null when it is on. */
-  reasonFor(name: FeatureName): string | null {
-    return this.enabled[name] ? null : FEATURES[name].requirement;
+  reasonFor(name: FeatureName, context?: TenantContext): string | null {
+    if (!this.enabled[name]) return FEATURES[name].requirement;
+    return this.isEnabled(name, context) ? null : FEATURES[name].notInPlan;
   }
 
   /**
@@ -54,14 +59,14 @@ export class FeaturesService {
    *
    * The caller needs the disabled ones most: they are what it has to badge.
    */
-  describe(): readonly FeatureView[] {
+  describe(context?: TenantContext): readonly FeatureView[] {
     return FEATURE_NAMES.map((name) => {
-      const enabled = this.enabled[name];
+      const enabled = this.isEnabled(name, context);
       return {
         name,
         label: FEATURES[name].label,
         enabled,
-        reason: enabled ? null : FEATURES[name].requirement,
+        reason: this.reasonFor(name, context),
         covers: enabled ? [] : FEATURES[name].covers,
       };
     });

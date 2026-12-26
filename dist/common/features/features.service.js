@@ -16,20 +16,22 @@ let FeaturesService = class FeaturesService {
     constructor(config) {
         this.enabled = config.getOrThrow(APP_CONFIG_KEY).features;
     }
-    isEnabled(name) {
-        return this.enabled[name];
+    isEnabled(name, context) {
+        return this.enabled[name] && (context?.reportsIncluded ?? true);
     }
-    reasonFor(name) {
-        return this.enabled[name] ? null : FEATURES[name].requirement;
+    reasonFor(name, context) {
+        if (!this.enabled[name])
+            return FEATURES[name].requirement;
+        return this.isEnabled(name, context) ? null : FEATURES[name].notInPlan;
     }
-    describe() {
+    describe(context) {
         return FEATURE_NAMES.map((name) => {
-            const enabled = this.enabled[name];
+            const enabled = this.isEnabled(name, context);
             return {
                 name,
                 label: FEATURES[name].label,
                 enabled,
-                reason: enabled ? null : FEATURES[name].requirement,
+                reason: this.reasonFor(name, context),
                 covers: enabled ? [] : FEATURES[name].covers,
             };
         });

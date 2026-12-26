@@ -47,6 +47,8 @@ export interface TenantContext {
    * A `Set` because the only question ever asked of it is membership.
    */
   readonly permissions: ReadonlySet<string>;
+  /** Whether this laboratory's plan includes reports (`FeaturesService`). */
+  readonly reportsIncluded: boolean;
 }
 
 /**
@@ -74,6 +76,7 @@ export function systemContext(
     membershipId: null,
     authorizedBranchIds,
     permissions: new Set<string>(),
+    reportsIncluded: true,
   };
 }
 

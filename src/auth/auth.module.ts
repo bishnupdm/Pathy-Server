@@ -52,6 +52,6 @@ import { TokenService } from "./token.service.js";
     JwtAuthGuard,
     { provide: APP_GUARD, useClass: RequestContextGuard },
   ],
-  exports: [AuthService, PasswordService, CredentialsService],
+  exports: [AuthService, PasswordService, CredentialsService, SignInThrottleService],
 })
 export class AuthModule {}

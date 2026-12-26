@@ -51,7 +51,7 @@ AuthModule = __decorate([
             JwtAuthGuard,
             { provide: APP_GUARD, useClass: RequestContextGuard },
         ],
-        exports: [AuthService, PasswordService, CredentialsService],
+        exports: [AuthService, PasswordService, CredentialsService, SignInThrottleService],
     })
 ], AuthModule);
 export { AuthModule };

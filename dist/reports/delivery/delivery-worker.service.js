@@ -23,13 +23,15 @@ import { digest, mintToken } from "./delivery.service.js";
 const BATCH_SIZE = 10;
 const CLAIM = `
   WITH due AS (
-    SELECT "id"
-      FROM "report_deliveries"
-     WHERE "status" = 'PENDING'
-       AND "next_attempt_at" <= now()
-     ORDER BY "next_attempt_at"
+    SELECT q."id"
+      FROM "report_deliveries" q
+      JOIN "tenants" t ON t."id" = q."tenant_id"
+                      AND t."status" = 'ACTIVE' AND t."reports_included"
+     WHERE q."status" = 'PENDING'
+       AND q."next_attempt_at" <= now()
+     ORDER BY q."next_attempt_at"
      LIMIT $1
-       FOR UPDATE SKIP LOCKED
+       FOR UPDATE OF q SKIP LOCKED
   ), claimed AS (
     UPDATE "report_deliveries" d
        SET "status" = 'SENDING',

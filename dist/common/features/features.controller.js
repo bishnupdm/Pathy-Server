@@ -7,23 +7,27 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
 import { Controller, Get } from "@nestjs/common";
-import { TenantOptional } from "../../tenant/decorators/tenant.decorators.js";
+import { CurrentTenant, TenantOptional } from "../../tenant/decorators/tenant.decorators.js";
 import { FeaturesService } from "./features.service.js";
 let FeaturesController = class FeaturesController {
     features;
     constructor(features) {
         this.features = features;
     }
-    list() {
-        return { features: this.features.describe() };
+    list(tenant) {
+        return { features: this.features.describe(tenant) };
     }
 };
 __decorate([
     TenantOptional(),
     Get(),
+    __param(0, CurrentTenant()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", []),
+    __metadata("design:paramtypes", [Object]),
     __metadata("design:returntype", Object)
 ], FeaturesController.prototype, "list", null);
 FeaturesController = __decorate([

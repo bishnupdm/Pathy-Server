@@ -14,6 +14,10 @@
 export const ACCOUNT_STATUSES = ["ACTIVE", "SUSPENDED", "INACTIVE"] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 
+/** A laboratory, which also waits to be approved after signing itself up. */
+export const TENANT_STATUSES = ["PENDING", ...ACCOUNT_STATUSES] as const;
+export type TenantStatus = (typeof TENANT_STATUSES)[number];
+
 /** Configuration records, which are simply in use or retired. */
 export const RECORD_STATUSES = ["ACTIVE", "INACTIVE"] as const;
 export type RecordStatus = (typeof RECORD_STATUSES)[number];

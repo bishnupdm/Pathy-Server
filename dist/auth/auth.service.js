@@ -119,7 +119,10 @@ let AuthService = AuthService_1 = class AuthService {
             await this.revokeAllForUser(session.userId);
             throw this.invalidSession();
         }
-        const issued = await this.startSession(user, context, session.membershipId);
+        const membershipId = session.membershipId ??
+            (await this.tenantContexts.soleMembership(user.id))?.membershipId ??
+            null;
+        const issued = await this.startSession(user, context, membershipId);
         session.revokedAt = new Date();
         session.replacedById = await this.sessionIdFor(issued.refreshToken);
         await this.sessions.save(session);

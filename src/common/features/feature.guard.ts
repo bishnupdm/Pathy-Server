@@ -1,6 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from "@nestjs/common";
 import type { CanActivate, ExecutionContext } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import type { Request } from "express";
 
 import { ApiErrorCode } from "../http/api-error-code.js";
 import { FeaturesService } from "./features.service.js";
@@ -34,12 +35,13 @@ export class FeatureGuard implements CanActivate {
     );
 
     if (!required) return true;
-    if (this.features.isEnabled(required)) return true;
+    const { tenantContext } = context.switchToHttp().getRequest<Request>();
+    if (this.features.isEnabled(required, tenantContext)) return true;
 
     throw new HttpException(
       {
         code: ApiErrorCode.FEATURE_NOT_ENABLED,
-        message: this.features.reasonFor(required) ?? "This feature is not enabled.",
+        message: this.features.reasonFor(required, tenantContext) ?? "This feature is not enabled.",
       },
       HttpStatus.PAYMENT_REQUIRED,
     );

@@ -23,11 +23,12 @@ let FeatureGuard = class FeatureGuard {
         const required = this.reflector.getAllAndOverride(REQUIRED_FEATURE_KEY, [context.getHandler(), context.getClass()]);
         if (!required)
             return true;
-        if (this.features.isEnabled(required))
+        const { tenantContext } = context.switchToHttp().getRequest();
+        if (this.features.isEnabled(required, tenantContext))
             return true;
         throw new HttpException({
             code: ApiErrorCode.FEATURE_NOT_ENABLED,
-            message: this.features.reasonFor(required) ?? "This feature is not enabled.",
+            message: this.features.reasonFor(required, tenantContext) ?? "This feature is not enabled.",
         }, HttpStatus.PAYMENT_REQUIRED);
     }
 };

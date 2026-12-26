@@ -29,6 +29,8 @@ const BATCH_SIZE = 10;
  * and is never heard from again has still been attempted, and a counter that
  * only advanced on completion would let such a delivery be retried for ever.
  *
+ * A suspended laboratory's rows stay `PENDING` and go out if it is reopened.
+ *
  * The update is wrapped in a CTE and selected back out because `query()`
  * decides its return shape from the statement's leading command: an `UPDATE`
  * — even one with `RETURNING` — comes back as an affected count beside the
@@ -38,13 +40,15 @@ const BATCH_SIZE = 10;
  */
 const CLAIM = `
   WITH due AS (
-    SELECT "id"
-      FROM "report_deliveries"
-     WHERE "status" = 'PENDING'
-       AND "next_attempt_at" <= now()
-     ORDER BY "next_attempt_at"
+    SELECT q."id"
+      FROM "report_deliveries" q
+      JOIN "tenants" t ON t."id" = q."tenant_id"
+                      AND t."status" = 'ACTIVE' AND t."reports_included"
+     WHERE q."status" = 'PENDING'
+       AND q."next_attempt_at" <= now()
+     ORDER BY q."next_attempt_at"
      LIMIT $1
-       FOR UPDATE SKIP LOCKED
+       FOR UPDATE OF q SKIP LOCKED
   ), claimed AS (
     UPDATE "report_deliveries" d
        SET "status" = 'SENDING',

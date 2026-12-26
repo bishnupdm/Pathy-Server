@@ -12,7 +12,7 @@ function keepNothing(_request, response, next) {
     response.setHeader("Cache-Control", "no-store");
     next();
 }
-const compressed = (request, response) => !request.path.startsWith("/api/v1/auth/") && compression.filter(request, response);
+const compressed = (request, response) => !/^\/api\/v1\/(auth|platform)\//.test(request.path) && compression.filter(request, response);
 export function configureApp(app) {
     const config = app.get(ConfigService).getOrThrow(APP_CONFIG_KEY);
     app.useLogger(LOG_LEVEL_ORDER.slice(0, LOG_LEVEL_ORDER.indexOf(config.logLevel) + 1));
@@ -24,8 +24,9 @@ export function configureApp(app) {
     app.use(keepNothing);
     app.use(compression({ filter: compressed }));
     app.use(cookieParser());
+    const origins = [...config.corsOrigins, ...config.platform.adminOrigins];
     app.enableCors({
-        origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
+        origin: origins.length > 0 ? origins : false,
         credentials: true,
         maxAge: PERMISSION_SECONDS,
         exposedHeaders: [REQUEST_ID_HEADER, LAB_ID_HEADER],

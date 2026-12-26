@@ -6,6 +6,7 @@ export function systemContext(tenantId, authorizedBranchIds = []) {
         membershipId: null,
         authorizedBranchIds,
         permissions: new Set(),
+        reportsIncluded: true,
     };
 }
 //# sourceMappingURL=tenant-context.js.map

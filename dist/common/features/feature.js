@@ -4,6 +4,7 @@ export const FEATURES = {
         requirement: "Report rendering needs a Chromium browser and storage that keeps a file " +
             "permanently. This deployment has neither, so reports are part of the " +
             "premium plan.",
+        notInPlan: "Reports are not part of this laboratory's plan. Contact support to add them.",
         covers: [
             "Generating, previewing and releasing reports",
             "Amending a released report",

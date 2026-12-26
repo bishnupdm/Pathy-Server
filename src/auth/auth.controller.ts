@@ -205,6 +205,8 @@ export class AuthController {
             permissions: [...tenant.permissions].sort(),
           }
         : null,
+      closedLaboratories:
+        tenant || !user ? [] : await this.tenantContexts.closedLaboratories(user.userId),
     };
   }
 

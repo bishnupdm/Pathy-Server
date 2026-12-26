@@ -1,0 +1,85 @@
+import { Injectable } from "@nestjs/common";
+import { DataSource } from "typeorm";
+import type { EntityManager } from "typeorm";
+
+import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
+import type { Paginated, PaginationQueryDto } from "../common/http/pagination.dto.js";
+
+/** Who is asking. Null fields when it was the laboratory's own owner. */
+export interface Actor {
+  readonly operatorId: string | null;
+  readonly name: string;
+  readonly ipAddress: string | null;
+}
+
+export type PlatformAction =
+  | "sign-in"
+  | "sign-in.failed"
+  | "laboratory.invited"
+  | "invitation.sent-again"
+  | "invitation.cancelled"
+  | "laboratory.opened"
+  | "laboratory.approved"
+  | "laboratory.suspended"
+  | "laboratory.reopened"
+  | "reports.on"
+  | "reports.off";
+
+export interface PlatformLogEntry {
+  id: string;
+  actorName: string;
+  action: PlatformAction;
+  subject: string | null;
+  detail: string | null;
+  createdAt: Date;
+}
+
+/**
+ * What operators did. `audit_logs` belongs to laboratories and cannot hold it.
+ *
+ * Written with the caller's transaction, so nothing an operator does can
+ * happen without its entry.
+ */
+@Injectable()
+export class PlatformLogService {
+  constructor(private readonly dataSource: DataSource) {}
+
+  async record(
+    manager: EntityManager,
+    actor: Actor,
+    action: PlatformAction,
+    about: { tenantId?: string; subject?: string; detail?: string } = {},
+  ): Promise<void> {
+    await manager.query(
+      `INSERT INTO "platform_audit_logs"
+         ("operator_id", "actor_name", "action", "tenant_id", "subject", "detail", "ip_address")
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        actor.operatorId,
+        actor.name,
+        action,
+        about.tenantId ?? null,
+        about.subject ?? null,
+        about.detail ?? null,
+        actor.ipAddress,
+      ],
+    );
+  }
+
+  async list(query: PaginationQueryDto): Promise<Paginated<PlatformLogEntry>> {
+    const { page, pageSize, skip, take } = paginationOf(query);
+    const [rows, count] = await Promise.all([
+      this.dataSource.query<PlatformLogEntry[]>(
+        `SELECT "id", "actor_name" AS "actorName", "action", "subject", "detail",
+                "created_at" AS "createdAt"
+           FROM "platform_audit_logs"
+          ORDER BY "created_at" DESC, "id" DESC LIMIT $1 OFFSET $2`,
+        [take, skip],
+      ),
+      this.dataSource.query<{ total: number }[]>(
+        `SELECT count(*)::int AS "total" FROM "platform_audit_logs"`,
+      ),
+    ]);
+    return { rows, meta: paginatedMeta(page, pageSize, count[0]?.total ?? 0) };
+  }
+}

@@ -698,6 +698,24 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
      * The phase in its own words: "send a tokenised link, never the
      * document". A forwarded attachment is an uncontrolled disclosure.
      */
+    it("holds a closed laboratory's deliveries until it can work again", async () => {
+      const report = await releasedReport();
+      await consent("WHATSAPP", true);
+      await send(report.report.id, "WHATSAPP");
+
+      for (const [closed, open] of [
+        [`"status" = 'SUSPENDED'`, `"status" = 'ACTIVE'`],
+        [`"reports_included" = false`, `"reports_included" = true`],
+      ]) {
+        await dataSource.query(`UPDATE "tenants" SET ${closed ?? ""}`);
+        expect(await worker.drain()).toBe(0);
+        await dataSource.query(`UPDATE "tenants" SET ${open ?? ""}`);
+      }
+      const [waiting] = await deliveriesFor(report.report.id);
+      expect(waiting).toMatchObject({ status: "PENDING", attempts: 0 });
+      expect(await worker.drain()).toBe(1);
+    });
+
     it("sends a link and never the document", async () => {
       const { report } = await whatsappSent();
       const parameters = PROVIDER.calls[0]?.body.template.components[0]?.parameters ?? [];

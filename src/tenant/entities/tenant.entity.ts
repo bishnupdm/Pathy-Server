@@ -1,7 +1,7 @@
 import { Column, Entity, Index } from "typeorm";
 
 import { BaseEntity } from "../../database/entities/columns.js";
-import type { AccountStatus } from "../../database/entities/status.js";
+import type { TenantStatus } from "../../database/entities/status.js";
 
 /**
  * A laboratory organisation — the isolation boundary for everything else
@@ -24,5 +24,16 @@ export class Tenant extends BaseEntity {
    * (docs/MULTI_TENANCY.md §28).
    */
   @Column({ name: "status", type: "varchar", length: 20, default: "ACTIVE" })
-  status!: AccountStatus;
+  status!: TenantStatus;
+
+  /**
+   * Whether its plan includes reports. Off never means the server cannot make
+   * them: `FEATURE_REPORTS` answers that, and both have to be on.
+   */
+  @Column({ name: "reports_included", type: "boolean", default: true })
+  reportsIncluded!: boolean;
+
+  /** Shown to the operator, and enforces nothing (docs/SAAS_PLAN.md §4.6). */
+  @Column({ name: "trial_ends_at", type: "timestamptz", nullable: true })
+  trialEndsAt!: Date | null;
 }

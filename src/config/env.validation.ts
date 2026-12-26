@@ -54,6 +54,16 @@ export interface AppEnvironment {
     readonly accessTokenTtlSeconds: number;
     readonly refreshTokenTtlDays: number;
   };
+  /** Selling the system: signup and the admin site (docs/SAAS_PLAN.md). */
+  readonly platform: {
+    /** Where the admin site is served. Empty turns every platform route off. */
+    readonly adminOrigins: readonly string[];
+    /** Whether anybody may ask for a laboratory. Also needs SMTP. */
+    readonly signupEnabled: boolean;
+    /** Whether a laboratory that signed up waits for an operator. */
+    readonly signupNeedsApproval: boolean;
+    readonly trialDays: number;
+  };
   /** Who is told when the server breaks, and how sign-in is protected. */
   readonly safety: {
     /** Empty means no alerts. */
@@ -386,8 +396,8 @@ function readNodeEnv(source: NodeJS.ProcessEnv, issues: string[]): NodeEnvironme
   return raw as NodeEnvironment;
 }
 
-function readOrigins(source: NodeJS.ProcessEnv, issues: string[]): string[] {
-  const raw = source.CORS_ORIGINS?.trim();
+function readOrigins(source: NodeJS.ProcessEnv, key: string, issues: string[]): string[] {
+  const raw = source[key]?.trim();
   if (!raw) return [];
 
   return raw
@@ -398,7 +408,7 @@ function readOrigins(source: NodeJS.ProcessEnv, issues: string[]): string[] {
       try {
         return new URL(origin).origin;
       } catch {
-        issues.push(`CORS_ORIGINS contains an invalid origin "${origin}"`);
+        issues.push(`${key} contains an invalid origin "${origin}"`);
         return origin;
       }
     });
@@ -633,7 +643,7 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
     nodeEnv,
     port: readPort(source, "PORT", issues, 4000),
     logLevel: readLogLevel(source, issues, nodeEnv === "production" ? "log" : "debug"),
-    corsOrigins: readOrigins(source, issues),
+    corsOrigins: readOrigins(source, "CORS_ORIGINS", issues),
     auth: {
       jwtSecret: readJwtSecret(source, issues),
       jwtIssuer: readString(source, "JWT_ISSUER", issues, "labman"),
@@ -682,6 +692,12 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
         templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
         templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
       },
+    },
+    platform: {
+      adminOrigins: readOrigins(source, "ADMIN_ORIGINS", issues),
+      signupEnabled: readBoolean(source, "SIGNUP_ENABLED", issues, false),
+      signupNeedsApproval: readBoolean(source, "SIGNUP_NEEDS_APPROVAL", issues, true),
+      trialDays: readPositiveInt(source, "TRIAL_DAYS", issues, 14, 365),
     },
     safety: {
       alertEmail: source.ALERT_EMAIL?.trim() ?? "",

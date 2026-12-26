@@ -5,6 +5,7 @@ import { In, Repository } from "typeorm";
 import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
 import { Branch } from "../branch/entities/branch.entity.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import type { TenantStatus } from "../database/entities/status.js";
 import { PermissionService } from "../roles/permission.service.js";
 import { TenantMembership } from "./entities/tenant-membership.entity.js";
 import type { TenantContext } from "./types/tenant-context.js";
@@ -75,6 +76,7 @@ export class TenantContextService {
       membershipId: membership.id,
       authorizedBranchIds: branches,
       permissions,
+      reportsIncluded: membership.tenant.reportsIncluded,
     };
   }
 
@@ -149,6 +151,21 @@ export class TenantContextService {
         tenantName: membership.tenant.name,
         tenantCode: membership.tenant.code,
       }));
+  }
+
+  /**
+   * Laboratories they belong to that nobody can work in just now, so that
+   * somebody waiting for approval is told so rather than sent to an
+   * administrator they do not have.
+   */
+  async closedLaboratories(userId: string): Promise<{ name: string; status: TenantStatus }[]> {
+    const memberships = await this.memberships.find({
+      where: { userId, status: "ACTIVE" },
+      relations: { tenant: true },
+    });
+    return memberships
+      .filter((membership) => membership.tenant.status !== "ACTIVE")
+      .map(({ tenant }) => ({ name: tenant.name, status: tenant.status }));
   }
 
   /**

@@ -53,6 +53,7 @@ let TenantContextService = class TenantContextService {
             membershipId: membership.id,
             authorizedBranchIds: branches,
             permissions,
+            reportsIncluded: membership.tenant.reportsIncluded,
         };
     }
     async activeBranchGrants(membershipId, tenantId) {
@@ -88,6 +89,15 @@ let TenantContextService = class TenantContextService {
             tenantName: membership.tenant.name,
             tenantCode: membership.tenant.code,
         }));
+    }
+    async closedLaboratories(userId) {
+        const memberships = await this.memberships.find({
+            where: { userId, status: "ACTIVE" },
+            relations: { tenant: true },
+        });
+        return memberships
+            .filter((membership) => membership.tenant.status !== "ACTIVE")
+            .map(({ tenant }) => ({ name: tenant.name, status: tenant.status }));
     }
     async membershipForTenant(userId, tenantId) {
         const membership = await this.memberships.findOne({

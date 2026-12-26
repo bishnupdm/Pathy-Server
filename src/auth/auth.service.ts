@@ -203,7 +203,13 @@ export class AuthService {
 
     // Carry the active tenant across the rotation: refreshing a token is not
     // a reason to make the user choose their laboratory again.
-    const issued = await this.startSession(user, context, session.membershipId);
+    // One that never had a laboratory is given one as a sign-in would be: it
+    // may have been approved since.
+    const membershipId =
+      session.membershipId ??
+      (await this.tenantContexts.soleMembership(user.id))?.membershipId ??
+      null;
+    const issued = await this.startSession(user, context, membershipId);
 
     session.revokedAt = new Date();
     session.replacedById = await this.sessionIdFor(issued.refreshToken);

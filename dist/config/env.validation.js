@@ -79,8 +79,8 @@ function readNodeEnv(source, issues) {
     }
     return raw;
 }
-function readOrigins(source, issues) {
-    const raw = source.CORS_ORIGINS?.trim();
+function readOrigins(source, key, issues) {
+    const raw = source[key]?.trim();
     if (!raw)
         return [];
     return raw
@@ -92,7 +92,7 @@ function readOrigins(source, issues) {
             return new URL(origin).origin;
         }
         catch {
-            issues.push(`CORS_ORIGINS contains an invalid origin "${origin}"`);
+            issues.push(`${key} contains an invalid origin "${origin}"`);
             return origin;
         }
     });
@@ -215,7 +215,7 @@ export function validateEnvironment(source = process.env) {
         nodeEnv,
         port: readPort(source, "PORT", issues, 4000),
         logLevel: readLogLevel(source, issues, nodeEnv === "production" ? "log" : "debug"),
-        corsOrigins: readOrigins(source, issues),
+        corsOrigins: readOrigins(source, "CORS_ORIGINS", issues),
         auth: {
             jwtSecret: readJwtSecret(source, issues),
             jwtIssuer: readString(source, "JWT_ISSUER", issues, "labman"),
@@ -245,6 +245,12 @@ export function validateEnvironment(source = process.env) {
                 templateName: source.WHATSAPP_TEMPLATE_NAME?.trim() ?? "",
                 templateLanguage: source.WHATSAPP_TEMPLATE_LANGUAGE?.trim() ?? "en",
             },
+        },
+        platform: {
+            adminOrigins: readOrigins(source, "ADMIN_ORIGINS", issues),
+            signupEnabled: readBoolean(source, "SIGNUP_ENABLED", issues, false),
+            signupNeedsApproval: readBoolean(source, "SIGNUP_NEEDS_APPROVAL", issues, true),
+            trialDays: readPositiveInt(source, "TRIAL_DAYS", issues, 14, 365),
         },
         safety: {
             alertEmail: source.ALERT_EMAIL?.trim() ?? "",

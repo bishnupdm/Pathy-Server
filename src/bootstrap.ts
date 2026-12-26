@@ -53,7 +53,7 @@ function keepNothing(_request: Request, response: Response, next: NextFunction):
 
 /** Tokens are left out: a secret is never compressed beside anything else. */
 const compressed = (request: Request, response: Response): boolean =>
-  !request.path.startsWith("/api/v1/auth/") && compression.filter(request, response);
+  !/^\/api\/v1\/(auth|platform)\//.test(request.path) && compression.filter(request, response);
 
 /**
  * Everything that must be true of the application before it serves a
@@ -95,8 +95,9 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
   // before any handler reads it.
   app.use(cookieParser());
 
+  const origins = [...config.corsOrigins, ...config.platform.adminOrigins];
   app.enableCors({
-    origin: config.corsOrigins.length > 0 ? [...config.corsOrigins] : false,
+    origin: origins.length > 0 ? origins : false,
     credentials: true,
     maxAge: PERMISSION_SECONDS,
     // Without this the browser cannot read the correlation id, which makes

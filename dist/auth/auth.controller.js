@@ -91,6 +91,7 @@ let AuthController = class AuthController {
                     permissions: [...tenant.permissions].sort(),
                 }
                 : null,
+            closedLaboratories: tenant || !user ? [] : await this.tenantContexts.closedLaboratories(user.userId),
         };
     }
     async updateMe(user, tenant, dto, request) {
