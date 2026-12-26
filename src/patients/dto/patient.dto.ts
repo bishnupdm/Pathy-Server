@@ -133,3 +133,25 @@ export class UpdatePatientDto extends PatientFieldsDto {
 export class PatientQueryDto extends PaginationQueryDto {
   @IsOptional() @IsDateString({ strict: true }) dateOfBirth?: string;
 }
+
+/** Most recently registered, by name, or most recently seen. */
+export const PATIENT_SORTS = ["NEWEST", "NAME", "LAST_VISIT"] as const;
+export type PatientSort = (typeof PATIENT_SORTS)[number];
+
+/** `OUTSTANDING`: owes something on a bill the caller can see. */
+export const PATIENT_BALANCES = ["OUTSTANDING"] as const;
+
+/** The patient list. History takes the narrower query above. */
+export class PatientListQueryDto extends PatientQueryDto {
+  /** Calendar dates, both ends included. */
+  @IsOptional() @IsDateString({ strict: true }) registeredFrom?: string;
+  @IsOptional() @IsDateString({ strict: true }) registeredTo?: string;
+
+  @IsOptional() @IsIn(PATIENT_GENDERS) gender?: (typeof PATIENT_GENDERS)[number];
+
+  /** Needs `billing:read`. */
+  @IsOptional() @IsIn(PATIENT_BALANCES) balance?: (typeof PATIENT_BALANCES)[number];
+
+  /** `LAST_VISIT` needs `visit:read`. */
+  @IsOptional() @IsIn(PATIENT_SORTS) sort?: PatientSort;
+}

@@ -47,6 +47,7 @@ let VisitsService = class VisitsService {
             authorizedBranches: context.authorizedBranchIds,
         })
             .orderBy("visit.visitDate", "DESC")
+            .addOrderBy("visit.id", "DESC")
             .skip(skip)
             .take(take);
         if (query.branchId) {

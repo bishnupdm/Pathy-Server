@@ -186,7 +186,7 @@ ${chrome === undefined ? "" : chromeFrameClose(chrome)}
   <dl>
     ${field("Patient", patient.name)}
     ${field("Patient ID", patient.code)}
-    ${field("Age / Sex", `${patient.age}${patient.ageIsEstimated ? " (stated)" : ""} · ${titleCase(patient.gender)}`)}
+    ${field("Age / Sex", `${patient.age} · ${titleCase(patient.gender)}`)}
     ${body?.showReferringDoctor === false ? "" : field("Referred by", order.referringDoctor ?? "Self")}
   </dl>
   <dl>

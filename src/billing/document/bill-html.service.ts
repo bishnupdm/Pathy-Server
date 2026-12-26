@@ -162,11 +162,10 @@ function identity(document: BillDocument, body?: ChromeBody): string {
 /** Who the bill is for, and who sent them. */
 function facts(document: BillDocument, body?: ChromeBody): string {
   const patient = document.patient;
-  const age = patient.ageIsEstimated ? `${patient.age} (stated)` : patient.age;
 
   const rows: [string, string][] = [
     ["Name", patient.name],
-    ["Age / Sex", `${age} / ${patient.gender}`],
+    ["Age / Sex", `${patient.age} / ${patient.gender}`],
     ["Patient ID", patient.code],
   ];
 

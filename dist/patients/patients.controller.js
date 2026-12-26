@@ -14,17 +14,17 @@ import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patc
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
-import { VisitsService } from "../visits/visits.service.js";
 import { SetConsentDto } from "../reports/dto/delivery.dto.js";
 import { DeliveryConsentService } from "./delivery-consent.service.js";
+import { PatientHistoryService } from "./patient-history.service.js";
 import { PatientsService } from "./patients.service.js";
-import { CreatePatientDto, PatientQueryDto, UpdatePatientDto } from "./dto/patient.dto.js";
+import { CreatePatientDto, PatientListQueryDto, PatientQueryDto, UpdatePatientDto, } from "./dto/patient.dto.js";
 let PatientsController = class PatientsController {
     patients;
-    visits;
-    constructor(patients, visits) {
+    histories;
+    constructor(patients, histories) {
         this.patients = patients;
-        this.visits = visits;
+        this.histories = histories;
     }
     async list(tenant, query) {
         const { rows, meta } = await this.patients.list(tenant, query);
@@ -34,13 +34,8 @@ let PatientsController = class PatientsController {
         return this.patients.findOne(tenant, id);
     }
     async history(tenant, id, query) {
-        const patient = await this.patients.findOne(tenant, id);
-        const { rows, meta } = await this.visits.list(tenant, {
-            ...query,
-            patientId: id,
-            status: "ALL",
-        });
-        return withMeta({ patient, visits: rows }, meta);
+        const { history, meta } = await this.histories.of(tenant, id, query);
+        return withMeta(history, meta);
     }
     create(tenant, dto) {
         return this.patients.create(tenant, dto);
@@ -55,7 +50,7 @@ __decorate([
     __param(0, CurrentTenant()),
     __param(1, Query()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, PatientQueryDto]),
+    __metadata("design:paramtypes", [Object, PatientListQueryDto]),
     __metadata("design:returntype", Promise)
 ], PatientsController.prototype, "list", null);
 __decorate([
@@ -99,7 +94,7 @@ __decorate([
 PatientsController = __decorate([
     Controller({ path: "patients", version: "1" }),
     __metadata("design:paramtypes", [PatientsService,
-        VisitsService])
+        PatientHistoryService])
 ], PatientsController);
 export { PatientsController };
 let DeliveryConsentController = class DeliveryConsentController {

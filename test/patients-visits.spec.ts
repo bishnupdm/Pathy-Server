@@ -9,6 +9,8 @@ import { PasswordService } from "../src/auth/password.service.js";
 import { Branch } from "../src/branch/entities/branch.entity.js";
 import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
 import { Doctor } from "../src/doctors/entities/doctor.entity.js";
+import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
+import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { NumberingService, NumberScope } from "../src/numbering/numbering.service.js";
 import {
   createTestingApp,
@@ -46,6 +48,11 @@ interface VisitRow {
 interface HistoryPayload {
   patient: PatientRow;
   visits: VisitRow[];
+}
+
+interface FullHistory {
+  dueAmount?: string;
+  visits: { id: string; registrations?: { bill?: Record<string, unknown> | null }[] }[];
 }
 
 /**
@@ -729,6 +736,153 @@ describe("patients and visits", () => {
     });
   });
 
+  describe("the list's figures, filters and order", () => {
+    interface ListRow extends PatientRow {
+      lastVisitAt?: string | null;
+      dueAmount?: string;
+    }
+
+    const list = async (query: Record<string, string> = {}, t: string = token) =>
+      dataOf<ListRow[]>(
+        await request(httpServer(app))
+          .get("/api/v1/patients")
+          .query(query)
+          .set(auth(t))
+          .expect(200),
+      );
+    const names = (rows: ListRow[]) => rows.map((row) => row.firstName);
+
+    const post = async <T>(path: string, body: Record<string, unknown>): Promise<T> =>
+      dataOf<T>(
+        await request(httpServer(app))
+          .post(`/api/v1/${path}`)
+          .set(auth(token))
+          .send(body)
+          .expect(201),
+      );
+
+    /** A visit with one 300-rupee bill on it. */
+    let bills = 0;
+    const bill = async (patientId: string) => {
+      bills += 1;
+      const sampleType = await dataSource.getRepository(SampleType).save({
+        tenantId: alpha.tenant.id,
+        name: `Serum ${String(bills)}`,
+        code: `S${String(bills)}`,
+        status: "ACTIVE" as const,
+      });
+      const test = await dataSource.getRepository(LabTest).save({
+        tenantId: alpha.tenant.id,
+        departmentId: alpha.department.id,
+        sampleTypeId: sampleType.id,
+        name: `Count ${String(bills)}`,
+        code: `T${String(bills)}`,
+        price: "300.00",
+        status: "ACTIVE" as const,
+        version: 1,
+      });
+      const visit = await post<VisitRow>("visits", { patientId });
+      const order = await post<{ id: string }>("orders", {
+        visitId: visit.id,
+        items: [{ testId: test.id }],
+      });
+      return post<{ id: string }>("invoices", { orderId: order.id });
+    };
+
+    it("states the last visit and what is owed, leaving out what was withdrawn", async () => {
+      const asha = await register({ firstName: "Asha" });
+      await register({ firstName: "Bina" });
+      const first = await bill(asha.id);
+      await bill(asha.id);
+
+      let rows = await list({ sort: "NAME" });
+      expect(names(rows)).toEqual(["Asha", "Bina"]);
+      expect(rows[0]?.dueAmount).toBe("600.00");
+      expect(rows[0]?.lastVisitAt).toEqual(expect.any(String));
+      expect(rows[1]).toMatchObject({ dueAmount: "0.00", lastVisitAt: null });
+      expect(names(await list({ balance: "OUTSTANDING" }))).toEqual(["Asha"]);
+
+      await request(httpServer(app))
+        .post(`/api/v1/invoices/${first.id}/cancel`)
+        .set(auth(token))
+        .expect(200);
+      rows = await list({ search: "Asha" });
+      expect(rows[0]?.dueAmount).toBe("300.00");
+    });
+
+    it("says nothing about a branch the caller does not work in", async () => {
+      const asha = await register({ firstName: "Asha" });
+      await bill(asha.id);
+      const north = await dataSource.getRepository(Branch).save({
+        tenantId: alpha.tenant.id,
+        name: "North",
+        code: "NORTH",
+        status: "ACTIVE" as const,
+      });
+      await dataSource
+        .getRepository(BranchMembership)
+        .update({ membershipId: alpha.membership.id }, { branchId: north.id });
+
+      expect((await list())[0]).toMatchObject({ dueAmount: "0.00", lastVisitAt: null });
+      expect(await list({ balance: "OUTSTANDING" })).toHaveLength(0);
+
+      await dataSource.getRepository(BranchMembership).delete({
+        membershipId: alpha.membership.id,
+      });
+      expect((await list())[0]).toMatchObject({ dueAmount: "0.00", lastVisitAt: null });
+      expect(await list({ balance: "OUTSTANDING" })).toHaveLength(0);
+    });
+
+    it("omits both, and refuses to sort or filter by them, without the permission", async () => {
+      const reader = await seedTenant(dataSource, passwords, "READER", [
+        "patient:read",
+        "patient:create",
+      ]);
+      const readerToken = await login(reader);
+      await register({ firstName: "Asha" }, readerToken);
+
+      const [row] = await list({}, readerToken);
+      expect(row).not.toHaveProperty("dueAmount");
+      expect(row).not.toHaveProperty("lastVisitAt");
+      for (const query of [{ sort: "LAST_VISIT" }, { balance: "OUTSTANDING" }]) {
+        await request(httpServer(app))
+          .get("/api/v1/patients")
+          .query(query)
+          .set(auth(readerToken))
+          .expect(403);
+      }
+    });
+
+    it("filters by sex and registration date, and sorts by last visit", async () => {
+      const asha = await register({ firstName: "Asha" });
+      const bina = await register({ firstName: "Bina" });
+      await register({ firstName: "Chetan", gender: "MALE" });
+      await post("visits", { patientId: bina.id });
+      await post("visits", { patientId: asha.id });
+      await dataSource.query(`UPDATE patients SET created_at = $1 WHERE id = $2`, [
+        "2026-01-10T23:30:00Z",
+        asha.id,
+      ]);
+
+      expect(names(await list())).toEqual(["Chetan", "Bina", "Asha"]);
+      expect(names(await list({ sort: "LAST_VISIT" }))).toEqual(["Asha", "Bina", "Chetan"]);
+      expect(names(await list({ gender: "MALE" }))).toEqual(["Chetan"]);
+      expect(
+        names(await list({ registeredFrom: "2026-01-10", registeredTo: "2026-01-10" })),
+      ).toEqual(["Asha"]);
+    });
+
+    it("does not read a phone number out of a patient code", async () => {
+      const asha = await register({ firstName: "Asha", phone: "9000000001" });
+      await register({
+        firstName: "Bina",
+        phone: `98${asha.patientCode.slice(1)}765`,
+      });
+
+      expect(names(await list({ search: asha.patientCode }))).toEqual(["Asha"]);
+    });
+  });
+
   describe("patient history", () => {
     it("returns the patient with their visits", async () => {
       const patient = await register({ firstName: "Ramesh", lastName: "Kumar", gender: "MALE" });
@@ -774,6 +928,85 @@ describe("patients and visits", () => {
         .expect(200);
 
       expect(dataOf<HistoryPayload>(response).visits).toHaveLength(1);
+    });
+
+    it("carries what was ordered, billed and reported at each visit", async () => {
+      const asha = await register({ firstName: "Asha" });
+      const post = async <T>(path: string, body: Record<string, unknown>): Promise<T> =>
+        dataOf<T>(
+          await request(httpServer(app))
+            .post(`/api/v1/${path}`)
+            .set(auth(token))
+            .send(body)
+            .expect(201),
+        );
+      const read = async () =>
+        dataOf<FullHistory>(
+          await request(httpServer(app))
+            .get(`/api/v1/patients/${asha.id}/history`)
+            .set(auth(token))
+            .expect(200),
+        );
+
+      const sampleType = await dataSource.getRepository(SampleType).save({
+        tenantId: alpha.tenant.id,
+        name: "Serum",
+        code: "SER",
+        status: "ACTIVE" as const,
+      });
+      const test = await dataSource.getRepository(LabTest).save({
+        tenantId: alpha.tenant.id,
+        departmentId: alpha.department.id,
+        sampleTypeId: sampleType.id,
+        name: "Lipid Profile",
+        code: "LIPID",
+        price: "300.00",
+        status: "ACTIVE" as const,
+        version: 1,
+      });
+      await post("visits", { patientId: asha.id });
+      const visit = await post<VisitRow>("visits", { patientId: asha.id });
+      const order = await post<{ id: string }>("orders", {
+        visitId: visit.id,
+        items: [{ testId: test.id }],
+      });
+
+      let history = await read();
+      expect(history.dueAmount).toBe("0.00");
+      expect(history.visits.map((row) => row.registrations?.length).sort()).toEqual([0, 1]);
+      const only = () => history.visits.find((row) => row.id === visit.id)?.registrations?.[0];
+      expect(only()).toMatchObject({
+        orderId: order.id,
+        netAmount: "300.00",
+        items: [{ name: "Lipid Profile" }],
+        stage: "NEW",
+        report: null,
+        bill: null,
+      });
+
+      const invoice = await post<{ id: string }>("invoices", { orderId: order.id });
+      history = await read();
+      expect(history.dueAmount).toBe("300.00");
+      expect(only()?.bill).toMatchObject({ id: invoice.id, balanceAmount: "300.00" });
+
+      // Each part has its own grant, and is left out rather than zeroed.
+      await dataSource.query(
+        `DELETE FROM membership_permissions WHERE membership_id = $1 AND permission_id IN
+           (SELECT id FROM permissions WHERE code IN ('billing:read', 'report:read'))`,
+        [alpha.membership.id],
+      );
+      history = await read();
+      expect(history).not.toHaveProperty("dueAmount");
+      for (const key of ["bill", "stage", "report"]) expect(only()).not.toHaveProperty(key);
+
+      await dataSource.query(
+        `DELETE FROM membership_permissions WHERE membership_id = $1 AND permission_id IN
+           (SELECT id FROM permissions WHERE code = 'order:read')`,
+        [alpha.membership.id],
+      );
+      history = await read();
+      expect(history.visits).toHaveLength(2);
+      expect(history.visits[0]).not.toHaveProperty("registrations");
     });
 
     it("another laboratory's patient has no history to show", async () => {

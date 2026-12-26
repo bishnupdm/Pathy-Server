@@ -95,12 +95,11 @@ function identity(document: ReceiptDocument, chrome: DocumentChrome): string {
 /** Who paid, and what the money was for. */
 function parties(document: ReceiptDocument, chrome: DocumentChrome): string {
   const { patient, order } = document;
-  const age = patient.ageIsEstimated ? `${patient.age} (stated)` : patient.age;
 
   const rows: [string, string][] = [
     ["Received from", patient.name],
     ["Patient ID", patient.code],
-    ["Age / Sex", `${age} / ${titleCase(patient.gender)}`],
+    ["Age / Sex", `${patient.age} / ${titleCase(patient.gender)}`],
     ["Registration", order.number],
   ];
 

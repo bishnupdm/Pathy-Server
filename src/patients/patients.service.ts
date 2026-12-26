@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+} from "@nestjs/common";
 import { DataSource } from "typeorm";
 import type { SelectQueryBuilder } from "typeorm";
 
@@ -6,6 +11,7 @@ import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
+import { phoneDigits } from "../common/http/phone-digits.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
@@ -14,7 +20,7 @@ import { MAX_AGE } from "./dto/patient.dto.js";
 import type {
   CreatePatientDto,
   PatientAgeDto,
-  PatientQueryDto,
+  PatientListQueryDto,
   UpdatePatientDto,
 } from "./dto/patient.dto.js";
 
@@ -23,6 +29,35 @@ interface ResolvedBirthDate {
   dateOfBirth?: string | null;
   dobIsEstimated?: boolean;
 }
+
+/**
+ * A patient as the list shows them.
+ *
+ * The two extra facts are about branches, not about the person, so they cover
+ * only the branches the caller works in — and are left out altogether, never
+ * zeroed, for a caller who may not read visits or bills.
+ */
+export type PatientListRow = Patient & {
+  /** Null when the caller can see no visit. A cancelled one is not a visit. */
+  lastVisitAt?: Date | null;
+  /** Owed across live bills, as a decimal string. */
+  dueAmount?: string;
+};
+
+const LAST_VISIT = `(
+  SELECT max(v."visit_date") FROM "visits" v
+   WHERE v."patient_id" = "patient"."id" AND v."tenant_id" = "patient"."tenant_id"
+     AND v."status" <> 'CANCELLED' AND v."branch_id" IN (:...authorizedBranches)
+)`;
+
+const LIVE_BILLS = `"invoices" i
+    JOIN "orders" o ON o."id" = i."order_id" AND o."tenant_id" = i."tenant_id"
+   WHERE i."tenant_id" = "patient"."tenant_id" AND o."patient_id" = "patient"."id"
+     AND i."status" <> 'CANCELLED' AND i."branch_id" IN (:...authorizedBranches)`;
+
+const DUE = `(SELECT round(coalesce(sum(i."balance_amount"), 0), 2) FROM ${LIVE_BILLS})`;
+
+const HAS_DUE = `EXISTS (SELECT 1 FROM ${LIVE_BILLS} AND i."balance_amount" > 0)`;
 
 /** How many likely duplicates a refusal names before it stops listing them. */
 const DUPLICATE_SAMPLE = 5;
@@ -50,7 +85,7 @@ export class PatientsService {
    *
    * One free-text box matched against patient code, both names, phone and
    * email, because a receptionist has whatever the patient just said — not a
-   * field name. Digits typed into it are also matched against the phone
+   * field name. A number typed into it is also matched against the phone
    * number with its punctuation removed, so "9876 543 210" finds a patient
    * stored as "+91-98765-43210".
    *
@@ -62,26 +97,107 @@ export class PatientsService {
    * "kumar" inside a surname; a trigram index is the answer if a tenant ever
    * grows past it.
    */
-  async list(context: TenantContext, query: PatientQueryDto): Promise<Paginated<Patient>> {
+  async list(
+    context: TenantContext,
+    query: PatientListQueryDto,
+  ): Promise<Paginated<PatientListRow>> {
     const { page, pageSize, skip, take } = paginationOf(query);
+
+    // A filter or an order over something the caller may not read would tell
+    // them what it says.
+    const seesVisits = context.permissions.has("visit:read");
+    const seesBills = context.permissions.has("billing:read");
+    if (query.sort === "LAST_VISIT" && !seesVisits) this.refuse("visit:read");
+    if (query.balance && !seesBills) this.refuse("billing:read");
+
+    // With no branch there is no visit or bill to see, and `IN ()` is not SQL.
+    const branches = context.authorizedBranchIds;
+    const showVisits = seesVisits && branches.length > 0;
+    const showBills = seesBills && branches.length > 0;
 
     const builder = this.repositories
       .for(Patient, context)
       .createQueryBuilder("patient")
-      // Most recently registered first: the patient being looked for was
-      // very often registered moments ago.
-      .orderBy("patient.createdAt", "DESC")
       .skip(skip)
       .take(take);
 
     if (query.search) this.applySearch(builder, query.search);
+    if (query.gender) builder.andWhere("patient.gender = :gender", { gender: query.gender });
+    if (query.registeredFrom) {
+      builder.andWhere("patient.createdAt >= :registeredFrom", {
+        registeredFrom: query.registeredFrom,
+      });
+    }
+    if (query.registeredTo) {
+      // The whole closing day: `registeredTo` is a date, the column an instant.
+      builder.andWhere("patient.createdAt < (CAST(:registeredTo AS date) + interval '1 day')", {
+        registeredTo: query.registeredTo,
+      });
+    }
+    if (query.balance) {
+      builder.andWhere(showBills ? HAS_DUE : "1 = 0");
+    }
     if (query.dateOfBirth) {
       builder.andWhere("patient.dateOfBirth = :dateOfBirth", { dateOfBirth: query.dateOfBirth });
     }
 
-    const [rows, total] = await builder.getManyAndCount();
+    if (showVisits || showBills) builder.setParameter("authorizedBranches", branches);
+    const total = await builder.getCount();
+
+    // Added after the count, which has no use for them.
+    if (showVisits) builder.addSelect(LAST_VISIT, "last_visit_at");
+    if (showBills) builder.addSelect(DUE, "due_amount");
+
+    if (query.sort === "NAME") {
+      builder
+        .addSelect("lower(patient.firstName || ' ' || coalesce(patient.lastName, ''))", "name_key")
+        .orderBy("name_key", "ASC");
+    } else if (query.sort === "LAST_VISIT" && showVisits) {
+      builder.orderBy("last_visit_at", "DESC", "NULLS LAST");
+    }
+    // Most recently registered first: the patient being looked for was very
+    // often registered moments ago. The id settles a tie, so no page repeats
+    // or skips anybody.
+    builder.addOrderBy("patient.createdAt", "DESC").addOrderBy("patient.id", "ASC");
+
+    const { entities, raw } = await builder.getRawAndEntities<{
+      patient_id: string;
+      last_visit_at?: Date | null;
+      due_amount?: string;
+    }>();
+    const figures = new Map(raw.map((row) => [row.patient_id, row]));
+
+    const rows = entities.map((patient): PatientListRow => {
+      const row = figures.get(patient.id);
+      return Object.assign(patient, {
+        ...(seesVisits ? { lastVisitAt: row?.last_visit_at ?? null } : {}),
+        ...(seesBills ? { dueAmount: row?.due_amount ?? "0.00" } : {}),
+      });
+    });
 
     return { rows, meta: paginatedMeta(page, pageSize, total) };
+  }
+
+  private refuse(permission: string): never {
+    throw new ForbiddenException({
+      code: ApiErrorCode.FORBIDDEN,
+      message: `This list needs the ${permission} permission to be read that way.`,
+    });
+  }
+
+  /** What this patient owes on live bills, in the branches the caller works in. */
+  async owedBy(context: TenantContext, id: string): Promise<string> {
+    const branches = context.authorizedBranchIds;
+    if (branches.length === 0) return "0.00";
+
+    const row = await this.repositories
+      .for(Patient, context)
+      .createQueryBuilder("patient")
+      .select(DUE, "due_amount")
+      .andWhere("patient.id = :id", { id })
+      .setParameter("authorizedBranches", branches)
+      .getRawOne<{ due_amount: string }>();
+    return row?.due_amount ?? "0.00";
   }
 
   /** Another laboratory's patient is 404, never 403 (docs/MULTI_TENANCY.md §21). */
@@ -344,7 +460,8 @@ export class PatientsService {
    * sit at the same level as it and widen the query past this laboratory.
    */
   private applySearch(builder: SelectQueryBuilder<Patient>, search: string): void {
-    const digits = digitsOf(search);
+    // Only text written like a number: the digits of `P10001` are not one.
+    const digits = phoneDigits(search);
 
     const clauses = [
       "patient.patientCode ILIKE :search",
@@ -356,7 +473,7 @@ export class PatientsService {
     ];
 
     builder.andWhere(`(${clauses.join(" OR ")})`, {
-      search: `%${search}%`,
+      search: `%${search.trim().replace(/\s+/g, " ")}%`,
       ...(digits ? { digits: `%${digits}%` } : {}),
     });
   }

@@ -195,6 +195,7 @@ interface RawRow {
   branch_id: string;
   branch_name: string | null;
   branch_code: string | null;
+  visit_id: string;
   patient_id: string | null;
   first_name: string | null;
   last_name: string | null;
@@ -312,34 +313,7 @@ export class ReportRegisterService {
 
     const direction = query.sort === "NEWEST" ? "DESC" : "ASC";
 
-    const listing = this.scoped(context, branchIds, query)
-      .select(`"order"."id"`, "order_id")
-      .addSelect(`"order"."order_number"`, "order_number")
-      .addSelect(`"order"."created_at"`, "registered_at")
-      .addSelect(`"order"."priority"`, "priority")
-      .addSelect(`"order"."status"`, "order_status")
-      .addSelect(STAGE, "stage")
-      .addSelect(`"order"."branch_id"`, "branch_id")
-      .addSelect(`"branch"."name"`, "branch_name")
-      .addSelect(`"branch"."code"`, "branch_code")
-      .addSelect(`"patient"."id"`, "patient_id")
-      .addSelect(`"patient"."first_name"`, "first_name")
-      .addSelect(`"patient"."last_name"`, "last_name")
-      .addSelect(`"patient"."patient_code"`, "patient_code")
-      .addSelect(`"patient"."gender"`, "gender")
-      .addSelect(`"patient"."date_of_birth"`, "date_of_birth")
-      .addSelect(`"patient"."dob_is_estimated"`, "dob_is_estimated")
-      .addSelect(`"patient"."phone"`, "phone")
-      .addSelect(`"doctor"."id"`, "doctor_id")
-      .addSelect(`"doctor"."name"`, "doctor_name")
-      .addSelect(LIVE_LINES, "live_lines")
-      .addSelect(REPORTED_LINES, "reported_lines")
-      .addSelect(`"report"."id"`, "report_id")
-      .addSelect(`"report"."report_number"`, "report_number")
-      .addSelect(`"report"."status"`, "report_status")
-      .addSelect(`"version"."version_number"`, "version_number")
-      .addSelect(`"report"."released_at"`, "released_at")
-      .addSelect(DELIVERED, "delivered");
+    const listing = selectRow(this.scoped(context, branchIds, query));
 
     if (query.sort === "URGENT") listing.orderBy(URGENCY, "ASC");
 
@@ -362,6 +336,42 @@ export class ReportRegisterService {
       rows: raw.map((row) => toRow(row, items.get(row.order_id) ?? [])),
       meta: paginatedMeta(page, pageSize, total),
     };
+  }
+
+  /**
+   * What was registered at each of these visits, newest first.
+   *
+   * For a patient's history, which wants the register's own reading of a
+   * registration and not its day or its filters. Withdrawn ones are here:
+   * history is what happened.
+   */
+  async forVisits(
+    context: TenantContext,
+    visitIds: readonly string[],
+  ): Promise<Map<string, RegisterRow[]>> {
+    const grouped = new Map<string, RegisterRow[]>();
+    const branchIds = this.branchesInScope(context);
+    if (visitIds.length === 0 || branchIds.length === 0) return grouped;
+
+    const raw = await selectRow(
+      this.registrations(context, branchIds).andWhere("order.visitId IN (:...visitIds)", {
+        visitIds,
+      }),
+    )
+      .orderBy(`"order"."created_at"`, "DESC")
+      .addOrderBy(`"order"."id"`, "DESC")
+      .getRawMany<RawRow>();
+    const items = await this.itemsFor(
+      context,
+      raw.map((row) => row.order_id),
+    );
+
+    for (const row of raw) {
+      const list = grouped.get(row.visit_id) ?? [];
+      list.push(toRow(row, items.get(row.order_id) ?? []));
+      grouped.set(row.visit_id, list);
+    }
+    return grouped;
   }
 
   /**
@@ -443,25 +453,7 @@ export class ReportRegisterService {
   ): SelectQueryBuilder<Order> {
     const { from, to } = this.window(query);
 
-    const builder = this.repositories
-      .for(Order, context)
-      .createQueryBuilder("order")
-      .leftJoin("order.patient", "patient")
-      .leftJoin("order.branch", "branch")
-      .leftJoin("order.visit", "visit")
-      .leftJoin("visit.doctor", "doctor")
-      .leftJoin(
-        "reports",
-        "report",
-        `"report"."order_id" = "order"."id" AND "report"."tenant_id" = "order"."tenant_id"`,
-      )
-      .leftJoin(
-        "report_versions",
-        "version",
-        `"version"."id" = "report"."current_version_id"` +
-          ` AND "version"."tenant_id" = "report"."tenant_id"`,
-      )
-      .andWhere("order.branchId IN (:...branchIds)", { branchIds })
+    const builder = this.registrations(context, branchIds)
       // A withdrawn registration is not work and is not reported on. It
       // stays retrievable through the order screen, which is where a
       // question about a cancellation belongs.
@@ -507,6 +499,32 @@ export class ReportRegisterService {
     }
 
     return builder;
+  }
+
+  /** Every registration in these branches, joined to all a row says. */
+  private registrations(
+    context: TenantContext,
+    branchIds: readonly string[],
+  ): SelectQueryBuilder<Order> {
+    return this.repositories
+      .for(Order, context)
+      .createQueryBuilder("order")
+      .leftJoin("order.patient", "patient")
+      .leftJoin("order.branch", "branch")
+      .leftJoin("order.visit", "visit")
+      .leftJoin("visit.doctor", "doctor")
+      .leftJoin(
+        "reports",
+        "report",
+        `"report"."order_id" = "order"."id" AND "report"."tenant_id" = "order"."tenant_id"`,
+      )
+      .leftJoin(
+        "report_versions",
+        "version",
+        `"version"."id" = "report"."current_version_id"` +
+          ` AND "version"."tenant_id" = "report"."tenant_id"`,
+      )
+      .andWhere("order.branchId IN (:...branchIds)", { branchIds });
   }
 
   /**
@@ -634,4 +652,37 @@ function toRow(row: RawRow, items: RegisterItem[]): RegisterRow {
           },
     items,
   };
+}
+
+/** The columns `toRow` reads, wherever the rows came from. */
+function selectRow(builder: SelectQueryBuilder<Order>): SelectQueryBuilder<Order> {
+  return builder
+    .select(`"order"."id"`, "order_id")
+    .addSelect(`"order"."order_number"`, "order_number")
+    .addSelect(`"order"."created_at"`, "registered_at")
+    .addSelect(`"order"."priority"`, "priority")
+    .addSelect(`"order"."status"`, "order_status")
+    .addSelect(STAGE, "stage")
+    .addSelect(`"order"."branch_id"`, "branch_id")
+    .addSelect(`"order"."visit_id"`, "visit_id")
+    .addSelect(`"branch"."name"`, "branch_name")
+    .addSelect(`"branch"."code"`, "branch_code")
+    .addSelect(`"patient"."id"`, "patient_id")
+    .addSelect(`"patient"."first_name"`, "first_name")
+    .addSelect(`"patient"."last_name"`, "last_name")
+    .addSelect(`"patient"."patient_code"`, "patient_code")
+    .addSelect(`"patient"."gender"`, "gender")
+    .addSelect(`"patient"."date_of_birth"`, "date_of_birth")
+    .addSelect(`"patient"."dob_is_estimated"`, "dob_is_estimated")
+    .addSelect(`"patient"."phone"`, "phone")
+    .addSelect(`"doctor"."id"`, "doctor_id")
+    .addSelect(`"doctor"."name"`, "doctor_name")
+    .addSelect(LIVE_LINES, "live_lines")
+    .addSelect(REPORTED_LINES, "reported_lines")
+    .addSelect(`"report"."id"`, "report_id")
+    .addSelect(`"report"."report_number"`, "report_number")
+    .addSelect(`"report"."status"`, "report_status")
+    .addSelect(`"version"."version_number"`, "version_number")
+    .addSelect(`"report"."released_at"`, "released_at")
+    .addSelect(DELIVERED, "delivered");
 }

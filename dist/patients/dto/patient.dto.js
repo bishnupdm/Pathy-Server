@@ -145,4 +145,38 @@ __decorate([
     IsDateString({ strict: true }),
     __metadata("design:type", String)
 ], PatientQueryDto.prototype, "dateOfBirth", void 0);
+export const PATIENT_SORTS = ["NEWEST", "NAME", "LAST_VISIT"];
+export const PATIENT_BALANCES = ["OUTSTANDING"];
+export class PatientListQueryDto extends PatientQueryDto {
+    registeredFrom;
+    registeredTo;
+    gender;
+    balance;
+    sort;
+}
+__decorate([
+    IsOptional(),
+    IsDateString({ strict: true }),
+    __metadata("design:type", String)
+], PatientListQueryDto.prototype, "registeredFrom", void 0);
+__decorate([
+    IsOptional(),
+    IsDateString({ strict: true }),
+    __metadata("design:type", String)
+], PatientListQueryDto.prototype, "registeredTo", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(PATIENT_GENDERS),
+    __metadata("design:type", Object)
+], PatientListQueryDto.prototype, "gender", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(PATIENT_BALANCES),
+    __metadata("design:type", Object)
+], PatientListQueryDto.prototype, "balance", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(PATIENT_SORTS),
+    __metadata("design:type", String)
+], PatientListQueryDto.prototype, "sort", void 0);
 //# sourceMappingURL=patient.dto.js.map

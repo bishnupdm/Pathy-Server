@@ -74,6 +74,8 @@ export class VisitsService {
         authorizedBranches: context.authorizedBranchIds,
       })
       .orderBy("visit.visitDate", "DESC")
+      // Settles a tie, so no page repeats or skips a visit.
+      .addOrderBy("visit.id", "DESC")
       .skip(skip)
       .take(take);
 

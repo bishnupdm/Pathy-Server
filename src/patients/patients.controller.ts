@@ -16,11 +16,16 @@ import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
-import { VisitsService } from "../visits/visits.service.js";
 import { SetConsentDto } from "../reports/dto/delivery.dto.js";
 import { DeliveryConsentService } from "./delivery-consent.service.js";
+import { PatientHistoryService } from "./patient-history.service.js";
 import { PatientsService } from "./patients.service.js";
-import { CreatePatientDto, PatientQueryDto, UpdatePatientDto } from "./dto/patient.dto.js";
+import {
+  CreatePatientDto,
+  PatientListQueryDto,
+  PatientQueryDto,
+  UpdatePatientDto,
+} from "./dto/patient.dto.js";
 
 /**
  * Patients (docs/DATABASE.md §17, docs/PHASES.md §13).
@@ -40,12 +45,12 @@ import { CreatePatientDto, PatientQueryDto, UpdatePatientDto } from "./dto/patie
 export class PatientsController {
   constructor(
     private readonly patients: PatientsService,
-    private readonly visits: VisitsService,
+    private readonly histories: PatientHistoryService,
   ) {}
 
   @RequirePermissions("patient:read")
   @Get()
-  async list(@CurrentTenant() tenant: TenantContext, @Query() query: PatientQueryDto) {
+  async list(@CurrentTenant() tenant: TenantContext, @Query() query: PatientListQueryDto) {
     const { rows, meta } = await this.patients.list(tenant, query);
     return withMeta(rows, meta);
   }
@@ -59,10 +64,9 @@ export class PatientsController {
   /**
    * The patient's history (docs/PHASES.md §13).
    *
-   * Visits, for now: orders, results and reports join it in the phases that
-   * introduce them. Requires `visit:read` as well as `patient:read` —
-   * `@RequirePermissions` demands all of the codes it lists, and this
-   * endpoint genuinely returns both kinds of record.
+   * Visits, with what was ordered, billed and reported at each. Requires
+   * `visit:read` as well as `patient:read`; the other three parts are left out
+   * for a caller without their grant (`PatientHistoryService`).
    *
    * The visits it returns are confined to the branches the caller may act
    * in, exactly as the visit list is: a patient record is tenant-wide, but
@@ -75,14 +79,8 @@ export class PatientsController {
     @Param("id", ParseUUIDPipe) id: string,
     @Query() query: PatientQueryDto,
   ) {
-    const patient = await this.patients.findOne(tenant, id);
-    const { rows, meta } = await this.visits.list(tenant, {
-      ...query,
-      patientId: id,
-      status: "ALL",
-    });
-
-    return withMeta({ patient, visits: rows }, meta);
+    const { history, meta } = await this.histories.of(tenant, id, query);
+    return withMeta(history, meta);
   }
 
   @RequirePermissions("patient:create")

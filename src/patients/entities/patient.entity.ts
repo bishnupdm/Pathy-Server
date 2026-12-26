@@ -72,7 +72,7 @@ export class Patient extends BaseEntity {
    * would quietly go stale as the year turned — the server converts the
    * stated age to a birth date once and flags it. Everything downstream
    * still computes the age from one column; this only says how precise that
-   * column is, so a screen can render "≈ 40 y" instead of a date nobody
+   * column is, so a screen can show the age and leave out a date nobody
    * asserted.
    */
   @Column({ name: "dob_is_estimated", type: "boolean", default: false })
