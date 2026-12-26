@@ -1,3 +1,4 @@
+import type { ContactGlyph } from "./curve-theme.js";
 import type {
   Alignment,
   ChromeMode,
@@ -103,8 +104,14 @@ export interface ChromeHeader extends ChromeBandBase {
   secondaryLogo: string | null;
   name: string;
   tagline: string | null;
-  /** Phone, email and website, already filtered and ordered. */
+  /** Phone, email, address and website, already filtered and ordered. */
   contact: readonly string[];
+  /**
+   * What each `contact` entry is, so a row keeps its own icon when one
+   * before it is missing. Absent from versions stored before it existed,
+   * which go on printing as they were issued.
+   */
+  contactKinds?: readonly ContactGlyph[];
   address: string | null;
   registrationNumber: string | null;
 }

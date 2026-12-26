@@ -3,6 +3,7 @@ import { Injectable } from "@nestjs/common";
 import { FilesService } from "../files/files.service.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { DocumentTemplatesService } from "./document-templates.service.js";
+import type { SpareArtwork } from "./document-templates.service.js";
 import type {
   ChromeFooter,
   ChromeHeader,
@@ -79,6 +80,25 @@ export class DocumentChromeService {
   /** Inline a snapshot's images. Public for the draft-preview route. */
   async fromSnapshot(context: TenantContext, snapshot: TemplateSnapshot): Promise<DocumentChrome> {
     return this.inline(context, snapshot);
+  }
+
+  /** Images the editor may need to draw and the chrome does not carry. */
+  async spareArtwork(
+    context: TenantContext,
+    branchId: string,
+    documentType: DocumentType,
+  ): Promise<SpareArtwork> {
+    const files = await this.templates.spareArtworkFiles(context, branchId, documentType);
+    const [logo, secondaryLogo, letterhead, header, footer, page] = await Promise.all([
+      this.dataUri(context, files.logo),
+      this.dataUri(context, files.secondaryLogo),
+      this.dataUri(context, files.letterhead),
+      this.dataUri(context, files.header),
+      this.dataUri(context, files.footer),
+      this.dataUri(context, files.page),
+    ]);
+
+    return { logo, secondaryLogo, letterhead, header, footer, page };
   }
 
   private async inline(

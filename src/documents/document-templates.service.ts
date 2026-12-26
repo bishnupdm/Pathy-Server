@@ -17,8 +17,10 @@ import type {
   SnapshotHeader,
 } from "./document-chrome.js";
 import type { TemplateSnapshot } from "./document-chrome.js";
-import type { DocumentType, PageSize } from "./document-types.js";
+import type { DocumentFont, DocumentType, PageSize } from "./document-types.js";
 import { DocumentTemplateVersion } from "./entities/document-template-version.entity.js";
+import { FONT_STACKS } from "./document-types.js";
+import type { ContactGlyph } from "./curve-theme.js";
 import { DocumentTemplate } from "./entities/document-template.entity.js";
 import type { LabBranding } from "./entities/lab-branding.entity.js";
 import type { UpdateDocumentTemplateDto } from "./dto/document-template.dto.js";
@@ -42,6 +44,23 @@ export interface DraftResolution {
     footerText: string | null;
   };
   fallback: { CLASSIC: ChromePalette; CURVE: ChromePalette };
+  /** What each typeface choice is drawn in. */
+  fontStacks: Record<DocumentFont, string>;
+}
+
+/**
+ * Artwork the laboratory has and its saved template is not printing.
+ *
+ * The editor needs it to draw a logo or a header being switched back on.
+ * What **is** printing is already in the chrome, and is not sent twice.
+ */
+export interface SpareArtwork {
+  logo: string | null;
+  secondaryLogo: string | null;
+  letterhead: string | null;
+  header: string | null;
+  footer: string | null;
+  page: string | null;
 }
 
 /** Which band an upload is for. */
@@ -189,37 +208,37 @@ export class DocumentTemplatesService {
     this.repositories.assertBranchAuthorized(context, branchId);
 
     const existing = await this.row(context, documentType, branchId);
+    if (existing?.status === "ACTIVE") return this.view(context, existing);
+
+    const base = await this.ensureDefault(context, documentType);
+    const { id, createdAt, updatedAt, version, ...copied } = base;
+    void id;
+    void createdAt;
+    void updatedAt;
+    void version;
 
     if (existing !== null) {
       // A branch that overrode before, reset, and is now overriding again.
       // The row is reused rather than re-created: it cannot be deleted
       // (`document_template_versions` holds a RESTRICT key onto it), and
       // reviving it keeps every version this branch has ever had in one
-      // numbered sequence.
-      if (existing.status === "INACTIVE") {
-        return this.dataSource.transaction(async (manager) => {
-          const templates = this.repositories.inTransaction(DocumentTemplate, context, manager);
-          await templates.update({ id: existing.id }, { status: "ACTIVE" as const });
+      // numbered sequence. Its settings are the default's, like any other
+      // new override: what it said before the reset is what was reset.
+      return this.dataSource.transaction(async (manager) => {
+        const templates = this.repositories.inTransaction(DocumentTemplate, context, manager);
+        await templates.update(
+          { id: existing.id },
+          { ...copied, branchId, status: "ACTIVE" as const },
+        );
 
-          const revived = await templates.findByIdOrFail(existing.id);
-          await this.writeVersion(context, manager, revived, userId);
-          return this.view(context, revived, manager);
-        });
-      }
-
-      return this.view(context, existing);
+        const revived = await templates.findByIdOrFail(existing.id);
+        await this.writeVersion(context, manager, revived, userId);
+        return this.view(context, revived, manager);
+      });
     }
-
-    const base = await this.ensureDefault(context, documentType);
 
     return this.dataSource.transaction(async (manager) => {
       const templates = this.repositories.inTransaction(DocumentTemplate, context, manager);
-      const { id, createdAt, updatedAt, version, ...copied } = base;
-      void id;
-      void createdAt;
-      void updatedAt;
-      void version;
-
       const created = await templates.save({ ...copied, branchId });
       await this.writeVersion(context, manager, created, userId);
       return this.view(context, created, manager);
@@ -480,6 +499,28 @@ export class DocumentTemplatesService {
         footerText: branch.reportFooter,
       },
       fallback: { CLASSIC: DEFAULT_PALETTE, CURVE: CURVE_PALETTE },
+      fontStacks: FONT_STACKS,
+    };
+  }
+
+  /** The files behind `SpareArtwork`. Null where the chrome has the image. */
+  async spareArtworkFiles(
+    context: TenantContext,
+    branchId: string,
+    documentType: DocumentType,
+  ): Promise<SpareArtwork> {
+    const template = await this.resolve(context, branchId, documentType);
+    const identity = await this.branding.resolve(context, branchId, template.theme);
+    const logos = template.headerMode !== "NONE" && template.headerShowLogo;
+    const built = template.headerMode === "BUILT" || template.headerMode === "FULL_PAGE";
+
+    return {
+      logo: logos ? null : identity.logoFileId,
+      secondaryLogo: logos ? null : identity.secondaryLogoFileId,
+      letterhead: built ? null : identity.legacyLetterheadFileId,
+      header: template.headerMode === "UPLOAD" ? null : template.headerFileId,
+      footer: template.footerMode === "UPLOAD" ? null : template.footerFileId,
+      page: template.headerMode === "FULL_PAGE" ? null : template.pageImageFileId,
     };
   }
 
@@ -527,12 +568,23 @@ export class DocumentTemplatesService {
       brandingOverrides,
     );
 
-    const contact = [
-      identity.phone,
-      identity.email,
-      identity.address,
-      template.headerShowWebsite ? identity.website : null,
-    ].filter((part): part is string => part !== null && part !== "");
+    const reachable: { kind: ContactGlyph; value: string | null }[] = [
+      { kind: "PHONE", value: identity.phone },
+      { kind: "EMAIL", value: identity.email },
+      // The same condition as `header.address` below. Without it an address
+      // the laboratory had hidden still printed among the contact rows.
+      { kind: "PLACE", value: template.headerShowAddress ? identity.address : null },
+      { kind: "WEB", value: template.headerShowWebsite ? identity.website : null },
+    ];
+    const rows = reachable.filter(
+      (row): row is { kind: ContactGlyph; value: string } => row.value !== null && row.value !== "",
+    );
+    const contact = rows.map((row) => row.value);
+    // The plain head sets the address on a line of its own, so its contact
+    // line leaves it out rather than printing it twice.
+    const headerRows = template.headerShowContact
+      ? rows.filter((row) => template.theme === "CURVE" || row.kind !== "PLACE")
+      : [];
 
     /*
      * A full-page letterhead replaces every band — the artwork already
@@ -571,7 +623,8 @@ export class DocumentTemplatesService {
             secondaryLogoFileId: template.headerShowLogo ? identity.secondaryLogoFileId : null,
             name: identity.name,
             tagline: template.headerShowTagline ? identity.tagline : null,
-            contact: template.headerShowContact ? contact : [],
+            contact: headerRows.map((row) => row.value),
+            contactKinds: headerRows.map((row) => row.kind),
             address: template.headerShowAddress ? identity.address : null,
             registrationNumber: identity.registrationNumber,
           };

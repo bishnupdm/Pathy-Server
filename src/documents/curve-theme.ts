@@ -100,12 +100,14 @@ export interface ContactRow {
  * configured and the template shows, in that order — so this walks the
  * glyphs alongside it rather than re-deciding what is present. A laboratory
  * with no website gets three rows and three glyphs, never four with a gap.
+ * `contactKinds` says which is which; position is only the fallback, for a
+ * version stored before it existed.
  */
 export function contactRows(header: ChromeHeader): ContactRow[] {
   const glyphs: ContactGlyph[] = ["PHONE", "EMAIL", "PLACE", "WEB"];
 
   return header.contact.map((value, index) => ({
-    glyph: glyphs[index] ?? "WEB",
+    glyph: header.contactKinds?.[index] ?? glyphs[index] ?? "WEB",
     value,
   }));
 }

@@ -49,7 +49,15 @@ interface ChromeRow {
   page: { size: string; marginTopMm: number };
   palette: { primary: string; secondary: string; text: string; accent: string };
   fontStack: string;
-  header: { mode: string; theme: string; name: string; heightMm: number } | null;
+  header: {
+    mode: string;
+    theme: string;
+    name: string;
+    heightMm: number;
+    address: string | null;
+    contact: string[];
+    contactKinds?: string[];
+  } | null;
   footer: { theme: string; heightMm: number; lines: string[]; showPageNumbers: boolean } | null;
   body: { showReferenceRanges: boolean };
   title: string | null;
@@ -579,6 +587,59 @@ describe("document templates", () => {
         .expect(200);
 
       expect((await templateOf("REPORT", token, scope)).headerHeightMm).toBe(36);
+    });
+
+    it("starts a new override from what the laboratory prints now", async () => {
+      const scope = `?branchId=${alpha.branch.id}`;
+      const send = (method: "post" | "put", path: string, body: object = {}) => {
+        const url = `/api/v1/document-templates/REPORT${path}`;
+        const agent = request(httpServer(app));
+        const call = method === "post" ? agent.post(url) : agent.put(url);
+        return call.set(auth(token)).send(body).expect(200);
+      };
+
+      await send("post", `/override${scope}`);
+      await send("put", scope, { headerHeightMm: 50 });
+      await send("post", `/reset${scope}`);
+      await send("put", "", { headerHeightMm: 44 });
+
+      // Not the 50 this branch had before it was reset.
+      const again = dataOf<TemplateRow>(await send("post", `/override${scope}`));
+      expect(again.branchId).toBe(alpha.branch.id);
+      expect(again.headerHeightMm).toBe(44);
+    });
+
+    it("prints a hidden address nowhere in the header", async () => {
+      await request(httpServer(app))
+        .put("/api/v1/branding")
+        .set(auth(token))
+        .send({ address: "9 Hidden Lane", website: "lab.test" })
+        .expect(200);
+      await request(httpServer(app))
+        .put("/api/v1/document-templates/REPORT")
+        .set(auth(token))
+        .send({ headerShowAddress: false })
+        .expect(200);
+
+      const { header } = await chromeFor("REPORT");
+      expect(header?.address).toBeNull();
+      expect(header?.contact).toContain("lab.test");
+      expect(header?.contact).not.toContain("9 Hidden Lane");
+    });
+
+    it("prints the address once on the plain head, and names every row", async () => {
+      const save = (path: string, body: object) =>
+        request(httpServer(app)).put(`/api/v1/${path}`).set(auth(token)).send(body).expect(200);
+
+      await save("branding", { address: "9 Lake Lane", website: "lab.test" });
+      const designed = (await chromeFor("REPORT")).header;
+      expect(designed?.contact).toContain("9 Lake Lane");
+      expect(designed?.contactKinds?.[designed.contact.indexOf("lab.test")]).toBe("WEB");
+
+      await save("document-templates/REPORT", { theme: "CLASSIC" });
+      const plain = (await chromeFor("REPORT")).header;
+      expect(plain?.address).toBe("9 Lake Lane");
+      expect(plain?.contact).not.toContain("9 Lake Lane");
     });
 
     it("falls back to the default when an override is retired", async () => {

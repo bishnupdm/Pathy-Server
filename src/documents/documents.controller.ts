@@ -325,7 +325,10 @@ export class DocumentsController {
       document: this.previews.sampleFor(type),
       // Stated once per load so the editor can apply its own edits
       // without asking again — see `DocumentTemplatesService.resolutionFor`.
-      resolution: await this.templates.resolutionFor(tenant, branchId),
+      resolution: {
+        ...(await this.templates.resolutionFor(tenant, branchId)),
+        artwork: await this.chrome.spareArtwork(tenant, branchId, type),
+      },
     };
   }
 
