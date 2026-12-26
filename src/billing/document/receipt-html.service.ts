@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 
+import { documentStamp } from "../../common/document-time.js";
 import {
   chromeCss,
   chromeFooterHtml,
@@ -13,6 +14,7 @@ import {
 import type { DocumentChrome } from "../../documents/document-chrome.js";
 import { code128bBars, code128bModuleCount } from "./code128.js";
 import type { ReceiptDocument } from "./receipt-document.js";
+import { SHEET_STYLE } from "./sheet-style.js";
 
 /**
  * The payment receipt, as HTML
@@ -48,7 +50,7 @@ export class ReceiptHtmlService {
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(document.payment.number)} — ${escapeHtml(document.patient.name)}</title>
-<style>${chromeCss(chrome)}${STYLE}</style>
+<style>${chromeCss(chrome)}${SHEET_STYLE}${STYLE}</style>
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escapeHtml(document.watermark)}</div>`}
@@ -75,19 +77,12 @@ ${chromeFrameClose(chrome)}
 function identity(document: ReceiptDocument, chrome: DocumentChrome): string {
   const stamp = `<dl class="stamp">
     <div><dt>Receipt no.</dt><dd>${escapeHtml(document.payment.number)}</dd></div>
-    <div><dt>Date</dt><dd>${escapeHtml(formatDateTime(document.payment.paidAt))}</dd></div>
+    <div><dt>Date</dt><dd>${escapeHtml(documentStamp(document.payment.paidAt))}</dd></div>
     <div><dt>Against bill</dt><dd>${escapeHtml(document.invoice.number)}</dd></div>
   </dl>`;
 
-  if (!chrome.body.showBarcode) return `<section class="identity">${stamp}</section>`;
-
-  // Both, always: a barcode is for the scanner at the counter and the
-  // digits beneath it are for the person holding the paper.
   return `<section class="identity">
-    <div class="code">
-      ${barcodeSvg(document.payment.number)}
-      <p class="code-value">${escapeHtml(document.payment.number)}</p>
-    </div>
+    ${chrome.body.showBarcode ? barcodeSvg(document.payment.number) : ""}
     ${stamp}
   </section>`;
 }
@@ -98,20 +93,21 @@ function parties(document: ReceiptDocument, chrome: DocumentChrome): string {
 
   const rows: [string, string][] = [
     ["Received from", patient.name],
+    ["Age / Sex", `${patient.age} · ${titleCase(patient.gender)}`],
     ["Patient ID", patient.code],
-    ["Age / Sex", `${patient.age} / ${titleCase(patient.gender)}`],
-    ["Registration", order.number],
   ];
-
-  if (chrome.body.showPatientContact && patient.phone !== null) {
-    rows.push(["Phone", patient.phone]);
-  }
 
   if (chrome.body.showReferringDoctor) {
     rows.push(["Referred by", order.referringDoctor ?? "Self"]);
   }
 
-  return `<section class="parties"><dl>${rows
+  rows.push(["Order", order.number]);
+
+  if (chrome.body.showPatientContact && patient.phone !== null) {
+    rows.push(["Phone", patient.phone]);
+  }
+
+  return `<section class="facts"><dl>${rows
     .map(
       ([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`,
     )
@@ -241,14 +237,6 @@ function money(value: string): string {
   return CURRENCY.format(Number(value));
 }
 
-function formatDateTime(value: Date): string {
-  return new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Kolkata",
-  }).format(value);
-}
-
 function titleCase(value: string): string {
   return value.charAt(0) + value.slice(1).toLowerCase();
 }
@@ -286,23 +274,6 @@ const STYLE = `
     text-align: center;
     color: var(--doc-primary);
   }
-  .identity { display: flex; justify-content: space-between; align-items: flex-start; gap: 6mm; }
-  .barcode { width: 38mm; height: 8mm; display: block; }
-  .code-value {
-    margin: 0.5mm 0 0;
-    width: 38mm;
-    text-align: center;
-    font-size: 7pt;
-    letter-spacing: 0.08em;
-    color: var(--doc-secondary);
-  }
-  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.6mm 4mm; }
-  dl div { display: contents; }
-  dt { margin: 0; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.05em; color: var(--doc-secondary); }
-  dd { margin: 0; font-weight: 600; }
-  .stamp { text-align: right; }
-  .stamp dd { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .parties { margin-top: 4mm; padding-top: 2.5mm; border-top: 0.2mm solid var(--doc-rule); }
   .amount {
     margin-top: 4mm;
     display: flex;
@@ -316,7 +287,7 @@ const STYLE = `
   .figure-label { margin: 0; font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.06em; color: var(--doc-secondary); }
   .figure-value { margin: 0.5mm 0 0; font-size: 18pt; font-weight: 700; color: var(--doc-primary); font-variant-numeric: tabular-nums; }
   .figure-words { margin: 0.8mm 0 0; font-size: 8pt; font-style: italic; color: var(--doc-secondary); max-width: 80mm; }
-  .details { grid-template-columns: auto auto; text-align: right; }
+  .details { grid-template-columns: auto auto; }
   .ledger { margin-top: 4mm; }
   .ledger table { width: 100%; border-collapse: collapse; }
   .ledger th { text-align: left; font-weight: 400; color: var(--doc-secondary); padding: 1mm 0; }

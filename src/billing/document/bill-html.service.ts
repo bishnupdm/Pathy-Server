@@ -15,6 +15,7 @@ import type { ChromeBody, DocumentChrome } from "../../documents/document-chrome
 import type { BillPageSize } from "../dto/billing.dto.js";
 import { code128bBars, code128bModuleCount } from "./code128.js";
 import type { BillDocument, BillLine, BillPayment } from "./bill-document.js";
+import { SHEET_STYLE } from "./sheet-style.js";
 
 /**
  * The bill, as HTML (docs/UI_IMPLEMENTATION_PLAN.md §T.5).
@@ -82,7 +83,10 @@ export class BillHtmlService {
    * asked; the template's page size is what a caller passes when it has no
    * opinion of its own.
    */
-  render(document: BillDocument, pageSize: BillPageSize = "A5", chrome?: DocumentChrome): string {
+  render(document: BillDocument, pageSize: BillPageSize = "A5", template?: DocumentChrome): string {
+    // The paper in the counter's tray wins over the template's, as it does on
+    // screen. The template's own `@page` comes last and would otherwise win.
+    const chrome = template && { ...template, page: { ...template.page, size: pageSize } };
     const body = chrome?.body;
 
     return `<!doctype html>
@@ -90,7 +94,7 @@ export class BillHtmlService {
 <head>
 <meta charset="utf-8">
 <title>${escape(document.bill.number)} — ${escape(document.patient.name)}</title>
-<style>${pageRule(pageSize)}${STYLE}${chrome === undefined ? "" : chromeCss(chrome)}</style>
+<style>${pageRule(pageSize)}${SHEET_STYLE}${STYLE}${chrome === undefined ? "" : chromeCss(chrome)}</style>
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
@@ -137,23 +141,15 @@ function head(document: BillDocument): string {
 /**
  * The bill's own number, as a barcode and as text.
  *
- * Both, always. A barcode is for the scanner at the counter and the digits
- * beneath it are for the person holding the paper — a code with no readable
- * number underneath is unusable the moment a scanner is out of reach, and
- * is the standard failure of a bill printed by somebody who only tested it
- * with a scanner.
+ * The barcode is for the scanner at the counter and may be turned off. The
+ * number is for the person holding the paper and may not: a bill with no
+ * number on it cannot be asked about.
  */
 function identity(document: BillDocument, body?: ChromeBody): string {
   return `<section class="identity">
-    <div class="code">
-      ${
-        body?.showBarcode === false
-          ? ""
-          : `${barcodeSvg(document.bill.number)}
-      <p class="code-value">Bill No. ${escape(document.bill.number)}</p>`
-      }
-    </div>
+    ${body?.showBarcode === false ? "" : barcodeSvg(document.bill.number)}
     <dl class="stamp">
+      <div><dt>Bill no.</dt><dd>${escape(document.bill.number)}</dd></div>
       <div><dt>Date</dt><dd>${escape(documentDate(document.bill.raisedAt))}</dd></div>
       <div><dt>Order</dt><dd>${escape(document.order.number)}</dd></div>
     </dl>
@@ -165,8 +161,8 @@ function facts(document: BillDocument, body?: ChromeBody): string {
   const patient = document.patient;
 
   const rows: [string, string][] = [
-    ["Name", patient.name],
-    ["Age / Sex", `${patient.age} / ${patient.gender}`],
+    ["Patient", patient.name],
+    ["Age / Sex", `${patient.age} · ${titleCase(patient.gender)}`],
     ["Patient ID", patient.code],
   ];
 
@@ -180,7 +176,7 @@ function facts(document: BillDocument, body?: ChromeBody): string {
   // can withhold it, which `showPatientContact` is for on the other two
   // documents as well.
   if (patient.phone !== null && body?.showPatientContact !== false) {
-    rows.push(["Mobile", patient.phone]);
+    rows.push(["Phone", patient.phone]);
   }
 
   return `<section class="facts"><dl>
@@ -190,7 +186,15 @@ function facts(document: BillDocument, body?: ChromeBody): string {
   </dl></section>`;
 }
 
-/** What was charged. */
+function titleCase(value: string): string {
+  return value.charAt(0) + value.slice(1).toLowerCase();
+}
+
+/**
+ * What was charged, at full price: the list adds up to the subtotal under it,
+ * and the discount comes off once, below. It printed each line after its
+ * discount, and a patient adding them up got a different figure.
+ */
 function lines(document: BillDocument): string {
   return `<table class="lines">
     <caption>Investigations</caption>
@@ -224,7 +228,7 @@ function lineRow(line: BillLine): string {
     <td>${escape(line.label)}${line.isPackage ? ` <span class="quiet">package</span>` : ""}${
       line.cancelled ? ` <span class="quiet">cancelled</span>` : ""
     }</td>
-    <td class="amount">${escape(money(line.netAmount))}</td>
+    <td class="amount">${escape(money(line.price))}</td>
   </tr>`;
 }
 
@@ -248,7 +252,8 @@ function totals(document: BillDocument, body?: ChromeBody): string {
     rows.unshift(["Discount", `− ${money(figures.discount)}`, false]);
     rows.unshift(["Subtotal", money(figures.subtotal), false]);
   }
-  if (!isZero(figures.tax)) rows.push(["Tax", money(figures.tax), false]);
+  // Before the total, which includes it.
+  if (!isZero(figures.tax)) rows.splice(-1, 0, ["Tax", money(figures.tax), false]);
 
   rows.push(["Amount paid", money(figures.paid), false]);
   if (body?.showBalanceDue !== false) {
@@ -497,27 +502,6 @@ const STYLE = `
   .typed h1 { margin: 0 0 1mm; font-size: 13pt; letter-spacing: 0.01em; }
   .typed p { margin: 0; font-size: 7.5pt; color: #444444; }
 
-  .identity {
-    display: flex; align-items: flex-end; justify-content: space-between;
-    gap: 4mm; margin-top: 3mm; padding-top: 2mm;
-    border-top: 0.4pt solid #111111;
-  }
-  .barcode { display: block; width: 46mm; height: 10mm; }
-  .code-value { margin: 0.5mm 0 0; font-size: 7.5pt; letter-spacing: 0.04em; }
-  .stamp { margin: 0; text-align: right; }
-  .stamp div { display: flex; gap: 2mm; justify-content: flex-end; }
-  .stamp dt { color: #666666; }
-  .stamp dd { margin: 0; font-weight: 600; }
-
-  .facts { margin-top: 3mm; }
-  .facts dl {
-    display: grid; grid-template-columns: 1fr 1fr;
-    gap: 0.8mm 4mm; margin: 0;
-  }
-  .facts div { display: flex; gap: 1.5mm; }
-  .facts dt { color: #666666; min-width: 18mm; }
-  .facts dd { margin: 0; font-weight: 600; }
-
   table { width: 100%; border-collapse: collapse; margin-top: 3.5mm; }
   caption {
     text-align: left; font-size: 7pt; font-weight: 700;
@@ -535,7 +519,7 @@ const STYLE = `
   .serial { width: 8mm; color: #666666; }
   .included td { padding-top: 0.3mm; padding-bottom: 0.3mm; border-bottom: none; }
   .included td:nth-child(2) { padding-left: 5mm; color: #555555; font-size: 7.5pt; }
-  .cancelled td:nth-child(2) { text-decoration: line-through; color: #777777; }
+  .cancelled td:nth-child(2), .cancelled .amount { text-decoration: line-through; color: #777777; }
 
   .totals { margin-top: 2mm; }
   .totals th[scope="row"] {
@@ -548,7 +532,9 @@ const STYLE = `
     border-top: 0.4pt solid #111111; padding-top: 1.4mm;
   }
   .totals .words th { vertical-align: top; }
-  .totals .words td { font-style: italic; color: #333333; }
+  /* Whole, or the heading is left behind at the foot of the page before. */
+  .totals, .payments { break-inside: avoid; }
+  .totals .words td { font-style: italic; color: #333333; text-align: right; }
 
   .foot { margin-top: 5mm; padding-top: 2mm; border-top: 0.2pt solid #cccccc; }
   .foot p { margin: 0 0 0.6mm; font-size: 7pt; color: #444444; }

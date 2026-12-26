@@ -108,7 +108,7 @@ function sampleReport(): ReportDocument {
     branch: { ...SAMPLE_BRANCH, accreditationNumber: null },
     patient: {
       name: "Ananya Sample",
-      code: "PAT-000123",
+      code: "P10123",
       gender: "FEMALE",
       age: "34 y",
       ageIsEstimated: false,
@@ -291,14 +291,14 @@ function sampleBill(): BillDocument {
     branch: SAMPLE_BRANCH,
     patient: {
       name: "Ananya Sample",
-      code: "PAT-000123",
+      code: "P10123",
       gender: "FEMALE",
       age: "34 y",
       ageIsEstimated: false,
       phone: "+91 90000 00000",
     },
     bill: {
-      number: "INV-000321",
+      number: "INV-2026-000321",
       raisedAt: AT("2026-03-04T09:20:00+05:30"),
       status: "PARTIALLY_PAID",
     },
@@ -378,7 +378,7 @@ function sampleBill(): BillDocument {
     },
     payments: [
       {
-        number: "PAY-000654",
+        number: "RCP-2026-000654",
         amount: "1000.00",
         method: "UPI",
         reference: "UPI-SAMPLE-REF",
@@ -397,14 +397,14 @@ function sampleReceipt(): ReceiptDocument {
     branch: SAMPLE_BRANCH,
     patient: {
       name: "Ananya Sample",
-      code: "PAT-000123",
+      code: "P10123",
       gender: "FEMALE",
       age: "34 y",
       ageIsEstimated: false,
       phone: "+91 90000 00000",
     },
     payment: {
-      number: "PAY-000654",
+      number: "RCP-2026-000654",
       amount: "1000.00",
       method: "UPI",
       reference: "UPI-SAMPLE-REF",
@@ -413,7 +413,7 @@ function sampleReceipt(): ReceiptDocument {
       voided: false,
     },
     invoice: {
-      number: "INV-000321",
+      number: "INV-2026-000321",
       raisedAt: AT("2026-03-04T09:20:00+05:30"),
       status: "PARTIALLY_PAID",
       total: "1500.00",

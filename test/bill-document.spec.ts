@@ -347,6 +347,31 @@ describe("bill document", () => {
       expect(strip(a4)).toBe(strip(a5));
     });
 
+    it("adds up: full prices, then the discount, then tax, then the total", async () => {
+      const bill = await documents.forInvoice(alpha.context, invoiceId);
+      const [line] = bill.lines;
+      const rendered = html.render({
+        ...bill,
+        lines: [{ ...line!, price: "650.00", discount: "50.00", netAmount: "600.00" }],
+        totals: {
+          ...bill.totals,
+          subtotal: "650.00",
+          discount: "50.00",
+          tax: "30.00",
+          total: "630.00",
+        },
+      });
+
+      // On the line and as the subtotal; never the line after its discount.
+      expect(rendered.split("₹650.00")).toHaveLength(3);
+      expect(rendered).not.toContain("₹600.00");
+      const at = ["Subtotal", "Discount", "Tax", "Total amount", "Amount paid"].map((label) =>
+        rendered.indexOf(`<th scope="row">${label}</th>`),
+      );
+      expect(at).not.toContain(-1);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+    });
+
     it("keeps the department breakdown off the paper", async () => {
       const rendered = html.render(await documents.forInvoice(alpha.context, invoiceId));
 

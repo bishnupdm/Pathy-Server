@@ -168,6 +168,7 @@ export function chromeCss(chrome: DocumentChrome): string {
   const margins = pageMargins(chrome);
   const { header, footer, palette } = chrome;
   const frame = framed(chrome);
+  const whole = chrome.pageImage !== null;
   const gap = chrome.pageImage === null && header?.repeat === true ? CONTINUATION_GAP_MM : 0;
 
   const numbers = footer !== null && footer.showPageNumbers ? PAGE_NUMBER_STRIP_MM : 0;
@@ -230,6 +231,21 @@ ${
 }
 ${chrome.theme === "CURVE" ? curveCss(chrome) : ""}
   .doc-band { box-sizing: border-box; width: 100%; overflow: hidden; break-inside: avoid; }
+${
+  footer === null || footer.repeat || whole
+    ? ""
+    : `  /* A footer printed once still ends the page, not the text: a bill's or a
+     receipt's body takes what the bands leave. A millimetre short of it, or
+     rounding starts a second page. */
+  .sheet { min-height: ${mm(
+    (chrome.page.size === "A4" ? 297 : 210) -
+      margins.top -
+      margins.bottom -
+      (header === null || header.repeat ? 0 : header.heightMm + 3) -
+      (footer.heightMm + 4) -
+      1,
+  )}; }`
+}
   .doc-page-image {
     position: fixed;
     top: 0;

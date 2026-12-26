@@ -8,6 +8,8 @@ import request from "supertest";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { BillDocumentService } from "../src/billing/document/bill-document.service.js";
+import { BillHtmlService } from "../src/billing/document/bill-html.service.js";
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
 import { DocumentChromeService } from "../src/documents/document-chrome.service.js";
@@ -928,6 +930,24 @@ describe("document templates", () => {
       const once = await chromes.forBranch(alpha.context, alpha.branch.id, "RECEIPT");
       expect(chromeFrameOpen(once)).toBe("");
       expect(chromeCss(once)).not.toContain("position: fixed; left");
+    });
+
+    it("prints a bill on the paper asked for, numbered, with its footer at the foot", async () => {
+      const chrome = await chromes.forBranch(alpha.context, alpha.branch.id, "INVOICE");
+      const bill = await app
+        .get(BillDocumentService)
+        .forInvoice(alpha.context, await raiseInvoiceFor(alpha, token));
+      const rendered = new BillHtmlService().render(bill, "A4", {
+        ...chrome,
+        page: { ...chrome.page, size: "A5" },
+        body: { ...chrome.body, showBarcode: false },
+      });
+
+      // The template's own page rule comes last, and used to win.
+      expect(rendered.match(/size: A[45]/g)?.at(-1)).toBe("size: A4");
+      expect(rendered).toMatch(/\.sheet \{ min-height: \d/);
+      expect(rendered).not.toContain('<svg class="barcode"');
+      expect(rendered).toContain(`<dt>Bill no.</dt><dd>${bill.bill.number}</dd>`);
     });
 
     it("keeps CLASSIC on the ink it always had, so configuring nothing stays a no-op", async () => {
