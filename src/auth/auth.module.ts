@@ -23,6 +23,7 @@ import { TokenService } from "./token.service.js";
 /**
  * Authentication (docs/PHASES.md §9).
  *
+ * ******
  * `RequestContextGuard` is bound with `APP_GUARD`, making the application
  * default-deny twice over: a route needs a valid session unless it declares
  * `@Public()`, and an active tenant unless it declares `@TenantOptional()`.
