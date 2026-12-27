@@ -85,8 +85,24 @@ const TABLES_IN_DELETE_ORDER = [
   "lab_signups",
   "platform_audit_logs",
   "platform_sessions",
+  "platform_emails",
+  "data_exports",
+  "laboratory_closures",
+  "support_tickets",
+  "platform_announcements",
+  "legal_acceptances",
+  "legal_documents",
+  "platform_payment_links",
+  "platform_invoices",
+  "platform_invoice_counters",
+  "billing_details",
+  "subscriptions",
+  "plans",
+  "platform_jobs",
   "platform_operators",
   "sign_in_throttles",
+  "request_counts",
+  "server_errors",
   "users",
   "tenants",
 ];
@@ -125,6 +141,9 @@ export async function truncateAll(dataSource: DataSource): Promise<void> {
   await dataSource.query(
     `TRUNCATE TABLE ${TABLES_IN_DELETE_ORDER.map((t) => `"${t}"`).join(", ")} CASCADE`,
   );
+  // One row that is always there, put back to how a new database has it.
+  await dataSource.query(`DELETE FROM "platform_settings"`);
+  await dataSource.query(`INSERT INTO "platform_settings" DEFAULT VALUES`);
 }
 
 /**
@@ -273,6 +292,7 @@ export async function seedTenant(
       membershipId: membership.id,
       authorizedBranchIds: [branch.id],
       permissions: new Set(permissions),
+      isOwner: false,
       reportsIncluded: true,
     },
   };
@@ -394,7 +414,12 @@ export interface ProbeResponse {
  *
  * `app.getHttpServer()` is declared as `any`; the same reasoning as `dataOf`
  * applies — confine the assertion to one place rather than repeat it.
+ *
+ * Opened here, once for a whole file. Supertest otherwise opens a port for
+ * every request, and on a Mac another program may be answering on the same one.
  */
 export function httpServer(app: INestApplication): Server {
-  return app.getHttpServer() as Server;
+  const server = app.getHttpServer() as Server;
+  if (server.address() === null) server.listen(0);
+  return server;
 }

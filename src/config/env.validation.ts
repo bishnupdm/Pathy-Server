@@ -9,6 +9,8 @@
  * validation is introduced with the backend foundation in Phase 1.
  */
 
+import { isIP } from "node:net";
+
 export type NodeEnvironment = "development" | "test" | "production";
 
 /**
@@ -43,6 +45,13 @@ export interface DatabaseConnection {
   readonly sslRejectUnauthorized: boolean;
 }
 
+export interface SsoEnvironment {
+  readonly issuer: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly callbackUrl: string;
+}
+
 export interface AppEnvironment {
   readonly nodeEnv: NodeEnvironment;
   readonly port: number;
@@ -58,6 +67,21 @@ export interface AppEnvironment {
   readonly platform: {
     /** Where the admin site is served. Empty turns every platform route off. */
     readonly adminOrigins: readonly string[];
+    /** Addresses and ranges the admin site may be used from. Empty is anywhere. */
+    readonly operatorAddresses: readonly string[];
+    /** Set, operators sign in with the company's own accounts and nowhere else. */
+    readonly sso: SsoEnvironment | null;
+    /** Collecting payment. An empty key id means it is not set up. */
+    readonly razorpay: {
+      readonly apiBaseUrl: string;
+      readonly keyId: string;
+      readonly keySecret: string;
+      readonly webhookSecret: string;
+    };
+    /** Whether this process sends reminders and closes laboratories. */
+    readonly workerEnabled: boolean;
+    /** What a scheduler outside this server says to run the same work. */
+    readonly cronSecret: string;
     /** Whether anybody may ask for a laboratory. Also needs SMTP. */
     readonly signupEnabled: boolean;
     /** Whether a laboratory that signed up waits for an operator. */
@@ -78,6 +102,8 @@ export interface AppEnvironment {
      * shares one, and limiting it would lock out everybody at once.
      */
     readonly trustProxyHops: number;
+    /** How many requests one person may make in a minute. Zero is no limit. */
+    readonly requestsPerMinute: number;
   };
   /**
    * What this deployment is entitled to run.
@@ -635,6 +661,64 @@ function readHops(source: NodeJS.ProcessEnv, issues: string[]): number {
   return 0;
 }
 
+function readAddresses(source: NodeJS.ProcessEnv, key: string, issues: string[]): string[] {
+  const entries = (source[key] ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  for (const entry of entries) {
+    const [address = "", bits, extra] = entry.split("/");
+    const most = isIP(address) === 6 ? 128 : 32;
+    const range = bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= most);
+    if (isIP(address) === 0 || !range || extra !== undefined) {
+      issues.push(`${key} contains "${entry}", which is not an address or a range`);
+    }
+  }
+  return entries;
+}
+
+function readSso(source: NodeJS.ProcessEnv, issues: string[]): SsoEnvironment | null {
+  const issuer = source.OPERATOR_SSO_ISSUER?.trim() ?? "";
+  const clientId = source.OPERATOR_SSO_CLIENT_ID?.trim() ?? "";
+  const clientSecret = source.OPERATOR_SSO_CLIENT_SECRET?.trim() ?? "";
+  if (!issuer && !clientId && !clientSecret) return null;
+
+  const api = (source.PUBLIC_BASE_URL?.trim() ?? "").replace(/\/+$/, "");
+  if (!issuer || !clientId || !clientSecret || !api) {
+    issues.push(
+      "OPERATOR_SSO_ISSUER, OPERATOR_SSO_CLIENT_ID, OPERATOR_SSO_CLIENT_SECRET and " +
+        "PUBLIC_BASE_URL go together: set all four, or none of the first three",
+    );
+  } else if (!/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(issuer)) {
+    issues.push("OPERATOR_SSO_ISSUER must start with https://");
+  }
+  // Kept as it was typed: it has to equal the provider's own spelling of it.
+  return {
+    issuer,
+    clientId,
+    clientSecret,
+    callbackUrl: `${api}/api/v1/platform/session/sso/callback`,
+  };
+}
+
+function readRazorpay(source: NodeJS.ProcessEnv, issues: string[]) {
+  const keyId = source.RAZORPAY_KEY_ID?.trim() ?? "";
+  const keySecret = source.RAZORPAY_KEY_SECRET?.trim() ?? "";
+  const webhookSecret = source.RAZORPAY_WEBHOOK_SECRET?.trim() ?? "";
+  // Half set up would take money and never hear that it had.
+  if ([keyId, keySecret, webhookSecret].filter(Boolean).length % 3 !== 0) {
+    issues.push(
+      "RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET go together: " +
+        "set all three or none",
+    );
+  }
+  const apiBaseUrl = (source.RAZORPAY_API_BASE_URL?.trim() ?? "https://api.razorpay.com").replace(
+    /\/+$/,
+    "",
+  );
+  return { apiBaseUrl, keyId, keySecret, webhookSecret };
+}
+
 export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): AppEnvironment {
   const issues: string[] = [];
 
@@ -695,6 +779,12 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
     },
     platform: {
       adminOrigins: readOrigins(source, "ADMIN_ORIGINS", issues),
+      operatorAddresses: readAddresses(source, "OPERATOR_ADDRESSES", issues),
+      sso: readSso(source, issues),
+      razorpay: readRazorpay(source, issues),
+      // Off under test, like the delivery worker: a suite runs it by hand.
+      workerEnabled: readBoolean(source, "PLATFORM_WORKER_ENABLED", issues, nodeEnv !== "test"),
+      cronSecret: source.CRON_SECRET?.trim() ?? "",
       signupEnabled: readBoolean(source, "SIGNUP_ENABLED", issues, false),
       signupNeedsApproval: readBoolean(source, "SIGNUP_NEEDS_APPROVAL", issues, true),
       trialDays: readPositiveInt(source, "TRIAL_DAYS", issues, 14, 365),
@@ -707,6 +797,12 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
         ""
       ).replace(/\/+$/, ""),
       trustProxyHops: readHops(source, issues),
+      // Ten a second. A busy screen asks for a dozen things as it opens; only
+      // a script or a runaway loop keeps that up for a minute.
+      requestsPerMinute:
+        source.REQUESTS_PER_MINUTE?.trim() === "0"
+          ? 0
+          : readPositiveInt(source, "REQUESTS_PER_MINUTE", issues, 600, 100_000),
     },
     features: {
       // On unless a deployment says otherwise: the Phase 12 report gate

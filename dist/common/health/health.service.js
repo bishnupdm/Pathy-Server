@@ -26,8 +26,15 @@ let HealthService = HealthService_1 = class HealthService {
             status: database.status === "up" ? "ok" : "degraded",
             uptimeSeconds: Math.round(process.uptime()),
             timestamp: new Date().toISOString(),
-            checks: { database },
+            checks: { database, jobs: database.status === "up" ? await this.jobs() : "late" },
         };
+    }
+    async jobs() {
+        const rows = await this.dataSource
+            .query(`SELECT min("last_ok_at") < now() - interval '3 hours' AS "late" FROM "platform_jobs"`)
+            .catch(() => [{ late: true }]);
+        const late = rows[0]?.late ?? null;
+        return late === null ? "never" : late ? "late" : "up";
     }
     async checkDatabase() {
         const startedAt = process.hrtime.bigint();

@@ -32,6 +32,9 @@ export interface StorageProvider {
 
   /** Remove the object. Removing what is not there is not an error. */
   remove(key: string): Promise<void>;
+
+  /** Remove every object under a folder: `tenant/<id>`, without a slash after. */
+  removeAll(folder: string): Promise<void>;
 }
 
 /**

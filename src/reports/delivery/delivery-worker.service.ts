@@ -6,6 +6,7 @@ import { DataSource } from "typeorm";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import type { AppEnvironment } from "../../config/configuration.js";
 import type { DeliveryChannel } from "../../database/entities/status.js";
+import { ErrorListService } from "../../common/alerts/error-list.service.js";
 import { FeaturesService } from "../../common/features/features.service.js";
 import { FilesService } from "../../files/files.service.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
@@ -132,6 +133,7 @@ export class DeliveryWorkerService implements OnModuleInit, OnModuleDestroy {
     config: ConfigService,
     private readonly dataSource: DataSource,
     private readonly features: FeaturesService,
+    private readonly errors: ErrorListService,
   ) {
     this.config = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).delivery;
   }
@@ -194,6 +196,7 @@ export class DeliveryWorkerService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(
         `Delivery pass failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+      this.errors.record({ where: "Sending reports", error });
       return 0;
     } finally {
       this.running = false;

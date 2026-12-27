@@ -12,6 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 import { Controller, Get, HttpStatus, Res, VERSION_NEUTRAL } from "@nestjs/common";
 import { Public } from "../../auth/decorators/public.decorator.js";
+import { RequestCost } from "../../auth/decorators/request-cost.decorator.js";
 import { HealthService } from "./health.service.js";
 let HealthController = class HealthController {
     healthService;
@@ -33,6 +34,7 @@ __decorate([
 ], HealthController.prototype, "check", null);
 HealthController = __decorate([
     Public(),
+    RequestCost(0),
     Controller({ path: "health", version: VERSION_NEUTRAL }),
     __metadata("design:paramtypes", [HealthService])
 ], HealthController);

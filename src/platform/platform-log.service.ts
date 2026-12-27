@@ -23,7 +23,30 @@ export type PlatformAction =
   | "laboratory.suspended"
   | "laboratory.reopened"
   | "reports.on"
-  | "reports.off";
+  | "reports.off"
+  | "error.resolved"
+  | "ticket.resolved"
+  | "operator.role"
+  | "operator.retired"
+  | "operator.restored"
+  | "settings.saved"
+  | "billing.started"
+  | "plan.saved"
+  | "plan.chosen"
+  | "plan.cancelled"
+  | "subscription.set"
+  | "details.saved"
+  | "invoice.paid"
+  | "invoice.void"
+  | "announcement.made"
+  | "announcement.ended"
+  | "agreement.published"
+  | "agreement.accepted"
+  | "data.exported"
+  | "laboratory.closing"
+  | "laboratory.staying"
+  | "laboratory.closed"
+  | "laboratory.erased";
 
 export interface PlatformLogEntry {
   id: string;
@@ -33,6 +56,14 @@ export interface PlatformLogEntry {
   detail: string | null;
   createdAt: Date;
 }
+
+const MATCHING = `
+  FROM "platform_audit_logs" l LEFT JOIN "tenants" t ON t."id" = l."tenant_id"
+ WHERE ($1 = '' OR l."subject" ILIKE $1 OR t."code" ILIKE $1 OR l."actor_name" ILIKE $1)`;
+
+/** What an `ILIKE` is given: `%` and `_` typed by a person mean themselves. */
+export const likeTerm = (search: string | undefined): string =>
+  search ? `%${search.replace(/[\\%_]/g, "\\$&")}%` : "";
 
 /**
  * What operators did. `audit_logs` belongs to laboratories and cannot hold it.
@@ -66,19 +97,21 @@ export class PlatformLogService {
     );
   }
 
+  /** Searched by laboratory: its name, or the Lab ID its members quote. */
   async list(query: PaginationQueryDto): Promise<Paginated<PlatformLogEntry>> {
     const { page, pageSize, skip, take } = paginationOf(query);
+    const term = likeTerm(query.search);
     const [rows, count] = await Promise.all([
       this.dataSource.query<PlatformLogEntry[]>(
-        `SELECT "id", "actor_name" AS "actorName", "action", "subject", "detail",
-                "created_at" AS "createdAt"
-           FROM "platform_audit_logs"
-          ORDER BY "created_at" DESC, "id" DESC LIMIT $1 OFFSET $2`,
-        [take, skip],
+        `SELECT l."id", l."actor_name" AS "actorName", l."action", l."subject", l."detail",
+                l."created_at" AS "createdAt"
+           ${MATCHING}
+          ORDER BY l."created_at" DESC, l."id" DESC LIMIT $2 OFFSET $3`,
+        [term, take, skip],
       ),
-      this.dataSource.query<{ total: number }[]>(
-        `SELECT count(*)::int AS "total" FROM "platform_audit_logs"`,
-      ),
+      this.dataSource.query<{ total: number }[]>(`SELECT count(*)::int AS "total" ${MATCHING}`, [
+        term,
+      ]),
     ]);
     return { rows, meta: paginatedMeta(page, pageSize, count[0]?.total ?? 0) };
   }

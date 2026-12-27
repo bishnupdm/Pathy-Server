@@ -11,6 +11,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, } from "@nestjs/common";
+import { HEAVY, RequestCost } from "../auth/decorators/request-cost.decorator.js";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -143,6 +144,7 @@ __decorate([
 ], InvoicesController.prototype, "bill", null);
 __decorate([
     RequirePermissions("billing:read"),
+    RequestCost(HEAVY),
     Get(":id/bill.pdf"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -242,6 +244,7 @@ __decorate([
 ], PaymentsController.prototype, "receipt", null);
 __decorate([
     RequirePermissions("payment:read"),
+    RequestCost(HEAVY),
     Get(":id/receipt.pdf"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),

@@ -33,7 +33,7 @@ export class Tenant extends BaseEntity {
   @Column({ name: "reports_included", type: "boolean", default: true })
   reportsIncluded!: boolean;
 
-  /** Shown to the operator, and enforces nothing (docs/SAAS_PLAN.md §4.6). */
+  /** Read by `laboratory_billing`, and enforced only once billing starts (docs/SAAS_PLAN.md §5). */
   @Column({ name: "trial_ends_at", type: "timestamptz", nullable: true })
   trialEndsAt!: Date | null;
 }

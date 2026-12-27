@@ -17,6 +17,7 @@ import {
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Response } from "express";
 
+import { HEAVY, RequestCost } from "../auth/decorators/request-cost.decorator.js";
 import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { FilesService } from "../files/files.service.js";
@@ -340,6 +341,7 @@ export class DocumentsController {
    */
   @RequirePermissions("tenant:read")
   @RequiresFeature("reports")
+  @RequestCost(HEAVY)
   @Get("document-templates/:documentType/preview.pdf")
   async previewPdf(
     @CurrentTenant() tenant: TenantContext,

@@ -8,14 +8,15 @@ import { Global, Module } from "@nestjs/common";
 import { FeatureGuard } from "./feature.guard.js";
 import { FeaturesController } from "./features.controller.js";
 import { FeaturesService } from "./features.service.js";
+import { PlanLimitsService } from "./plan-limits.service.js";
 let FeaturesModule = class FeaturesModule {
 };
 FeaturesModule = __decorate([
     Global(),
     Module({
         controllers: [FeaturesController],
-        providers: [FeaturesService, FeatureGuard],
-        exports: [FeaturesService, FeatureGuard],
+        providers: [FeaturesService, FeatureGuard, PlanLimitsService],
+        exports: [FeaturesService, FeatureGuard, PlanLimitsService],
     })
 ], FeaturesModule);
 export { FeaturesModule };

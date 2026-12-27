@@ -300,7 +300,7 @@ export class CredentialsService {
    * A wrong one is 400, not 401: they are signed in, and a 401 would send the
    * browser off to refresh a session there is nothing wrong with.
    */
-  private async confirmed(userId: string, password: string): Promise<User> {
+  async confirmed(userId: string, password: string): Promise<User> {
     await this.limit(userId);
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });

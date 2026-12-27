@@ -2,13 +2,15 @@ import { ConflictException, Injectable, Logger, NotFoundException } from "@nestj
 import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
+import { THIS_MONTH } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
 import { MailService } from "../common/mail/mail.service.js";
 import type { TenantStatus } from "../database/entities/status.js";
+import type { Stage } from "./billing/plan-view.service.js";
 import type { LaboratoryQueryDto } from "./dto/platform.dto.js";
-import { PlatformLogService } from "./platform-log.service.js";
+import { likeTerm, PlatformLogService } from "./platform-log.service.js";
 import type { Actor, PlatformAction } from "./platform-log.service.js";
 import { SignupsService } from "./signups.service.js";
 
@@ -19,6 +21,10 @@ export interface LaboratoryRow {
   status: TenantStatus;
   reportsIncluded: boolean;
   trialEndsAt: Date | null;
+  /** Where it stands with paying (`laboratory_billing`). */
+  stage: Stage;
+  plan: string | null;
+  coveredUntil: Date | null;
   createdAt: Date;
   ownerName: string | null;
   ownerEmail: string | null;
@@ -26,6 +32,15 @@ export interface LaboratoryRow {
   branches: number;
   members: number;
   casesThisMonth: number;
+}
+
+export interface LaboratoryUse {
+  /** Cases registered in each of the last twelve months, the oldest first. */
+  months: { month: string; cases: number }[];
+  lastCaseAt: Date | null;
+  /** The last time anybody signed in or saved something. */
+  lastUsedAt: Date | null;
+  storageBytes: string;
 }
 
 /**
@@ -39,22 +54,29 @@ const ROWS = `
   SELECT t."id", t."code", t."name", t."status",
          t."reports_included" AS "reportsIncluded",
          t."trial_ends_at" AS "trialEndsAt",
+         b."stage", p."name" AS "plan", b."covered_until" AS "coveredUntil",
          t."created_at" AS "createdAt",
          owner."name" AS "ownerName", owner."email" AS "ownerEmail", owner."phone" AS "ownerPhone",
-         (SELECT count(*)::int FROM "branches" b
-           WHERE b."tenant_id" = t."id" AND b."status" = 'ACTIVE') AS "branches",
+         (SELECT count(*)::int FROM "branches" x
+           WHERE x."tenant_id" = t."id" AND x."status" = 'ACTIVE') AS "branches",
          (SELECT count(*)::int FROM "tenant_memberships" m
            WHERE m."tenant_id" = t."id" AND m."status" = 'ACTIVE') AS "members",
          (SELECT count(*)::int FROM "orders" o
            WHERE o."tenant_id" = t."id"
-             AND o."created_at" >= date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')
-                                   AT TIME ZONE 'Asia/Kolkata') AS "casesThisMonth"
+             AND o."created_at" >= ${THIS_MONTH}) AS "casesThisMonth"
     FROM "tenants" t
+    JOIN "laboratory_billing" b ON b."tenant_id" = t."id"
+    LEFT JOIN "plans" p ON p."id" = b."plan_id"
     LEFT JOIN "tenant_memberships" om ON om."tenant_id" = t."id" AND om."is_owner"
     LEFT JOIN "users" owner ON owner."id" = om."user_id"
 `;
 
-const SEARCH = `($1 = '' OR t."name" ILIKE $1 OR t."code" ILIKE $1 OR owner."email" ILIKE $1)`;
+const MATCHING = `
+  WHERE ($1 = '' OR t."name" ILIKE $1 OR t."code" ILIKE $1 OR owner."name" ILIKE $1
+         OR owner."email" ILIKE $1 OR owner."phone" ILIKE $1)
+    AND ($2 = '' OR t."status" = $2) AND ($3 = '' OR b."stage" = $3)`;
+
+const MONTH_NOW = `date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')`;
 
 @Injectable()
 export class LaboratoriesService {
@@ -69,26 +91,52 @@ export class LaboratoriesService {
 
   async list(query: LaboratoryQueryDto): Promise<Paginated<LaboratoryRow>> {
     const { page, pageSize, skip, take } = paginationOf(query);
-    const term = query.search ? `%${query.search.replace(/[\\%_]/g, "\\$&")}%` : "";
-    const status = query.status ?? "";
+    const asked = [likeTerm(query.search), query.status ?? "", query.stage ?? ""];
 
     const [rows, count] = await Promise.all([
       this.dataSource.query<LaboratoryRow[]>(
-        `${ROWS} WHERE ${SEARCH} AND ($2 = '' OR t."status" = $2)
+        `${ROWS} ${MATCHING}
           ORDER BY (t."status" = 'PENDING') DESC, t."created_at" DESC, t."id"
-          LIMIT $3 OFFSET $4`,
-        [term, status, take, skip],
+          LIMIT $4 OFFSET $5`,
+        [...asked, take, skip],
       ),
       this.dataSource.query<{ total: number }[]>(
         `SELECT count(*)::int AS "total"
-           FROM "tenants" t
+           FROM "tenants" t JOIN "laboratory_billing" b ON b."tenant_id" = t."id"
            LEFT JOIN "tenant_memberships" om ON om."tenant_id" = t."id" AND om."is_owner"
            LEFT JOIN "users" owner ON owner."id" = om."user_id"
-          WHERE ${SEARCH} AND ($2 = '' OR t."status" = $2)`,
-        [term, status],
+          ${MATCHING}`,
+        asked,
       ),
     ]);
     return { rows, meta: paginatedMeta(page, pageSize, count[0]?.total ?? 0) };
+  }
+
+  /** One of them, and how much it is used. Counts only, as above. */
+  async read(id: string): Promise<LaboratoryRow & LaboratoryUse> {
+    const [row, months, [use]] = await Promise.all([
+      this.one(this.dataSource.manager, id),
+      this.dataSource.query<LaboratoryUse["months"]>(
+        `SELECT to_char(m, 'YYYY-MM') AS "month",
+                (SELECT count(*)::int FROM "orders" o
+                  WHERE o."tenant_id" = $1 AND o."created_at" >= m AT TIME ZONE 'Asia/Kolkata'
+                    AND o."created_at" < (m + interval '1 month') AT TIME ZONE 'Asia/Kolkata')
+                  AS "cases"
+           FROM generate_series(${MONTH_NOW} - interval '11 months', ${MONTH_NOW},
+                                interval '1 month') AS m ORDER BY m`,
+        [id],
+      ),
+      this.dataSource.query<Omit<LaboratoryUse, "months">[]>(
+        `SELECT (SELECT max("created_at") FROM "orders" WHERE "tenant_id" = $1) AS "lastCaseAt",
+                (SELECT max("created_at") FROM "audit_logs"
+                  WHERE "tenant_id" = $1 AND "action" NOT LIKE 'sign-in.%') AS "lastUsedAt",
+                (SELECT coalesce(sum("size"), 0)::text FROM "files" WHERE "tenant_id" = $1)
+                  AS "storageBytes"`,
+        [id],
+      ),
+    ]);
+    if (!use) throw notFound();
+    return { ...row, months, ...use };
   }
 
   async approve(actor: Actor, id: string): Promise<LaboratoryRow> {
@@ -102,8 +150,9 @@ export class LaboratoriesService {
     return this.move(actor, id, ["ACTIVE", "PENDING"], "SUSPENDED", "laboratory.suspended", reason);
   }
 
+  /** Also one that had closed, until its records are erased. */
   reopen(actor: Actor, id: string): Promise<LaboratoryRow> {
-    return this.move(actor, id, ["SUSPENDED"], "ACTIVE", "laboratory.reopened");
+    return this.move(actor, id, ["SUSPENDED", "INACTIVE"], "ACTIVE", "laboratory.reopened");
   }
 
   async setReports(actor: Actor, id: string, included: boolean): Promise<LaboratoryRow> {
@@ -138,6 +187,23 @@ export class LaboratoriesService {
           code: ApiErrorCode.CONFLICT,
           message: "Somebody already changed this laboratory. Reload the list.",
         });
+      }
+      if (to === "ACTIVE") {
+        const erased = await manager.query<unknown[]>(
+          `SELECT 1 FROM "laboratory_closures"
+            WHERE "tenant_id" = $1 AND "erased_at" IS NOT NULL`,
+          [id],
+        );
+        if (erased.length > 0) {
+          throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message: "Its records were erased, so there is nothing to open.",
+          });
+        }
+        await manager.query(
+          `DELETE FROM "laboratory_closures" WHERE "tenant_id" = $1 AND "closed_at" IS NOT NULL`,
+          [id],
+        );
       }
       // The trial starts the first time a signed-up laboratory can be used,
       // whether it was approved or turned down first and reopened later.

@@ -11,6 +11,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, } from "@nestjs/common";
+import { HEAVY, RequestCost } from "../../auth/decorators/request-cost.decorator.js";
 import { withMeta } from "../../common/http/api-response.js";
 import { RequirePermissions } from "../../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../../tenant/decorators/tenant.decorators.js";
@@ -83,6 +84,7 @@ __decorate([
 ], TestsController.prototype, "create", null);
 __decorate([
     RequirePermissions("masterdata:manage"),
+    RequestCost(HEAVY),
     Post("import"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),

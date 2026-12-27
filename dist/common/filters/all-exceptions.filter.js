@@ -11,17 +11,20 @@ var AllExceptionsFilter_1;
 import { Catch, HttpException, HttpStatus, Logger } from "@nestjs/common";
 import { QueryFailedError } from "typeorm";
 import { AlertsService } from "../alerts/alerts.service.js";
+import { ErrorListService } from "../alerts/error-list.service.js";
 import { ApiErrorCode, errorCodeForStatus } from "../http/api-error-code.js";
-import { labLabelOf, stampLabId } from "../http/lab-id.js";
+import { labIdOf, labLabelOf, stampLabId } from "../http/lab-id.js";
 import { requestPath } from "../http/request-path.js";
 import { requestIdOf } from "../middleware/request-id.middleware.js";
 const SERVER_ERROR_STATUS = Number(HttpStatus.INTERNAL_SERVER_ERROR);
 const UNAVAILABLE_STATUS = Number(HttpStatus.SERVICE_UNAVAILABLE);
 let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
     alerts;
+    errors;
     logger = new Logger(AllExceptionsFilter_1.name);
-    constructor(alerts) {
+    constructor(alerts, errors) {
         this.alerts = alerts;
+        this.errors = errors;
     }
     catch(exception, host) {
         const http = host.switchToHttp();
@@ -52,6 +55,12 @@ let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
                     `Lab ID: ${labLabelOf(request)}`,
                     `Request id: ${requestId}`,
                 ]);
+                this.errors.record({
+                    where: `${request.method} ${route}`,
+                    error: exception,
+                    labId: labIdOf(request),
+                    requestId,
+                });
             }
         }
         else {
@@ -104,7 +113,8 @@ let AllExceptionsFilter = AllExceptionsFilter_1 = class AllExceptionsFilter {
 };
 AllExceptionsFilter = AllExceptionsFilter_1 = __decorate([
     Catch(),
-    __metadata("design:paramtypes", [AlertsService])
+    __metadata("design:paramtypes", [AlertsService,
+        ErrorListService])
 ], AllExceptionsFilter);
 export { AllExceptionsFilter };
 //# sourceMappingURL=all-exceptions.filter.js.map

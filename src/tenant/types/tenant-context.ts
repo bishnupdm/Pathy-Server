@@ -47,6 +47,8 @@ export interface TenantContext {
    * A `Set` because the only question ever asked of it is membership.
    */
   readonly permissions: ReadonlySet<string>;
+  /** The one member who owns the account (`tenant_memberships.is_owner`). */
+  readonly isOwner: boolean;
   /** Whether this laboratory's plan includes reports (`FeaturesService`). */
   readonly reportsIncluded: boolean;
 }
@@ -76,6 +78,7 @@ export function systemContext(
     membershipId: null,
     authorizedBranchIds,
     permissions: new Set<string>(),
+    isOwner: false,
     reportsIncluded: true,
   };
 }

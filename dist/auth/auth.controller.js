@@ -85,6 +85,7 @@ let AuthController = class AuthController {
                     tenantId: tenant.tenantId,
                     tenantCode: tenant.tenantCode,
                     membershipId: tenant.membershipId,
+                    isOwner: tenant.isOwner,
                     authorizedBranchIds: tenant.authorizedBranchIds,
                     branches,
                     roles,

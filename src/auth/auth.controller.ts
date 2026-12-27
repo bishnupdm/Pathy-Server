@@ -190,6 +190,8 @@ export class AuthController {
             tenantId: tenant.tenantId,
             tenantCode: tenant.tenantCode,
             membershipId: tenant.membershipId,
+            // Whose account it is: the plan, the agreements and the way out are theirs.
+            isOwner: tenant.isOwner,
             authorizedBranchIds: tenant.authorizedBranchIds,
             branches,
             // The roles granting the permissions below, named for display

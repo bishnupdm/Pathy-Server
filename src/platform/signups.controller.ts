@@ -34,6 +34,6 @@ export class SignupsController {
   @Post("complete")
   @HttpCode(HttpStatus.OK)
   complete(@Body() dto: CompleteSignupDto, @Req() request: Request) {
-    return this.signups.complete(dto.token, dto.password, request.ip ?? null);
+    return this.signups.complete(dto.token, dto.password, dto.accepted, request.ip ?? null);
   }
 }

@@ -12,6 +12,7 @@ import {
 } from "@nestjs/common";
 import type { Response } from "express";
 
+import { HEAVY, RequestCost } from "../auth/decorators/request-cost.decorator.js";
 import { RequiresFeature } from "../common/features/require-feature.decorator.js";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
@@ -64,6 +65,7 @@ export class ReportsController {
   // preview is a verifier signing off what they saw an hour ago.
   @RequirePermissions("report:read")
   @RequiresFeature("reports")
+  @RequestCost(HEAVY)
   @Get(":id/report/preview.pdf")
   async previewPdf(
     @CurrentTenant() tenant: TenantContext,
@@ -130,6 +132,7 @@ export class ReportLifecycleController {
   /** Supersede a released version with a new one carrying a reason. */
   @RequirePermissions("report:generate")
   @RequiresFeature("reports")
+  @RequestCost(HEAVY)
   @Post(":id/amend")
   @HttpCode(HttpStatus.OK)
   amend(
@@ -203,6 +206,7 @@ export class OrderReportController {
    */
   @RequirePermissions("report:generate")
   @RequiresFeature("reports")
+  @RequestCost(HEAVY)
   @Post(":id/report")
   @HttpCode(HttpStatus.OK)
   generate(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {

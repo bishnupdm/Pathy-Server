@@ -9,14 +9,17 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
 import { ILike } from "typeorm";
+import { PlanLimitsService } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { Branch } from "./entities/branch.entity.js";
 let BranchesService = class BranchesService {
     factory;
-    constructor(factory) {
+    plan;
+    constructor(factory, plan) {
         this.factory = factory;
+        this.plan = plan;
     }
     async list(context, query) {
         const { page, pageSize, skip, take } = paginationOf(query);
@@ -49,6 +52,8 @@ let BranchesService = class BranchesService {
                 message: `A branch with code ${input.code} already exists.`,
             });
         }
+        if (input.status !== "INACTIVE")
+            await this.plan.assertRoomForBranch(context);
         const saved = await branches.save({
             name: input.name,
             code: input.code,
@@ -80,7 +85,7 @@ let BranchesService = class BranchesService {
         if (changes.email !== undefined)
             branch.email = blankToNull(changes.email);
         if (changes.status !== undefined) {
-            await this.assertNotLastActive(context, branch.id, changes.status);
+            await this.assertMayMove(context, branch, changes.status);
             branch.status = changes.status;
         }
         return toView(await branches.save(branch));
@@ -88,9 +93,15 @@ let BranchesService = class BranchesService {
     async setStatus(context, id, status) {
         const branches = this.factory.for(Branch, context);
         const branch = await branches.findByIdOrFail(id);
-        await this.assertNotLastActive(context, branch.id, status);
+        await this.assertMayMove(context, branch, status);
         await branches.update({ id: branch.id }, { status });
         return toView(await branches.findByIdOrFail(id));
+    }
+    async assertMayMove(context, branch, status) {
+        if (status === "ACTIVE" && branch.status !== "ACTIVE") {
+            await this.plan.assertRoomForBranch(context);
+        }
+        await this.assertNotLastActive(context, branch.id, status);
     }
     async assertNotLastActive(context, branchId, nextStatus) {
         if (nextStatus === "ACTIVE")
@@ -112,7 +123,8 @@ let BranchesService = class BranchesService {
 };
 BranchesService = __decorate([
     Injectable(),
-    __metadata("design:paramtypes", [TenantRepositoryFactory])
+    __metadata("design:paramtypes", [TenantRepositoryFactory,
+        PlanLimitsService])
 ], BranchesService);
 export { BranchesService };
 function blankToNull(value) {

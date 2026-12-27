@@ -2,6 +2,7 @@ import {
   applyDecorators,
   Controller,
   createParamDecorator,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   SetMetadata,
@@ -17,8 +18,9 @@ import { Public } from "../auth/decorators/public.decorator.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
+import { addressCheck } from "./operator-addresses.js";
 import { OperatorsService } from "./operators.service.js";
-import type { Operator } from "./operators.service.js";
+import type { Operator, OperatorRole } from "./operators.service.js";
 import type { Actor } from "./platform-log.service.js";
 
 export const OPERATOR_COOKIE = "labman_operator";
@@ -27,6 +29,14 @@ export const OPERATOR_COOKIE_PATH = "/api/v1/platform";
 const BEFORE_SIGN_IN = "platform:before-sign-in";
 /** The one kind of platform route that needs no operator: signing in and out. */
 export const BeforeSignIn = () => SetMetadata(BEFORE_SIGN_IN, true);
+
+export const OPERATOR_MAY = "platform:operator-may";
+/**
+ * Which roles may use a route. An owner always may, so `@OperatorMay()` alone
+ * means owners only. Every route that changes something needs one.
+ */
+export const OperatorMay = (...roles: Exclude<OperatorRole, "OWNER">[]) =>
+  SetMetadata(OPERATOR_MAY, roles);
 
 declare module "express" {
   interface Request {
@@ -45,13 +55,16 @@ declare module "express" {
 @Injectable()
 export class OperatorGuard implements CanActivate {
   private readonly origins: readonly string[];
+  private readonly allowsAddress: (address: string | undefined) => boolean;
 
   constructor(
     private readonly reflector: Reflector,
     private readonly operators: OperatorsService,
     config: ConfigService,
   ) {
-    this.origins = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).platform.adminOrigins;
+    const { platform } = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
+    this.origins = platform.adminOrigins;
+    this.allowsAddress = addressCheck(platform.operatorAddresses);
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -59,7 +72,7 @@ export class OperatorGuard implements CanActivate {
     const origin = request.header("origin");
     // A browser names the origin on every request but a plain read of its own.
     const known = origin === undefined ? request.method === "GET" : this.origins.includes(origin);
-    if (this.origins.length === 0 || !known) {
+    if (this.origins.length === 0 || !known || !this.allowsAddress(request.ip)) {
       throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Not found." });
     }
 
@@ -74,6 +87,17 @@ export class OperatorGuard implements CanActivate {
       });
     }
     request.operator = operator;
+
+    // Reading is for every operator unless the route says otherwise. A change
+    // that says nothing is refused, rather than open to all by accident.
+    const may = this.reflector.get<OperatorRole[] | undefined>(OPERATOR_MAY, context.getHandler());
+    const open = may === undefined && request.method === "GET";
+    if (operator.role !== "OWNER" && !open && !may?.includes(operator.role)) {
+      throw new ForbiddenException({
+        code: ApiErrorCode.FORBIDDEN,
+        message: "Your role does not include this. Ask an owner.",
+      });
+    }
     return true;
   }
 }

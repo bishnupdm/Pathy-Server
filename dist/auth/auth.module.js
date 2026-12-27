@@ -20,6 +20,7 @@ import { Session } from "./entities/session.entity.js";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard.js";
 import { RequestContextGuard } from "./guards/request-context.guard.js";
 import { PasswordService } from "./password.service.js";
+import { RequestLimitService } from "./request-limit.service.js";
 import { SignInThrottleService } from "./sign-in-throttle.service.js";
 import { TokenService } from "./token.service.js";
 let AuthModule = class AuthModule {
@@ -47,6 +48,7 @@ AuthModule = __decorate([
             PasswordService,
             CredentialsService,
             SignInThrottleService,
+            RequestLimitService,
             TokenService,
             JwtAuthGuard,
             { provide: APP_GUARD, useClass: RequestContextGuard },

@@ -4,7 +4,10 @@ import { AppModule } from "./app.module.js";
 import { configureApp } from "./bootstrap.js";
 let booting = null;
 async function create() {
-    const app = await NestFactory.create(AppModule, { bufferLogs: true });
+    const app = await NestFactory.create(AppModule, {
+        bufferLogs: true,
+        rawBody: true,
+    });
     configureApp(app);
     await app.init();
     return app.getHttpAdapter().getInstance();

@@ -15,9 +15,12 @@ import { AppModule } from "../src/app.module.js";
 import { codeAt, newSecret, seal, stepAt } from "../src/auth/one-time-code.js";
 import { PasswordService } from "../src/auth/password.service.js";
 import { configureApp } from "../src/bootstrap.js";
+import { ErrorListService } from "../src/common/alerts/error-list.service.js";
 import { MailService } from "../src/common/mail/mail.service.js";
+import type { ServerError } from "../src/platform/errors.service.js";
 import type { LaboratoryRow } from "../src/platform/laboratories.service.js";
 import { OperatorGuard } from "../src/platform/operator.guard.js";
+import { SignupsService } from "../src/platform/signups.service.js";
 import type { Invitation } from "../src/platform/signups.service.js";
 import { dataOf, errorOf, httpServer, seedTenant, truncateAll } from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
@@ -77,8 +80,8 @@ describe("the platform", () => {
     sent.length = 0;
     mailWorks = true;
     await dataSource.query(
-      `INSERT INTO "platform_operators" ("email", "name", "password_hash", "otp_secret")
-       VALUES ($1, 'Priya', $2, $3)`,
+      `INSERT INTO "platform_operators" ("email", "name", "password_hash", "otp_secret", "role")
+       VALUES ($1, 'Priya', $2, $3, 'OWNER')`,
       [OPERATOR, await passwords.hash(PASSWORD), seal(secret, process.env.JWT_SECRET ?? "")],
     );
   });
@@ -136,7 +139,7 @@ describe("the platform", () => {
       const platform = controllers.filter((type) =>
         String(Reflect.getMetadata("path", type)).startsWith("platform"),
       );
-      expect(platform).toHaveLength(4);
+      expect(platform.length).toBeGreaterThan(5);
       for (const type of platform) {
         expect(Reflect.getMetadata("__guards__", type)).toContain(OperatorGuard);
       }
@@ -158,6 +161,8 @@ describe("the platform", () => {
         ["post", "invitations"],
         ["post", `invitations/${id}/send-again`],
         ["delete", `invitations/${id}`],
+        ["get", "errors"],
+        ["post", `errors/${id}/resolve`],
         ["get", "log"],
       ] as const) {
         const agent = http();
@@ -262,6 +267,27 @@ describe("the platform", () => {
       expect(now.activeTenant?.permissions).toContain("user:manage");
       expect(now.activeTenant?.branches).toHaveLength(1);
       await call("post", `laboratories/${waiting?.id ?? ""}/approve`).expect(409);
+    });
+
+    it("opens at once, and starts the trial, when approval is switched off", async () => {
+      const platform = Reflect.get(app.get(SignupsService), "platform") as {
+        signupNeedsApproval: boolean;
+      };
+      platform.signupNeedsApproval = false;
+      try {
+        expect(await signUp()).toEqual({ email: FORM.email, waitingForApproval: false });
+      } finally {
+        platform.signupNeedsApproval = true;
+      }
+      const now = await me(await tokenOf(FORM.email, "asha's password"));
+      expect(now.activeTenant?.branches).toHaveLength(1);
+      expect(now.closedLaboratories).toEqual([]);
+      const [lab] = await dataSource.query<{ days: number }[]>(
+        `SELECT round(extract(epoch FROM "trial_ends_at" - now()) / 86400)::int AS "days"
+           FROM "tenants" WHERE "status" = 'ACTIVE'`,
+      );
+      expect(lab?.days).toBe(14);
+      expect(sent.some((mail) => mail.to.includes(OPERATOR))).toBe(false);
     });
 
     it("lets somebody already signed in through once approved, without signing in again", async () => {
@@ -389,6 +415,7 @@ describe("the platform", () => {
           "branches",
           "casesThisMonth",
           "code",
+          "coveredUntil",
           "createdAt",
           "id",
           "members",
@@ -396,7 +423,9 @@ describe("the platform", () => {
           "ownerEmail",
           "ownerName",
           "ownerPhone",
+          "plan",
           "reportsIncluded",
+          "stage",
           "status",
           "trialEndsAt",
         ].sort(),
@@ -425,6 +454,36 @@ describe("the platform", () => {
       await expect(dataSource.query(`DELETE FROM "platform_audit_logs"`)).rejects.toThrow(
         /append-only/,
       );
+    });
+  });
+
+  describe("what broke", () => {
+    it("is found by Lab ID, marked as fixed, and comes back if it breaks again", async () => {
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const errors = app.get(ErrorListService);
+      const breaks = (labId: string | null) =>
+        errors.record({ where: "GET /api/v1/patients", error: new TypeError("no"), labId });
+      const { call } = await asOperator();
+      const list = async (query = "") =>
+        dataOf<ServerError[]>(await call("get", `errors${query}`).expect(200));
+
+      breaks(alpha.tenant.code);
+      breaks(null);
+      await expect.poll(async () => (await list()).length).toBe(2);
+      const [found] = await list(`?search=${alpha.tenant.code}`);
+      expect(found).toMatchObject({ labId: alpha.tenant.code, labName: alpha.tenant.name });
+
+      await call("post", `errors/${found?.id ?? ""}/resolve`).expect(200);
+      await call("post", `errors/${found?.id ?? ""}/resolve`).expect(404);
+      expect(await list()).toHaveLength(1);
+      expect(await list("?state=resolved")).toHaveLength(1);
+      breaks(alpha.tenant.code);
+      await expect.poll(async () => (await list()).length).toBe(2);
+
+      const log = dataOf<{ action: string }[]>(
+        await call("get", `log?search=${alpha.tenant.code}`).expect(200),
+      );
+      expect(log.map((entry) => entry.action)).toEqual(["error.resolved"]);
     });
   });
 

@@ -18,6 +18,8 @@ import { MailService } from "../common/mail/mail.service.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
 import { User } from "../users/entities/user.entity.js";
+import { AgreementsService } from "./agreements.service.js";
+import type { Agreement } from "./agreements.service.js";
 import type { NewLaboratoryDto } from "./dto/platform.dto.js";
 import { OperatorsService } from "./operators.service.js";
 import { PlatformLogService } from "./platform-log.service.js";
@@ -74,6 +76,7 @@ export class SignupsService {
     private readonly mail: MailService,
     private readonly operators: OperatorsService,
     private readonly log: PlatformLogService,
+    private readonly agreements: AgreementsService,
     config: ConfigService,
   ) {
     const environment = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
@@ -118,9 +121,13 @@ export class SignupsService {
   }
 
   /** What the page behind the link shows before anything is created. */
-  async read(
-    token: string,
-  ): Promise<{ labName: string; ownerName: string; email: string; hasAccount: boolean }> {
+  async read(token: string): Promise<{
+    labName: string;
+    ownerName: string;
+    email: string;
+    hasAccount: boolean;
+    agreements: Agreement[];
+  }> {
     const rows = await this.dataSource.query<
       { lab_name: string; owner_name: string; email: string; has_account: boolean }[]
     >(
@@ -138,6 +145,7 @@ export class SignupsService {
       ownerName: found.owner_name,
       email: found.email,
       hasAccount: found.has_account,
+      agreements: await this.agreements.current(),
     };
   }
 
@@ -145,6 +153,7 @@ export class SignupsService {
   async complete(
     token: string,
     password: string | undefined,
+    accepted: readonly string[],
     ipAddress: string | null,
   ): Promise<{ email: string; waitingForApproval: boolean }> {
     await this.read(token);
@@ -194,6 +203,12 @@ export class SignupsService {
         // A trial starts when the laboratory can be used, not while it waits.
         trialEndsAt: waits ? null : this.trialEnd(),
       });
+      await this.agreements.accept(
+        manager,
+        tenant.id,
+        { userId: owner.id, name: owner.name, email: owner.email, ipAddress },
+        accepted,
+      );
       await manager.query(
         `UPDATE "lab_signups" SET "used_at" = now(), "tenant_id" = $2 WHERE "id" = $1`,
         [signup.id, tenant.id],
@@ -285,12 +300,6 @@ export class SignupsService {
     actor: Actor | null,
   ): Promise<string> {
     return this.dataSource.transaction(async (manager) => {
-      // Names and addresses of people who never opened the link are not kept.
-      await manager.query(
-        `DELETE FROM "lab_signups"
-          WHERE "invited_by" IS NULL AND "used_at" IS NULL
-            AND "expires_at" < now() - interval '7 days'`,
-      );
       const rows = await manager.query<{ id: string }[]>(
         `INSERT INTO "lab_signups"
            ("lab_name", "owner_name", "email", "phone", "token_hash", "expires_at", "invited_by")

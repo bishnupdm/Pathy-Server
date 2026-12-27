@@ -10,6 +10,7 @@ import type { EntityManager, SelectQueryBuilder } from "typeorm";
 
 import { Invoice } from "../billing/entities/invoice.entity.js";
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
+import { PlanLimitsService } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
@@ -115,6 +116,7 @@ export class OrdersService {
     private readonly numbering: NumberingService,
     private readonly samples: SamplesService,
     private readonly dataSource: DataSource,
+    private readonly plan: PlanLimitsService,
   ) {}
 
   /**
@@ -410,6 +412,7 @@ export class OrdersService {
         .findOne({ where: { id: dto.id } });
       if (existing) return this.findOne(context, existing.id);
     }
+    await this.plan.assertRoomForCase(context);
 
     const visit = await this.repositories.for(Visit, context).findByIdOrFail(dto.visitId);
     this.repositories.assertBranchAuthorized(context, visit.branchId);

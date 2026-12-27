@@ -13,6 +13,7 @@ import {
   Query,
 } from "@nestjs/common";
 
+import { HEAVY, RequestCost } from "../../auth/decorators/request-cost.decorator.js";
 import { withMeta } from "../../common/http/api-response.js";
 import { RequirePermissions } from "../../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../../tenant/decorators/tenant.decorators.js";
@@ -76,6 +77,7 @@ export class TestsController {
    * `POST /tests/:id/parameters` write, so it needs exactly what they need.
    */
   @RequirePermissions("masterdata:manage")
+  @RequestCost(HEAVY)
   @Post("import")
   @HttpCode(HttpStatus.OK)
   importTests(@CurrentTenant() tenant: TenantContext, @Body() dto: ImportTestsDto) {

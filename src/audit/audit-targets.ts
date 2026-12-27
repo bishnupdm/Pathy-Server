@@ -72,6 +72,7 @@ export const AUDIT_TARGETS: Readonly<Record<string, AuditTarget>> = {
   antibiotics: { table: "antibiotics", label: NAMED },
   "narrative-templates": { table: "narrative_templates", label: NAMED },
   "external-laboratories": { table: "external_laboratories", label: NAMED },
+  tickets: { table: "support_tickets", label: `concat('#', t."number", ' ', t."subject")` },
   "external-test-mappings": { table: "external_test_mappings", label: `t."external_test_name"` },
 };
 
@@ -87,11 +88,12 @@ export interface AuditRoute {
 
 /**
  * What a route does, read off its own pattern:
- * `POST /orders/:id/cancel` is `orders` and `cancel`.
+ * `POST /orders/:id/cancel` is `orders` and `cancel`. What is under `/account`
+ * is named by its second word, since `account` alone means signing in.
  */
 export function describeRoute(method: string, pattern: string): AuditRoute | null {
   const [entity, ...rest] = pattern
-    .replace(/^\/?api\/v\d+\//, "")
+    .replace(/^\/?api\/v\d+\/(account\/)?/, "")
     .split("/")
     .filter(Boolean);
   if (!entity) return null;

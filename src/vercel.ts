@@ -37,7 +37,10 @@ import { configureApp } from "./bootstrap.js";
 let booting: Promise<Express> | null = null;
 
 async function create(): Promise<Express> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+    rawBody: true,
+  });
   configureApp(app);
 
   // `init` rather than `listen`: it runs the module lifecycle and leaves

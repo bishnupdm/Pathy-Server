@@ -145,6 +145,12 @@ let FilesService = class FilesService {
         }
         return probed;
     }
+    async bytes(storageKey) {
+        return this.storage.get(storageKey).catch(() => null);
+    }
+    async removeLaboratory(tenantId) {
+        await this.storage.removeAll(`tenant/${tenantId}`);
+    }
     keyFor(context, file, fileId) {
         const kind = file.entityType.toLowerCase();
         const extension = EXTENSIONS[file.mimeType] ?? "bin";

@@ -302,6 +302,19 @@ export class FilesService {
     return probed;
   }
 
+  /**
+   * The bytes at a key already read from `files` by whoever owns the row: an
+   * export, which reads a whole laboratory. Null when the store has lost them.
+   */
+  async bytes(storageKey: string): Promise<Buffer | null> {
+    return this.storage.get(storageKey).catch(() => null);
+  }
+
+  /** Every file of a laboratory whose rows have been erased. */
+  async removeLaboratory(tenantId: string): Promise<void> {
+    await this.storage.removeAll(`tenant/${tenantId}`);
+  }
+
   private keyFor(context: TenantContext, file: StorableFile, fileId: string): string {
     const kind = file.entityType.toLowerCase();
     const extension = EXTENSIONS[file.mimeType] ?? "bin";

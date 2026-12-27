@@ -15,6 +15,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { DataSource } from "typeorm";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
+import { ErrorListService } from "../../common/alerts/error-list.service.js";
 import { FeaturesService } from "../../common/features/features.service.js";
 import { FilesService } from "../../files/files.service.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
@@ -51,15 +52,17 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
     files;
     dataSource;
     features;
+    errors;
     logger = new Logger(DeliveryWorkerService_1.name);
     config;
     timer = null;
     running = false;
-    constructor(senders, files, config, dataSource, features) {
+    constructor(senders, files, config, dataSource, features, errors) {
         this.senders = senders;
         this.files = files;
         this.dataSource = dataSource;
         this.features = features;
+        this.errors = errors;
         this.config = config.getOrThrow(APP_CONFIG_KEY).delivery;
     }
     onModuleInit() {
@@ -94,6 +97,7 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
         }
         catch (error) {
             this.logger.error(`Delivery pass failed: ${error instanceof Error ? error.message : String(error)}`);
+            this.errors.record({ where: "Sending reports", error });
             return 0;
         }
         finally {
@@ -200,7 +204,8 @@ DeliveryWorkerService = DeliveryWorkerService_1 = __decorate([
     __metadata("design:paramtypes", [Array, FilesService,
         ConfigService,
         DataSource,
-        FeaturesService])
+        FeaturesService,
+        ErrorListService])
 ], DeliveryWorkerService);
 export { DeliveryWorkerService };
 //# sourceMappingURL=delivery-worker.service.js.map

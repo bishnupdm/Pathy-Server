@@ -3,6 +3,7 @@ import "reflect-metadata";
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import { DataSource } from "typeorm";
 
 import { AppModule } from "./app.module.js";
 import { configureApp } from "./bootstrap.js";
@@ -18,7 +19,10 @@ import { configureApp } from "./bootstrap.js";
 async function bootstrap(): Promise<void> {
   // Buffer early logs so configuration failures are reported through the
   // configured logger rather than being written before it exists.
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+    rawBody: true,
+  });
   const config = configureApp(app);
 
   // Close PostgreSQL connections cleanly on SIGTERM/SIGINT. Owned by this
@@ -35,6 +39,25 @@ async function bootstrap(): Promise<void> {
       `database ${config.database.name}@${config.database.host}:${config.database.port}`,
     "Bootstrap",
   );
+
+  // Otherwise the first anybody hears of it is "column … does not exist".
+  const dataSource = app.get(DataSource);
+  const waiting = await migrationsWaiting(dataSource);
+  if (waiting > 0) {
+    Logger.error(
+      `The database is ${String(waiting)} ${waiting === 1 ? "migration" : "migrations"} behind ` +
+        "this version and requests will fail. Run: npm run migration:run --workspace labman-server",
+      "Bootstrap",
+    );
+  }
+}
+
+async function migrationsWaiting(dataSource: DataSource): Promise<number> {
+  const run = await dataSource
+    .query<{ name: string }[]>(`SELECT "name" FROM "migrations"`)
+    .catch(() => []);
+  const names = new Set(run.map((row) => row.name));
+  return dataSource.migrations.filter((migration) => !names.has(migration.name ?? "")).length;
 }
 
 await bootstrap();

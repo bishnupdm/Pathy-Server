@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
 import { ILike } from "typeorm";
 
+import { PlanLimitsService } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
@@ -53,7 +54,10 @@ export interface BranchView {
  */
 @Injectable()
 export class BranchesService {
-  constructor(private readonly factory: TenantRepositoryFactory) {}
+  constructor(
+    private readonly factory: TenantRepositoryFactory,
+    private readonly plan: PlanLimitsService,
+  ) {}
 
   async list(context: TenantContext, query: BranchQueryDto): Promise<Paginated<BranchView>> {
     const { page, pageSize, skip, take } = paginationOf(query);
@@ -108,6 +112,8 @@ export class BranchesService {
       });
     }
 
+    if (input.status !== "INACTIVE") await this.plan.assertRoomForBranch(context);
+
     const saved = await branches.save({
       name: input.name,
       code: input.code,
@@ -150,7 +156,7 @@ export class BranchesService {
     if (changes.phone !== undefined) branch.phone = blankToNull(changes.phone);
     if (changes.email !== undefined) branch.email = blankToNull(changes.email);
     if (changes.status !== undefined) {
-      await this.assertNotLastActive(context, branch.id, changes.status);
+      await this.assertMayMove(context, branch, changes.status);
       branch.status = changes.status;
     }
 
@@ -161,10 +167,21 @@ export class BranchesService {
     const branches = this.factory.for(Branch, context);
     const branch = await branches.findByIdOrFail(id);
 
-    await this.assertNotLastActive(context, branch.id, status);
+    await this.assertMayMove(context, branch, status);
     await branches.update({ id: branch.id }, { status });
 
     return toView(await branches.findByIdOrFail(id));
+  }
+
+  private async assertMayMove(
+    context: TenantContext,
+    branch: Branch,
+    status: RecordStatus,
+  ): Promise<void> {
+    if (status === "ACTIVE" && branch.status !== "ACTIVE") {
+      await this.plan.assertRoomForBranch(context);
+    }
+    await this.assertNotLastActive(context, branch.id, status);
   }
 
   /**

@@ -12,6 +12,14 @@ function keepNothing(_request, response, next) {
     response.setHeader("Cache-Control", "no-store");
     next();
 }
+function protect(_request, response, next) {
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("X-Frame-Options", "DENY");
+    response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    next();
+}
 const compressed = (request, response) => !/^\/api\/v1\/(auth|platform)\//.test(request.path) && compression.filter(request, response);
 export function configureApp(app) {
     const config = app.get(ConfigService).getOrThrow(APP_CONFIG_KEY);
@@ -21,6 +29,8 @@ export function configureApp(app) {
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: "1" });
     if (config.safety.trustProxyHops > 0)
         app.set("trust proxy", config.safety.trustProxyHops);
+    app.disable("x-powered-by");
+    app.use(protect);
     app.use(keepNothing);
     app.use(compression({ filter: compressed }));
     app.use(cookieParser());

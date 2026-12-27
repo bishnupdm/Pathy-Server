@@ -12,34 +12,48 @@ import { Reflector } from "@nestjs/core";
 import { ApiErrorCode } from "../../common/http/api-error-code.js";
 import { AuthService } from "../auth.service.js";
 import { IS_PUBLIC_KEY } from "../decorators/public.decorator.js";
+import { REQUEST_COST_KEY } from "../decorators/request-cost.decorator.js";
+import { RequestLimitService, tooManyRequests } from "../request-limit.service.js";
 import { TokenService } from "../token.service.js";
 let JwtAuthGuard = class JwtAuthGuard {
     reflector;
     tokenService;
     authService;
-    constructor(reflector, tokenService, authService) {
+    limits;
+    constructor(reflector, tokenService, authService, limits) {
         this.reflector = reflector;
         this.tokenService = tokenService;
         this.authService = authService;
+        this.limits = limits;
     }
     async canActivate(context) {
-        const isPublic = this.reflector.getAllAndOverride(IS_PUBLIC_KEY, [
-            context.getHandler(),
-            context.getClass(),
-        ]);
-        if (isPublic)
-            return true;
+        const targets = [context.getHandler(), context.getClass()];
         const request = context.switchToHttp().getRequest();
+        const response = context.switchToHttp().getResponse();
+        const cost = this.reflector.getAllAndOverride(REQUEST_COST_KEY, targets) ?? 1;
+        if (this.reflector.getAllAndOverride(IS_PUBLIC_KEY, targets)) {
+            if (cost > 0)
+                this.assertRoom(await this.limits.visitor(request.ip, cost), response);
+            return true;
+        }
         const token = this.bearerToken(request);
         if (!token)
             throw this.unauthenticated("Authentication required.");
         const claims = await this.tokenService.verifyAccessToken(token);
+        const counted = this.limits.person(claims.sub, cost);
         const resolved = await this.authService.resolveAuthenticatedUser(claims.sub, claims.sid);
         if (!resolved)
             throw this.unauthenticated("Session is no longer valid. Sign in again.");
         request.user = resolved.user;
         request.tenantContext = resolved.tenantContext ?? undefined;
+        this.assertRoom(await counted, response);
         return true;
+    }
+    assertRoom(wait, response) {
+        if (wait === null)
+            return;
+        response.setHeader("Retry-After", String(wait));
+        throw tooManyRequests(wait);
     }
     bearerToken(request) {
         const header = request.header("authorization");
@@ -58,7 +72,8 @@ JwtAuthGuard = __decorate([
     Injectable(),
     __metadata("design:paramtypes", [Reflector,
         TokenService,
-        AuthService])
+        AuthService,
+        RequestLimitService])
 ], JwtAuthGuard);
 export { JwtAuthGuard };
 //# sourceMappingURL=jwt-auth.guard.js.map

@@ -15,6 +15,12 @@ export interface HealthReport {
   readonly timestamp: string;
   readonly checks: {
     readonly database: DependencyCheck;
+    /**
+     * Whether the hourly work (`PlatformWorkerService`) has been done lately.
+     * Never part of `status`: a load balancer would take a server that answers
+     * perfectly well out of use. A monitor looks for the word `late`.
+     */
+    readonly jobs: "up" | "late" | "never";
   };
 }
 
@@ -40,8 +46,18 @@ export class HealthService {
       status: database.status === "up" ? "ok" : "degraded",
       uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
-      checks: { database },
+      checks: { database, jobs: database.status === "up" ? await this.jobs() : "late" },
     };
+  }
+
+  private async jobs(): Promise<HealthReport["checks"]["jobs"]> {
+    const rows = await this.dataSource
+      .query<{ late: boolean | null }[]>(
+        `SELECT min("last_ok_at") < now() - interval '3 hours' AS "late" FROM "platform_jobs"`,
+      )
+      .catch(() => [{ late: true }]);
+    const late = rows[0]?.late ?? null;
+    return late === null ? "never" : late ? "late" : "up";
   }
 
   private async checkDatabase(): Promise<DependencyCheck> {

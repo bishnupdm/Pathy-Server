@@ -3,6 +3,7 @@ import { Global, Module } from "@nestjs/common";
 import { FeatureGuard } from "./feature.guard.js";
 import { FeaturesController } from "./features.controller.js";
 import { FeaturesService } from "./features.service.js";
+import { PlanLimitsService } from "./plan-limits.service.js";
 
 /**
  * Deployment entitlements.
@@ -21,7 +22,7 @@ import { FeaturesService } from "./features.service.js";
 @Global()
 @Module({
   controllers: [FeaturesController],
-  providers: [FeaturesService, FeatureGuard],
-  exports: [FeaturesService, FeatureGuard],
+  providers: [FeaturesService, FeatureGuard, PlanLimitsService],
+  exports: [FeaturesService, FeatureGuard, PlanLimitsService],
 })
 export class FeaturesModule {}

@@ -32,6 +32,13 @@ let LocalDiskStorage = LocalDiskStorage_1 = class LocalDiskStorage {
     async remove(key) {
         await rm(this.pathFor(key), { force: true });
     }
+    async removeAll(folder) {
+        const path = this.pathFor(folder);
+        if (!/^tenant\/[0-9a-f-]{36}$/.test(folder)) {
+            throw new Error("Only one laboratory's folder can be removed whole.");
+        }
+        await rm(path, { recursive: true, force: true });
+    }
     pathFor(key) {
         if (key.trim() === "" || isAbsolute(key)) {
             throw new Error("A storage key must be a relative path.");

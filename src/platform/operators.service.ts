@@ -15,10 +15,20 @@ import { PlatformLogService } from "./platform-log.service.js";
 /** A working day. There is no renewal: signing in again takes a code. */
 const SESSION_HOURS = 12;
 
+export const OPERATOR_ROLES = ["OWNER", "SUPPORT", "BILLING", "VIEWER"] as const;
+export type OperatorRole = (typeof OPERATOR_ROLES)[number];
+
 export interface Operator {
   readonly id: string;
   readonly email: string;
   readonly name: string;
+  readonly role: OperatorRole;
+}
+
+export interface OpenedSession {
+  readonly operator: Operator;
+  readonly token: string;
+  readonly expiresAt: Date;
 }
 
 interface OperatorRow extends Operator {
@@ -53,13 +63,13 @@ export class OperatorsService {
     password: string,
     code: string,
     ipAddress: string | null,
-  ): Promise<{ operator: Operator; token: string; expiresAt: Date }> {
+  ): Promise<OpenedSession> {
     const key = `operator:${digest(email)}`;
     const attempt = await this.throttle.attempt(key);
     if (!attempt.allowed) throw tooManyAttempts(attempt.minutesLeft);
 
     const rows = await this.dataSource.query<OperatorRow[]>(
-      `SELECT "id", "email", "name", "password_hash", "otp_secret"
+      `SELECT "id", "email", "name", "role", "password_hash", "otp_secret"
          FROM "platform_operators" WHERE "email" = $1 AND "status" = 'ACTIVE'`,
       [email],
     );
@@ -78,7 +88,24 @@ export class OperatorsService {
       throw refused();
     }
     await this.throttle.forget(key);
+    return this.open(found, ipAddress, "Password and code");
+  }
 
+  /** Their provider said who they are. Null when they are not on the team. */
+  async signInAs(email: string, ipAddress: string | null): Promise<OpenedSession | null> {
+    const rows = await this.dataSource.query<Operator[]>(
+      `SELECT "id", "email", "name", "role" FROM "platform_operators"
+        WHERE "email" = $1 AND "status" = 'ACTIVE'`,
+      [email],
+    );
+    return rows[0] ? this.open(rows[0], ipAddress, "Single sign-on") : null;
+  }
+
+  private async open(
+    { id, email, name, role }: Operator,
+    ipAddress: string | null,
+    how: string,
+  ): Promise<OpenedSession> {
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + SESSION_HOURS * 3_600_000);
     await this.dataSource.transaction(async (manager) => {
@@ -86,21 +113,19 @@ export class OperatorsService {
       await manager.query(
         `INSERT INTO "platform_sessions" ("operator_id", "token_hash", "expires_at")
          VALUES ($1, $2, $3)`,
-        [found.id, digest(token), expiresAt],
+        [id, digest(token), expiresAt],
       );
-      await this.log.record(manager, actor, "sign-in");
+      await this.log.record(manager, { operatorId: id, name, ipAddress }, "sign-in", {
+        detail: how,
+      });
     });
-    return {
-      operator: { id: found.id, email: found.email, name: found.name },
-      token,
-      expiresAt,
-    };
+    return { operator: { id, email, name, role }, token, expiresAt };
   }
 
   /** Read on every request, so an operator who is retired is out at once. */
   async resolve(token: string): Promise<Operator | null> {
     const rows = await this.dataSource.query<Operator[]>(
-      `SELECT o."id", o."email", o."name"
+      `SELECT o."id", o."email", o."name", o."role"
          FROM "platform_sessions" s
          JOIN "platform_operators" o ON o."id" = s."operator_id"
         WHERE s."token_hash" = $1 AND s."expires_at" > now() AND o."status" = 'ACTIVE'`,

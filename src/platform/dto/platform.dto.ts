@@ -1,11 +1,14 @@
 import { Transform } from "class-transformer";
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEmail,
   IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
   MinLength,
@@ -14,12 +17,12 @@ import {
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
 import { TENANT_STATUSES } from "../../database/entities/status.js";
 import type { TenantStatus } from "../../database/entities/status.js";
+import { STAGES } from "../billing/plan-view.service.js";
+import type { Stage } from "../billing/plan-view.service.js";
+import { OPERATOR_ROLES } from "../operators.service.js";
+import type { OperatorRole } from "../operators.service.js";
+import { Trimmed } from "./rules.js";
 
-/** One line: these go into email subjects and headings. */
-const Trimmed = () =>
-  Transform(({ value }: { value: unknown }) =>
-    typeof value === "string" ? value.trim().replace(/\s+/g, " ") : value,
-  );
 const Address = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === "string" ? value.trim().toLowerCase() : value,
@@ -60,6 +63,13 @@ export class CompleteSignupDto extends SignupTokenDto {
   @MinLength(8, { message: "The password must be at least 8 characters." })
   @MaxLength(256)
   password?: string;
+
+  /** The agreements that were on the page (`AgreementsService.accept`). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsUUID(undefined, { each: true })
+  accepted: string[] = [];
 }
 
 export class OperatorLoginDto {
@@ -72,8 +82,19 @@ export class OperatorLoginDto {
   code!: string;
 }
 
+export class OperatorRoleDto {
+  @IsIn(OPERATOR_ROLES) role!: OperatorRole;
+}
+
 export class LaboratoryQueryDto extends PaginationQueryDto {
   @IsOptional() @IsIn(TENANT_STATUSES) status?: TenantStatus;
+  @IsOptional() @IsIn(STAGES) stage?: Stage;
+}
+
+export const ERROR_STATES = ["open", "resolved"] as const;
+
+export class ErrorQueryDto extends PaginationQueryDto {
+  @IsOptional() @IsIn(ERROR_STATES) state?: (typeof ERROR_STATES)[number];
 }
 
 export class SuspendDto {

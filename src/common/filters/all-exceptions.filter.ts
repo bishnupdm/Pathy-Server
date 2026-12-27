@@ -4,9 +4,10 @@ import type { Request, Response } from "express";
 import { QueryFailedError } from "typeorm";
 
 import { AlertsService } from "../alerts/alerts.service.js";
+import { ErrorListService } from "../alerts/error-list.service.js";
 import { ApiErrorCode, errorCodeForStatus } from "../http/api-error-code.js";
 import type { ApiErrorBody } from "../http/api-response.js";
-import { labLabelOf, stampLabId } from "../http/lab-id.js";
+import { labIdOf, labLabelOf, stampLabId } from "../http/lab-id.js";
 import { requestPath } from "../http/request-path.js";
 import { requestIdOf } from "../middleware/request-id.middleware.js";
 
@@ -37,7 +38,10 @@ const UNAVAILABLE_STATUS = Number(HttpStatus.SERVICE_UNAVAILABLE);
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
 
-  constructor(private readonly alerts: AlertsService) {}
+  constructor(
+    private readonly alerts: AlertsService,
+    private readonly errors: ErrorListService,
+  ) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
@@ -76,6 +80,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
           `Lab ID: ${labLabelOf(request)}`,
           `Request id: ${requestId}`,
         ]);
+        this.errors.record({
+          where: `${request.method} ${route}`,
+          error: exception,
+          labId: labIdOf(request),
+          requestId,
+        });
       }
     } else {
       this.logger.warn(`${context} ${code}`);

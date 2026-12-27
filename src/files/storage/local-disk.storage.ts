@@ -59,6 +59,15 @@ export class LocalDiskStorage implements StorageProvider {
     await rm(this.pathFor(key), { force: true });
   }
 
+  async removeAll(folder: string): Promise<void> {
+    const path = this.pathFor(folder);
+    // One laboratory's folder and nothing above it, whatever a caller built.
+    if (!/^tenant\/[0-9a-f-]{36}$/.test(folder)) {
+      throw new Error("Only one laboratory's folder can be removed whole.");
+    }
+    await rm(path, { recursive: true, force: true });
+  }
+
   /**
    * The absolute path for a key, or a refusal.
    *

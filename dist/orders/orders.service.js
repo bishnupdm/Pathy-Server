@@ -11,6 +11,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { DataSource, Not } from "typeorm";
 import { Invoice } from "../billing/entities/invoice.entity.js";
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
+import { PlanLimitsService } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import { phoneDigits } from "../common/http/phone-digits.js";
@@ -48,11 +49,13 @@ let OrdersService = class OrdersService {
     numbering;
     samples;
     dataSource;
-    constructor(repositories, numbering, samples, dataSource) {
+    plan;
+    constructor(repositories, numbering, samples, dataSource, plan) {
         this.repositories = repositories;
         this.numbering = numbering;
         this.samples = samples;
         this.dataSource = dataSource;
+        this.plan = plan;
     }
     async list(context, query) {
         const { page, pageSize, skip, take } = paginationOf(query);
@@ -258,6 +261,7 @@ let OrdersService = class OrdersService {
             if (existing)
                 return this.findOne(context, existing.id);
         }
+        await this.plan.assertRoomForCase(context);
         const visit = await this.repositories.for(Visit, context).findByIdOrFail(dto.visitId);
         this.repositories.assertBranchAuthorized(context, visit.branchId);
         if (visit.status !== "OPEN") {
@@ -593,7 +597,8 @@ OrdersService = __decorate([
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         NumberingService,
         SamplesService,
-        DataSource])
+        DataSource,
+        PlanLimitsService])
 ], OrdersService);
 export { OrdersService };
 //# sourceMappingURL=orders.service.js.map

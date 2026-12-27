@@ -51,6 +51,20 @@ function keepNothing(_request: Request, response: Response, next: NextFunction):
   next();
 }
 
+/**
+ * What a browser may do with an answer. None of them is a page, so none may be
+ * shown inside one, and a file is what its type says it is. The screens set
+ * their own (`next.config.ts`). The last one means something over HTTPS only.
+ */
+function protect(_request: Request, response: Response, next: NextFunction): void {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("X-Frame-Options", "DENY");
+  response.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  response.setHeader("Strict-Transport-Security", "max-age=31536000");
+  next();
+}
+
 /** Tokens are left out: a secret is never compressed beside anything else. */
 const compressed = (request: Request, response: Response): boolean =>
   !/^\/api\/v1\/(auth|platform)\//.test(request.path) && compression.filter(request, response);
@@ -76,6 +90,8 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
 
   app.useLogger(LOG_LEVEL_ORDER.slice(0, LOG_LEVEL_ORDER.indexOf(config.logLevel) + 1));
 
+  // Both entry points create the application with `rawBody`: a payment message
+  // is signed over its exact bytes (`PaymentWebhookController`).
   app.useBodyParser("json", { limit: JSON_BODY_LIMIT });
 
   // Business routes are versioned from the first one: /api/v1/...
@@ -88,6 +104,8 @@ export function configureApp(app: NestExpressApplication): AppEnvironment {
   // deployment vouches for, or a caller could name any address it liked.
   if (config.safety.trustProxyHops > 0) app.set("trust proxy", config.safety.trustProxyHops);
 
+  app.disable("x-powered-by");
+  app.use(protect);
   app.use(keepNothing);
   app.use(compression({ filter: compressed }));
 

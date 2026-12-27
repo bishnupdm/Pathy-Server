@@ -53,6 +53,7 @@ let TenantContextService = class TenantContextService {
             membershipId: membership.id,
             authorizedBranchIds: branches,
             permissions,
+            isOwner: membership.isOwner,
             reportsIncluded: membership.tenant.reportsIncluded,
         };
     }

@@ -12,6 +12,7 @@ import {
 } from "@nestjs/common";
 import type { Response } from "express";
 
+import { HEAVY, RequestCost } from "../auth/decorators/request-cost.decorator.js";
 import { withMeta } from "../common/http/api-response.js";
 import { RequirePermissions } from "../roles/decorators/require-permissions.decorator.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
@@ -154,6 +155,7 @@ export class InvoicesController {
    * states a balance already settled.
    */
   @RequirePermissions("billing:read")
+  @RequestCost(HEAVY)
   @Get(":id/bill.pdf")
   async billPdf(
     @CurrentTenant() tenant: TenantContext,
@@ -254,6 +256,7 @@ export class PaymentsController {
    * about to press print, and never cached.
    */
   @RequirePermissions("payment:read")
+  @RequestCost(HEAVY)
   @Get(":id/receipt.pdf")
   async receiptPdf(
     @CurrentTenant() tenant: TenantContext,
