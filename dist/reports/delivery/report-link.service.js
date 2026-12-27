@@ -13,22 +13,22 @@ import { ConfigService } from "@nestjs/config";
 import { DataSource } from "typeorm";
 import { ApiErrorCode } from "../../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
-import { FilesService } from "../../files/files.service.js";
 import { ReportDelivery } from "../entities/report-delivery.entity.js";
 import { ReportLinkAccess } from "../entities/report-link-access.entity.js";
+import { ReportPdfService } from "../report-pdf.service.js";
 import { TenantRepositoryFactory } from "../../tenant/tenant-scoped.repository.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
 import { digest } from "./delivery.service.js";
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 let ReportLinkService = ReportLinkService_1 = class ReportLinkService {
     repositories;
-    files;
+    pdfs;
     dataSource;
     logger = new Logger(ReportLinkService_1.name);
     config;
-    constructor(repositories, files, config, dataSource) {
+    constructor(repositories, pdfs, config, dataSource) {
         this.repositories = repositories;
-        this.files = files;
+        this.pdfs = pdfs;
         this.dataSource = dataSource;
         this.config = config.getOrThrow(APP_CONFIG_KEY).delivery;
     }
@@ -42,10 +42,8 @@ let ReportLinkService = ReportLinkService_1 = class ReportLinkService {
             this.logger.warn(`Report link refused (${outcome}) for delivery ${delivery.id}.`);
             throw this.refuse();
         }
-        const context = this.contextFor(delivery);
-        const { bytes } = await this.files.read(context, delivery.file_id);
         return {
-            bytes,
+            bytes: await this.pdfs.ofVersion(this.contextFor(delivery), delivery.report_version_id),
             filename: `${delivery.report_number}-v${String(delivery.version_number)}.pdf`,
         };
     }
@@ -69,7 +67,7 @@ let ReportLinkService = ReportLinkService_1 = class ReportLinkService {
             return null;
         const [row] = await this.dataSource.query(`
         SELECT d."id", d."tenant_id", d."status", d."token_expires_at",
-               v."file_id", v."version_number", r."report_number"
+               d."report_version_id", v."version_number", r."report_number"
           FROM "report_deliveries" d
           JOIN "report_versions" v
             ON v."id" = d."report_version_id" AND v."tenant_id" = d."tenant_id"
@@ -115,7 +113,7 @@ let ReportLinkService = ReportLinkService_1 = class ReportLinkService {
 ReportLinkService = ReportLinkService_1 = __decorate([
     Injectable(),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
-        FilesService,
+        ReportPdfService,
         ConfigService,
         DataSource])
 ], ReportLinkService);

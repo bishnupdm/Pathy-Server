@@ -1,3 +1,7 @@
+import { cp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { Injectable, Logger, ServiceUnavailableException } from "@nestjs/common";
 import type { OnModuleDestroy } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -28,7 +32,8 @@ import type { PdfRenderer, PdfRenderOptions } from "./pdf-renderer.js";
  *
  * ## Where the browser comes from
  *
- * `PDF_CHROMIUM_PATH` if set, otherwise the one Puppeteer downloaded. The
+ * `PDF_CHROMIUM_PATH` if set, otherwise the one Puppeteer downloaded, or on
+ * Vercel the small one this server carries with it. The
  * override is not a fallback for a broken install — it is what a container
  * image uses when it installs Chromium through its package manager, and
  * what a machine uses when there is no room for a second copy.
@@ -44,6 +49,7 @@ import type { PdfRenderer, PdfRenderOptions } from "./pdf-renderer.js";
 export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
   private readonly logger = new Logger(ChromiumPdfRenderer.name);
   private readonly executablePath: string;
+  private readonly bringsChromium: boolean;
   private readonly timeout: number;
 
   /**
@@ -57,6 +63,7 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
   constructor(config: ConfigService) {
     const app = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY);
     this.executablePath = app.reports.chromiumPath;
+    this.bringsChromium = app.reports.bringsChromium;
     this.timeout = app.reports.renderTimeoutMs;
   }
 
@@ -113,7 +120,9 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
   }
 
   /**
-   * The shared browser, launched on first use.
+   * The shared browser, launched on first use, and again if it has gone: a
+   * serverless host stops this process between requests, and a browser may not
+   * survive that.
    *
    * A failed launch clears the cached promise, so the next request tries
    * again rather than inheriting a rejection for the life of the process —
@@ -121,6 +130,11 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
    * while an image was being replaced.
    */
   private async launch(): Promise<Browser> {
+    const held = this.browser;
+    const running = await held?.catch(() => null);
+    // Not if another request has replaced it while this one was looking.
+    if (held !== null && !running?.connected && this.browser === held) this.browser = null;
+
     this.browser ??= this.start();
 
     try {
@@ -137,17 +151,8 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
     // routes that render one do, and they say why.
     const puppeteer = await import("puppeteer");
 
-    const options: LaunchOptions = {
-      // `--no-sandbox` because the server already runs as an unprivileged
-      // user inside a container, where Chromium's own sandbox needs
-      // privileges the container does not grant. The content being rendered
-      // is HTML this application generated, with no network and no scripts.
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      ...(this.executablePath === "" ? {} : { executablePath: this.executablePath }),
-    };
-
     try {
-      return await puppeteer.default.launch(options);
+      return await puppeteer.default.launch(await this.options());
     } catch (error) {
       const detail = error instanceof Error ? error.message.split("\n")[0] : "";
       this.logger.error(`Could not start Chromium for report rendering: ${detail ?? ""}`);
@@ -162,6 +167,31 @@ export class ChromiumPdfRenderer implements PdfRenderer, OnModuleDestroy {
           "Install Puppeteer's browser, or point PDF_CHROMIUM_PATH at one.",
       });
     }
+  }
+
+  private async options(): Promise<LaunchOptions> {
+    if (this.bringsChromium) {
+      const { default: chromium } = await import("@sparticuz/chromium");
+      const executablePath = await chromium.executablePath();
+      // That browser's one typeface has no ₹ and no Hindi, and it looks for more
+      // in this folder, which it has just unpacked.
+      await cp(join(import.meta.dirname, "fonts"), join(tmpdir(), "fonts"), { recursive: true });
+
+      return {
+        args: chromium.args,
+        executablePath,
+        headless: "shell",
+      };
+    }
+
+    return {
+      // `--no-sandbox` because the server already runs as an unprivileged
+      // user inside a container, where Chromium's own sandbox needs
+      // privileges the container does not grant. The content being rendered
+      // is HTML this application generated, with no network and no scripts.
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      ...(this.executablePath === "" ? {} : { executablePath: this.executablePath }),
+    };
   }
 }
 

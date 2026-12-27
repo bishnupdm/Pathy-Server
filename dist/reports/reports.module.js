@@ -23,6 +23,7 @@ import { ReportRegisterController } from "./report-register.controller.js";
 import { ReportRegisterService } from "./report-register.service.js";
 import { ReportDocumentService } from "./report-document.service.js";
 import { ReportHtmlService } from "./report-html.service.js";
+import { ReportPdfService } from "./report-pdf.service.js";
 import { OrderReportController, ReportLifecycleController, ReportsController, } from "./reports.controller.js";
 import { ReportsService } from "./reports.service.js";
 let ReportsModule = class ReportsModule {
@@ -42,6 +43,7 @@ ReportsModule = __decorate([
         providers: [
             ReportDocumentService,
             ReportHtmlService,
+            ReportPdfService,
             ReportsService,
             ReportLifecycleService,
             ReportRegisterService,
@@ -64,6 +66,7 @@ ReportsModule = __decorate([
         exports: [
             ReportDocumentService,
             ReportHtmlService,
+            ReportPdfService,
             ReportsService,
             ReportLifecycleService,
             ReportRegisterService,

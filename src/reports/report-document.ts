@@ -11,10 +11,8 @@ import type { CultureResult, ResultFlag, Susceptibility } from "../database/enti
  * That is the point. `ReportHtmlService` turns this into HTML and a browser
  * turns that into PDF, and neither of them should be able to ask a
  * question — a document that queried while rendering would be a document
- * whose content depends on when it was rendered. Phase 12.2 stores the
- * bytes this produces, and "a released report renders identically on every
- * later retrieval" starts with the model being settled before rendering
- * begins.
+ * whose content depends on when it was rendered. A version of a report keeps
+ * this model (`ReportContent`) and its PDF is drawn from it each time.
  */
 export interface ReportDocument {
   branch: ReportBranch;
@@ -72,10 +70,10 @@ export interface ReportDocument {
  * been produced, and an em dash is the honest answer while work is still
  * open.
  *
- * It is deliberately not `releasedAt`. A version owns its PDF and release
- * never re-renders it (Phase 12.2), so the release time does not exist yet
- * when the bytes are written — reading it here would print an em dash on
- * every report the laboratory ever issued. An amendment produces version
+ * It is deliberately not `releasedAt`. A version is settled when it is made
+ * and release does not touch it (Phase 12.2), so the release time does not
+ * exist yet — reading it here would print an em dash on every report the
+ * laboratory ever issued. An amendment produces version
  * N+1 and stamps it with its own generation, which is what a corrected
  * report should say.
  */

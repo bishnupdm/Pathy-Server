@@ -5,7 +5,7 @@ import { CHROMIUM, STORAGE_ROOT } from "./environment.js";
 
 import { rm } from "node:fs/promises";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { VersioningType } from "@nestjs/common";
 import type { INestApplication } from "@nestjs/common";
 import { DataSource } from "typeorm";
@@ -14,8 +14,12 @@ import cookieParser from "cookie-parser";
 
 import { Branch } from "../src/branch/entities/branch.entity.js";
 import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
+import { DocumentChromeService } from "../src/documents/document-chrome.service.js";
 import { PasswordService } from "../src/auth/password.service.js";
+import { FilesService } from "../src/files/files.service.js";
 import { ReportDocumentService } from "../src/reports/report-document.service.js";
+import { ReportHtmlService } from "../src/reports/report-html.service.js";
+import { ReportsModule } from "../src/reports/reports.module.js";
 import { systemContext } from "../src/tenant/types/tenant-context.js";
 import { ReferenceRange } from "../src/master-data/entities/reference-range.entity.js";
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
@@ -35,7 +39,7 @@ import type { ColleagueFixture, TenantFixture, TokenResponse } from "./fixtures.
 interface ReportVersionRow {
   id: string;
   versionNumber: number;
-  fileId: string;
+  fileId: string | null;
   generatedAt: string;
   releasedAt: string | null;
   releaseReason: string | null;
@@ -89,8 +93,8 @@ interface Dashboard {
  * - **Generation is from verified results only.** A report says what the
  *   laboratory has signed off and nothing else.
  * - **Released reports are immutable.** Not "are not edited by the UI" —
- *   the released version's row and its bytes are the same afterwards, and
- *   the only way past it is a new version.
+ *   the database refuses to change what a released version says, and the
+ *   only way past it is a new version.
  * - **An amendment carries a reason**, and every prior version stays
  *   retrievable.
  * - **A report carrying an unacknowledged critical value cannot be
@@ -98,10 +102,18 @@ interface Dashboard {
  *   promise; this is where it is kept.
  *
  * The completion criterion "a released report renders identically on every
- * later retrieval" gets its own test: the bytes are compared before and
- * after an amendment, because the only way to keep that promise is to serve
- * the stored file rather than render again.
+ * later retrieval" gets its own tests. No PDF is kept, so everything a report
+ * prints is changed underneath a released one, and it is drawn again.
  */
+/** The smallest picture there is, for a letterhead and a signature. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+/** A PDF without the one thing in it that says when it was drawn. */
+const undated = (pdf: Buffer): string => pdf.toString("latin1").replace(/D:\d{14}[^)]*/g, "");
+
 describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
   let app: INestApplication;
   let dataSource: DataSource;
@@ -343,7 +355,7 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
   // ------------------------------------------------------------- generation
 
   describe("generation", () => {
-    it("numbers the report, stores a PDF and makes it version 1", async () => {
+    it("numbers the report, keeps no PDF and makes it version 1", async () => {
       const order = await verifiedOrder();
       const detail = dataOf<ReportDetail>(await generate(order.id));
 
@@ -361,6 +373,10 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       const pdf = await pdfOf(detail.report.id, detail.versions[0]?.id ?? "");
       expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
       expect(pdf.length).toBeGreaterThan(1024);
+
+      expect(await dataSource.query(`SELECT 1 FROM "files"`)).toEqual([]);
+      // What it says is for the PDF and is not on every list that names a version.
+      expect(detail.versions[0]).not.toHaveProperty("content");
     });
 
     it("keeps the older numbering for an order numbered the older way", async () => {
@@ -505,10 +521,10 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       expect(whole.awaiting).toEqual([]);
     });
 
-    it("re-renders the unreleased version in place rather than adding one", async () => {
+    it("makes the unreleased version again in place rather than adding one", async () => {
       const order = await verifiedOrder();
       const first = dataOf<ReportDetail>(await generate(order.id));
-      const firstFile = first.versions[0]?.fileId ?? "";
+      await dataSource.query(`UPDATE "patients" SET "first_name" = 'Suresh'`);
 
       const second = dataOf<ReportDetail>(await generate(order.id));
 
@@ -517,13 +533,31 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       expect(second.versions).toHaveLength(1);
       expect(second.versions[0]?.versionNumber).toBe(1);
       expect(second.report.reportNumber).toBe(first.report.reportNumber);
-      // A new file, and the old one is gone rather than orphaned.
-      expect(second.versions[0]?.fileId).not.toBe(firstFile);
-
-      const files = await dataSource.query<{ count: string }[]>(
-        `SELECT count(*) AS count FROM "files" WHERE "entity_type" = 'REPORT'`,
+      const [kept] = await dataSource.query<{ name: string }[]>(
+        `SELECT "content" #>> '{document,patient,name}' AS "name" FROM "report_versions"`,
       );
-      expect(files[0]?.count).toBe("1");
+      expect(kept?.name).toBe("Suresh Kumar");
+    });
+
+    /** Both use the laboratory's one design, and each has its own address on it. */
+    it("prints the branch the report is from, not one its maker works in", async () => {
+      await dataSource.query(`UPDATE "branches" SET "legal_name" = 'Alpha Main Road'`);
+      const north = await dataSource.getRepository(Branch).save({
+        tenantId: alpha.tenant.id,
+        name: "Alpha North",
+        legalName: "Alpha North Road",
+        code: "NORTH",
+        status: "ACTIVE" as const,
+      });
+      const chrome = app.get(DocumentChromeService);
+      const both = [alpha.branch.id, north.id];
+      for (const branches of [both, both.toReversed()]) {
+        const context = systemContext(alpha.tenant.id, branches);
+        const heads = await Promise.all(
+          both.map(async (id) => (await chrome.forBranch(context, id, "REPORT")).header?.name),
+        );
+        expect(heads).toEqual(["Alpha Main Road", "Alpha North Road"]);
+      }
     });
 
     it("refuses a second report for the same order", async () => {
@@ -786,15 +820,14 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       expect(amended.report.status).toBe("AMENDED");
       expect(amended.report.releasedAt).toBeNull();
 
-      // Version 1 is untouched: same file, same release stamp.
+      // Version 1 is untouched: same release stamp, and no reason of its own.
       const stillVersion1 = amended.versions[1];
       expect(stillVersion1?.versionNumber).toBe(1);
-      expect(stillVersion1?.fileId).toBe(version1?.fileId);
       expect(stillVersion1?.releasedAt).toBe(version1?.releasedAt);
       expect(stillVersion1?.releaseReason).toBeNull();
     });
 
-    /** The completion criterion, measured in bytes. */
+    /** The completion criterion, measured in the PDF itself. */
     it("renders a released version identically on every later retrieval", async () => {
       const order = await verifiedOrder();
       const generated = dataOf<ReportDetail>(await generate(order.id));
@@ -817,13 +850,118 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
         .set(auth(verifierToken))
         .send({})
         .expect(200);
-      await amend(generated.report.id, "Corrected total protein.");
+      const amended = dataOf<ReportDetail>(
+        await amend(generated.report.id, "Corrected total protein."),
+      );
 
       const laterRetrieval = await pdfOf(generated.report.id, versionId);
+      expect(undated(laterRetrieval)).toBe(undated(asReleased));
 
-      // Byte for byte. The only way to keep this promise is to serve the
-      // stored file rather than render again.
-      expect(laterRetrieval.equals(asReleased)).toBe(true);
+      const corrected = await pdfOf(generated.report.id, amended.versions[0]?.id ?? "");
+      expect(undated(corrected)).not.toBe(undated(asReleased));
+    });
+
+    it("reaches nothing already released, whatever is changed afterwards", async () => {
+      const send = (method: "post" | "put" | "patch", path: string) =>
+        request(httpServer(app))[method](`/api/v1/${path}`).set(auth(token));
+      const branch = `branches/${alpha.branch.id}`;
+      const picture = (path: string) => send("post", path).attach("file", PNG, "picture.png");
+
+      const { id: signatoryId } = dataOf<{ id: string }>(
+        await send("post", `${branch}/signatories`)
+          .send({ name: "Dr A Mohanty", userId: verifier.user.id })
+          .expect(201),
+      );
+      const signature = `${branch}/signatories/${signatoryId}/signature`;
+      await picture(signature).expect(200);
+      await picture(`${branch}/report-identity/letterhead`).expect(200);
+
+      // The reports' own: the design editor's sample has another.
+      const html = app.select(ReportsModule).get(ReportHtmlService, { strict: true });
+      const drawn = vi.spyOn(html, "render");
+      const words = async (report: ReportDetail, version = 0) => {
+        await pdfOf(report.report.id, report.versions[version]?.id ?? "");
+        return drawn.mock.results.at(-1)?.value as string;
+      };
+
+      const order = await verifiedOrder();
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+      await release(generated.report.id);
+      const before = await words(generated);
+      expect(before).toContain("Ramesh Kumar");
+      expect(before).toContain("Dr A Mohanty");
+      expect(before).toContain(PNG.toString("base64"));
+
+      await picture(signature).expect(200);
+      await picture(`${branch}/report-identity/letterhead`).expect(200);
+      await send("put", `${branch}/report-identity`).send({ legalName: "New Name" }).expect(200);
+      await send("put", "branding").send({ primaryColor: "#aa0000", phone: "1" }).expect(200);
+      for (const change of [
+        `UPDATE "patients" SET "first_name" = 'Other', "date_of_birth" = '2020-01-01'`,
+        `UPDATE "tests" SET "name" = 'Other test', "method" = 'Other method'`,
+        `UPDATE "test_parameters" SET "name" = 'Other parameter'`,
+        `UPDATE "reference_ranges" SET "low_value" = 1`,
+        `UPDATE "results" SET "value_numeric" = 9.9, "unit" = 'other'`,
+        `UPDATE "departments" SET "name" = 'Other department'`,
+        `UPDATE "report_signatories" SET "name" = 'Other signatory'`,
+        `UPDATE "samples" SET "collected_at" = now() - interval '9 days'`,
+      ]) {
+        await dataSource.query(change);
+      }
+
+      expect(await words(generated)).toBe(before);
+
+      const amended = dataOf<ReportDetail>(await amend(generated.report.id, "Everything."));
+      const after = await words(amended);
+      for (const word of ["New Name", "Other Kumar", "Other test", "Other signatory", "#aa0000"]) {
+        expect(after).toContain(word);
+        expect(before).not.toContain(word);
+      }
+      drawn.mockRestore();
+    });
+
+    it("is held to by the database, and not by the code alone", async () => {
+      const order = await verifiedOrder();
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+      await release(generated.report.id);
+
+      for (const change of [
+        `"content" = jsonb_set("content", '{document,patient,name}', '"Somebody"')`,
+        `"content" = NULL`,
+        `"released_at" = NULL`,
+        `"version_number" = 7`,
+      ]) {
+        await expect(dataSource.query(`UPDATE "report_versions" SET ${change}`)).rejects.toThrow(
+          /released report version cannot be changed/,
+        );
+      }
+    });
+
+    it("goes on giving an older report the very PDF it was released as", async () => {
+      const order = await verifiedOrder();
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+      const versionId = generated.versions[0]?.id ?? "";
+
+      // As every version was, before versions held what they say.
+      const stored = await app
+        .get(FilesService)
+        .store(systemContext(alpha.tenant.id, [alpha.branch.id]), {
+          entityType: "REPORT",
+          entityId: generated.report.id,
+          mimeType: "application/pdf",
+          bytes: Buffer.from("%PDF-1.7 the one the patient has"),
+        });
+      await dataSource.query(`UPDATE "report_versions" SET "content" = NULL, "file_id" = $1`, [
+        stored.id,
+      ]);
+      await release(generated.report.id);
+
+      const pdf = await pdfOf(generated.report.id, versionId);
+      expect(pdf.toString()).toBe("%PDF-1.7 the one the patient has");
+
+      const amended = dataOf<ReportDetail>(await amend(generated.report.id, "Re-read."));
+      expect(amended.versions.map((version) => version.fileId)).toEqual([null, stored.id]);
+      expect((await pdfOf(generated.report.id, versionId)).equals(pdf)).toBe(true);
     });
 
     it("keeps every prior version retrievable", async () => {

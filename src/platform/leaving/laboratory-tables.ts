@@ -18,6 +18,8 @@ const KEPT = new Set([
 /** Erased, and no use to anybody in an export. */
 const NOT_EXPORTED = new Set([
   "data_exports",
+  // Its pictures, which are downloaded as pictures.
+  "file_contents",
   "lab_signups",
   "number_counters",
   "platform_announcements",

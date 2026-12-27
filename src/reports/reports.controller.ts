@@ -132,7 +132,6 @@ export class ReportLifecycleController {
   /** Supersede a released version with a new one carrying a reason. */
   @RequirePermissions("report:generate")
   @RequiresFeature("reports")
-  @RequestCost(HEAVY)
   @Post(":id/amend")
   @HttpCode(HttpStatus.OK)
   amend(
@@ -156,6 +155,7 @@ export class ReportLifecycleController {
   // `@Header` applies to a refusal too, and an error envelope labelled
   // `application/pdf` is one no client will parse.
   @RequirePermissions("report:read")
+  @RequestCost(HEAVY)
   @Get(":id/versions/:versionId/pdf")
   async versionPdf(
     @CurrentTenant() tenant: TenantContext,
@@ -206,7 +206,6 @@ export class OrderReportController {
    */
   @RequirePermissions("report:generate")
   @RequiresFeature("reports")
-  @RequestCost(HEAVY)
   @Post(":id/report")
   @HttpCode(HttpStatus.OK)
   generate(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {

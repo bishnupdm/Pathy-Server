@@ -17,11 +17,14 @@ import { AppModule } from "../src/app.module.js";
 import { PasswordService } from "../src/auth/password.service.js";
 import { configureApp } from "../src/bootstrap.js";
 import { MailService } from "../src/common/mail/mail.service.js";
+import { FilesService } from "../src/files/files.service.js";
+import { LocalDiskStorage } from "../src/files/storage/local-disk.storage.js";
 import { PDF_RENDERER } from "../src/pdf/pdf-renderer.js";
 import type { Closure } from "../src/platform/leaving/closing.service.js";
 import type { FileMonth } from "../src/platform/leaving/exports.service.js";
 import type { Notice } from "../src/platform/notices.service.js";
 import { PlatformWorkerService } from "../src/platform/platform-worker.service.js";
+import { systemContext } from "../src/tenant/types/tenant-context.js";
 import { dataOf, errorOf, seedColleague, truncateAll } from "./fixtures.js";
 import type { TenantFixture } from "./fixtures.js";
 import { Platform } from "./platform-fixtures.js";
@@ -254,7 +257,6 @@ describe("a laboratory leaving", () => {
         {
           month: expect.stringMatching(/^\d{4}-\d\d$/) as string,
           files: 2,
-          bytes: expect.stringMatching(/^\d+$/) as string,
         },
       ]);
       const month = state.months[0]?.month ?? "";
@@ -265,14 +267,20 @@ describe("a laboratory leaving", () => {
       ]);
       expect([...all.values()][0]).toContain("Glucose");
 
-      const [first] = await table<{ storage_key: string }>(
-        `SELECT "storage_key" FROM "files" WHERE "tenant_id" = $1 ORDER BY "created_at"`,
-        [alpha.tenant.id],
-      );
-      await rm(join(STORAGE_ROOT, first?.storage_key ?? "nothing"));
-      const left = (await download(month)).files;
-      expect(left.size).toBe(2);
-      expect(left.get("MISSING.txt")).toMatch(/reports\/R\d+ version 1\.pdf/);
+      const context = systemContext(alpha.tenant.id);
+      const picture = async (letter: string) =>
+        app.get(FilesService).store(context, {
+          entityType: "TENANT_LOGO",
+          entityId: alpha.tenant.id,
+          mimeType: "image/png",
+          bytes: Buffer.from(letter),
+        });
+      const [kept, lost] = [await picture("kept"), await picture("lost")];
+      await table(`DELETE FROM "file_contents" WHERE "storage_key" = $1`, [lost.storageKey]);
+      const more = (await download(month)).files;
+      expect(more.size).toBe(4);
+      expect(more.get(`pictures/${kept.id}.png`)).toBe("kept");
+      expect(more.get("MISSING.txt")).toContain(`pictures/${lost.id}.png`);
     });
   });
 
@@ -395,6 +403,17 @@ describe("a laboratory leaving", () => {
     it("removes all of one laboratory and nothing of the next", async () => {
       await work(alpha, NAME);
       await work(beta, "Somebody Else");
+      // A picture in the database, and one on the disk from before that.
+      for (const { tenant } of [alpha, beta]) {
+        const bytes = Buffer.from("a logo");
+        const { storageKey } = await app.get(FilesService).store(systemContext(tenant.id), {
+          entityType: "TENANT_LOGO",
+          entityId: tenant.id,
+          mimeType: "image/png",
+          bytes,
+        });
+        await app.get(LocalDiskStorage).put(storageKey, bytes);
+      }
       // Works at both, so the account is not this laboratory's to erase.
       const zara = await seedColleague(dataSource, app.get(PasswordService), alpha, "ZARA");
       await table(

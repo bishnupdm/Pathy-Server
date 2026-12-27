@@ -5,11 +5,14 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
 import { Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
 import { FilesService } from "./files.service.js";
 import { ReportIdentityController } from "./report-identity.controller.js";
 import { ReportIdentityService } from "./report-identity.service.js";
+import { DatabaseStorage } from "./storage/database.storage.js";
 import { LocalDiskStorage } from "./storage/local-disk.storage.js";
-import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
+import { STORAGE_PROVIDER, STORAGE_PROVIDERS } from "./storage/storage-provider.js";
 let FilesModule = class FilesModule {
 };
 FilesModule = __decorate([
@@ -18,8 +21,21 @@ FilesModule = __decorate([
         providers: [
             FilesService,
             ReportIdentityService,
+            DatabaseStorage,
             LocalDiskStorage,
-            { provide: STORAGE_PROVIDER, useExisting: LocalDiskStorage },
+            {
+                provide: STORAGE_PROVIDERS,
+                useFactory: (...providers) => providers,
+                inject: [DatabaseStorage, LocalDiskStorage],
+            },
+            {
+                provide: STORAGE_PROVIDER,
+                useFactory: (config, providers) => {
+                    const { provider } = config.getOrThrow(APP_CONFIG_KEY).storage;
+                    return providers.find((each) => each.name === provider);
+                },
+                inject: [ConfigService, STORAGE_PROVIDERS],
+            },
         ],
         exports: [FilesService, ReportIdentityService],
     })

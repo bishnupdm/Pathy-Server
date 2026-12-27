@@ -61,6 +61,7 @@ const TABLES_IN_DELETE_ORDER = [
   "patient_delivery_consents",
   "patients",
   "files",
+  "file_contents",
   "branch_memberships",
   "membership_roles",
   "role_permissions",

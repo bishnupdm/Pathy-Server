@@ -13,6 +13,10 @@ import request from "supertest";
 import cookieParser from "cookie-parser";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { FilesService } from "../src/files/files.service.js";
+import { DatabaseStorage } from "../src/files/storage/database.storage.js";
+import { LocalDiskStorage } from "../src/files/storage/local-disk.storage.js";
+import { systemContext } from "../src/tenant/types/tenant-context.js";
 import { ReportHtmlService } from "../src/reports/report-html.service.js";
 import { ReferenceRange } from "../src/master-data/entities/reference-range.entity.js";
 import { Antibiotic } from "../src/master-data/entities/antibiotic.entity.js";
@@ -403,7 +407,8 @@ describe("reports — files, identity and rendering", () => {
       expect(Buffer.from(served.body as Buffer).equals(PNG)).toBe(true);
     });
 
-    it("replaces a letterhead and forgets the old one", async () => {
+    /** A report already made is drawn again with the letterhead it was made with. */
+    it("replaces a letterhead and keeps the old one", async () => {
       const first = dataOf<ReportIdentity>(
         await request(httpServer(app))
           .post(`/api/v1/branches/${alpha.branch.id}/report-identity/letterhead`)
@@ -422,8 +427,45 @@ describe("reports — files, identity and rendering", () => {
 
       expect(second.letterheadFileId).not.toBe(first.letterheadFileId);
 
-      const rows = await dataSource.query<{ id: string }[]>(`SELECT "id" FROM "files"`);
-      expect(rows.map((row) => row.id)).toEqual([second.letterheadFileId]);
+      const rows = await dataSource.query<{ id: string }[]>(
+        `SELECT "id" FROM "files" JOIN "file_contents" USING ("storage_key")
+          ORDER BY "files"."created_at"`,
+      );
+      expect(rows.map((row) => row.id)).toEqual([first.letterheadFileId, second.letterheadFileId]);
+    });
+
+    it("reads a file from wherever it was put, whatever the setting says now", async () => {
+      const files = app.get(FilesService);
+      const context = systemContext(alpha.tenant.id, [alpha.branch.id]);
+      const stored = await files.store(context, {
+        entityType: "BRANCH_LETTERHEAD",
+        entityId: alpha.branch.id,
+        mimeType: "image/png",
+        bytes: PNG,
+      });
+      expect(stored.storageProvider).toBe("DATABASE");
+
+      await app.get(LocalDiskStorage).put(stored.storageKey, Buffer.from("on the disk"));
+      expect((await files.read(context, stored.id)).bytes.equals(PNG)).toBe(true);
+      await dataSource.query(`UPDATE "files" SET "storage_provider" = 'LOCAL_DISK'`);
+      expect((await files.read(context, stored.id)).bytes.toString()).toBe("on the disk");
+    });
+
+    it("keeps nothing that does not name its laboratory", async () => {
+      const store = app.get(DatabaseStorage);
+      for (const key of ["picture.png", "tenant/", "../tenant/x", `tenant/${alpha.tenant.id}`]) {
+        await expect(store.put(key, PNG)).rejects.toThrow(/name its laboratory/);
+      }
+      for (const folder of ["tenant", "", `tenant/${alpha.tenant.id}/report`]) {
+        await expect(store.removeAll(folder)).rejects.toThrow(/name its laboratory/);
+      }
+
+      const [mine, theirs] = [alpha, beta].map(({ tenant }) => `tenant/${tenant.id}/a/b.png`);
+      await store.put(mine ?? "", PNG);
+      await store.put(theirs ?? "", PNG);
+      await store.removeAll(`tenant/${alpha.tenant.id}`);
+      await expect(store.get(mine ?? "")).rejects.toThrow();
+      expect((await store.get(theirs ?? "")).equals(PNG)).toBe(true);
     });
 
     /** SVG is a document that can carry script, and it would be inlined. */

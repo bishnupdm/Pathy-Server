@@ -13,15 +13,14 @@ import { Tenant } from "../../tenant/entities/tenant.entity.js";
 /**
  * What a stored blob is attached to (docs/DATABASE.md §29).
  *
- * `REPORT` was unused until Phase 12.2 and listed because this table exists
- * for it — see the migration.
+ * `REPORT` is the PDF of a report version made before versions held their
+ * content (docs/DATABASE.md §28). No new one is written.
  *
  * The last three belong to document templates
- * (docs/UI_IMPLEMENTATION_PLAN.md §AD). They are separate kinds rather than
- * a reuse of `BRANCH_LETTERHEAD` because they are attached to different
- * things and governed by a different rule: a letterhead is replaced and the
- * old one deleted, while a template image is replaced and the old one
- * **kept**, since a `document_template_versions` snapshot may still name it.
+ * (docs/UI_IMPLEMENTATION_PLAN.md §AD).
+ *
+ * A picture that is replaced is **kept**: a report already made, or the design
+ * a bill was issued under, may still name it.
  */
 export const FILE_ENTITY_TYPES = [
   "BRANCH_LETTERHEAD",
@@ -35,8 +34,8 @@ export const FILE_ENTITY_TYPES = [
 export type FileEntityType = (typeof FILE_ENTITY_TYPES)[number];
 
 /**
- * One stored object — an uploaded letterhead, a signature image, a
- * generated report PDF (docs/DATABASE.md §29, docs/PHASES.md Phase 12.1).
+ * One stored object — an uploaded letterhead, a signature image, an
+ * older report's PDF (docs/DATABASE.md §29, docs/PHASES.md Phase 12.1).
  *
  * ## The row is the record; the bytes are somewhere else
  *
@@ -57,8 +56,7 @@ export type FileEntityType = (typeof FILE_ENTITY_TYPES)[number];
  *
  * No `updated_at`, for the same reason `sample_events` has none: a stored
  * object is written once. Replacing a letterhead stores a new row and
- * repoints the branch at it; the old row stays until something deliberately
- * removes it.
+ * repoints the branch at it; the old row stays.
  */
 @Entity("files")
 @Index("ix_files_tenant", ["tenantId"])

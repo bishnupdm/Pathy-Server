@@ -41,6 +41,20 @@ let ReportDocumentService = class ReportDocumentService {
         this.dataSource = dataSource;
     }
     async forOrder(context, orderId, options) {
+        return this.inline(context, await this.assemble(context, orderId, options));
+    }
+    async inline(context, stored) {
+        const { branch: { letterheadFileId, ...branch }, ...document } = stored;
+        const [letterhead, signatories] = await Promise.all([
+            this.picture(context, letterheadFileId),
+            Promise.all(stored.signatories.map(async ({ signatureFileId, ...signatory }) => ({
+                ...signatory,
+                signature: await this.picture(context, signatureFileId),
+            }))),
+        ]);
+        return { ...document, branch: { ...branch, letterhead }, signatories };
+    }
+    async assemble(context, orderId, options) {
         const order = await this.repositories
             .for(Order, context)
             .findByIdOrFail(orderId, { relations: { patient: true } });
@@ -58,13 +72,10 @@ let ReportDocumentService = class ReportDocumentService {
         const live = items
             .filter((item) => item.testId !== null && item.status !== "CANCELLED")
             .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
-        const [sections, awaiting, signatories, letterhead] = await Promise.all([
+        const [sections, awaiting, signatories] = await Promise.all([
             this.sectionsFor(context, live, order, options.verifiedOnly === true),
             this.awaitingFor(context, live),
-            this.signatoriesFor(context, order.branchId),
-            branch.letterheadFileId === null
-                ? Promise.resolve(null)
-                : this.files.dataUri(context, branch.letterheadFileId),
+            this.identity.activeSignatories(context, order.branchId),
         ]);
         const generatedAt = new Date();
         return {
@@ -74,7 +85,7 @@ let ReportDocumentService = class ReportDocumentService {
                 phone: branch.phone,
                 email: branch.email,
                 accreditationNumber: branch.accreditationNumber,
-                letterhead,
+                letterheadFileId: branch.letterheadFileId,
                 footer: branch.reportFooter,
             },
             patient: {
@@ -94,7 +105,12 @@ let ReportDocumentService = class ReportDocumentService {
             sections,
             awaiting,
             timeline: timelineOf(order, sections, options.report ?? null, generatedAt),
-            signatories,
+            signatories: signatories.map((signatory) => ({
+                name: signatory.name,
+                designation: signatory.designation,
+                registrationNumber: signatory.registrationNumber,
+                signatureFileId: signatory.signatureFileId,
+            })),
             generatedAt,
             watermark: options.watermark,
         };
@@ -388,17 +404,8 @@ let ReportDocumentService = class ReportDocumentService {
         }
         return specimens;
     }
-    async signaturesFor(context, fileId) {
+    async picture(context, fileId) {
         return fileId === null ? null : this.files.dataUri(context, fileId);
-    }
-    async signatoriesFor(context, branchId) {
-        const signatories = await this.identity.activeSignatories(context, branchId);
-        return Promise.all(signatories.map(async (signatory) => ({
-            name: signatory.name,
-            designation: signatory.designation,
-            registrationNumber: signatory.registrationNumber,
-            signature: await this.signaturesFor(context, signatory.signatureFileId),
-        })));
     }
 };
 ReportDocumentService = __decorate([

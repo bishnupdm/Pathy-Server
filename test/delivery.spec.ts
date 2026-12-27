@@ -18,6 +18,7 @@ import { ReferenceRange } from "../src/master-data/entities/reference-range.enti
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { TestParameter } from "../src/master-data/entities/test-parameter.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
+import { whatsappNumber } from "../src/reports/delivery/whatsapp-number.js";
 import { DeliveryWorkerService } from "../src/reports/delivery/delivery-worker.service.js";
 import {
   createTestingApp,
@@ -35,6 +36,7 @@ interface ChannelOffer {
   available: boolean;
   reason: string | null;
   destination: string | null;
+  byHand?: { available: boolean; reason: string | null; onPatient: boolean };
 }
 
 interface DeliveryRow {
@@ -75,6 +77,14 @@ interface ReportDetail {
 interface OrderRow {
   id: string;
   items: { id: string; testId: string | null }[];
+}
+
+/**
+ * What a PDF says, without when it was drawn. It is drawn each time it is opened,
+ * and carries that time.
+ */
+function undated(pdf: unknown): string {
+  return (pdf as Buffer).toString("latin1").replace(/\/(CreationDate|ModDate) \([^)]*\)/g, "");
 }
 
 /**
@@ -751,6 +761,101 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
     });
   });
 
+  // ------------------------------------------------- the laboratory's own WhatsApp
+
+  describe("a message sent from the laboratory's own WhatsApp", () => {
+    const prepare = async (reportId: string, t: string = token, status = 201) =>
+      request(httpServer(app))
+        .post(`/api/v1/reports/${reportId}/whatsapp-message`)
+        .set(auth(t))
+        .expect(status);
+
+    it("carries a link that opens the report, and records the sending", async () => {
+      const report = await releasedReport();
+      await consent("WHATSAPP", true);
+
+      const message = dataOf<{ delivery: DeliveryRow; phone: string; text: string }>(
+        await prepare(report.report.id),
+      );
+      expect(message.phone).toBe("919812345678");
+      expect(message.text).toContain("Dear Ramesh Kumar,");
+      expect(message.text).toContain(report.report.reportNumber);
+      expect(message.text).toContain("This link works for 7 days.");
+
+      const link = /\/api\/v1\/r\/(\S+)/.exec(message.text)?.[1] ?? "";
+      expect(message.text).toContain(`${PUBLIC_BASE_URL}/api/v1/r/${link}`);
+      await openLink(link, 200);
+
+      // Recorded once, against the released version, and never queued as well.
+      const deliveries = await deliveriesFor(report.report.id);
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0]).toMatchObject({
+        channel: "WHATSAPP",
+        status: "SENT",
+        hasLink: true,
+        reportVersionId: report.report.currentVersionId,
+      });
+      expect(await worker.drain()).toBe(0);
+      expect(PROVIDER.calls).toHaveLength(0);
+
+      // The link is in the message and nowhere else: not the history, the table
+      // or the activity log.
+      expect(JSON.stringify(deliveries)).not.toContain(link);
+      const kept = await dataSource.query<unknown[]>(
+        `SELECT to_jsonb(d) FROM "report_deliveries" d
+          UNION ALL SELECT to_jsonb(a) FROM "audit_logs" a`,
+      );
+      expect(JSON.stringify(kept)).not.toContain(link);
+    });
+
+    it("asks for what the automatic message does", async () => {
+      const report = await releasedReport();
+
+      expect(offer(await offersFor(report.report.id), "WHATSAPP").byHand).toEqual({
+        available: false,
+        reason: "This patient has not consented to WhatsApp.",
+        onPatient: true,
+      });
+      await prepare(report.report.id, token, 400);
+
+      await consent("WHATSAPP", true);
+      expect(offer(await offersFor(report.report.id), "WHATSAPP").byHand).toEqual({
+        available: true,
+        reason: null,
+        onPatient: false,
+      });
+
+      await dataSource.query(`UPDATE "patients" SET "phone" = '12345' WHERE "id" = $1`, [
+        patientId,
+      ]);
+      expect(errorOf(await prepare(report.report.id, token, 400)).message).toBe(
+        "This patient's phone number is not complete.",
+      );
+      expect(await deliveriesFor(report.report.id)).toHaveLength(0);
+    });
+
+    it("refuses an unreleased report, another laboratory and a reader", async () => {
+      const generated = await generatedReport();
+      await consent("WHATSAPP", true);
+      await prepare(generated.report.id, token, 409);
+      await prepare(generated.report.id, betaToken, 404);
+
+      const readOnly = await seedColleague(dataSource, passwords, alpha, "CLERK", ["report:read"]);
+      await prepare(generated.report.id, await login(readOnly.user.email, readOnly.password), 403);
+    });
+
+    it("reads a number however it was typed", () => {
+      for (const typed of ["9812345678", "098123 45678", "+91 98123-45678", "919812345678"]) {
+        expect(whatsappNumber(typed)).toBe("919812345678");
+      }
+      expect(whatsappNumber("+44 7700 900123")).toBe("447700900123");
+      expect(whatsappNumber("0044 7700 900123")).toBe("447700900123");
+      for (const typed of [null, "", "12345", "981234567890123"]) {
+        expect(whatsappNumber(typed)).toBeNull();
+      }
+    });
+  });
+
   // ---------------------------------------------------------------- failure
 
   describe("a failed send", () => {
@@ -878,9 +983,8 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
         .set(auth(token))
         .expect(200);
 
-      expect(Buffer.from(opened.body as Buffer).equals(Buffer.from(staff.body as Buffer))).toBe(
-        true,
-      );
+      // `toBe` on the whole file would print it.
+      expect(undated(opened.body) === undated(staff.body)).toBe(true);
     });
 
     it("keeps the document out of caches and out of search engines", async () => {
@@ -963,7 +1067,8 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
      */
     it("keeps serving the version it named after the report is amended", async () => {
       const { report } = await whatsappSent();
-      const before = Buffer.from((await openLink(PROVIDER.lastToken(), 200)).body as Buffer);
+      const opened = async () => undated((await openLink(PROVIDER.lastToken(), 200)).body);
+      const before = await opened();
 
       await request(httpServer(app))
         .post(`/api/v1/reports/${report.report.id}/amend`)
@@ -971,8 +1076,8 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
         .send({ reason: "Total protein corrected after re-run." })
         .expect(200);
 
-      const after = Buffer.from((await openLink(PROVIDER.lastToken(), 200)).body as Buffer);
-      expect(after.equals(before)).toBe(true);
+      // `toBe` on the whole file would print it.
+      expect((await opened()) === before).toBe(true);
     });
   });
 

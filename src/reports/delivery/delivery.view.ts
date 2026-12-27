@@ -41,6 +41,29 @@ export interface ChannelOfferView {
   reason: string | null;
   /** Where it would go. Null for the counter, which reaches nobody. */
   destination: string | null;
+  /**
+   * Only on `WHATSAPP`: whether somebody here can send it from the laboratory's
+   * own WhatsApp. It needs no account with Meta, so it has its own answer.
+   */
+  byHand?: {
+    available: boolean;
+    reason: string | null;
+    /** The reason is something on the patient's own record, so it is put right there. */
+    onPatient: boolean;
+  };
+}
+
+/**
+ * A message for somebody to send from the laboratory's own WhatsApp.
+ *
+ * The one answer that carries a report link. Only its digest is kept, so it
+ * cannot be asked for again: a second message is a second link.
+ */
+export interface WhatsAppMessageView {
+  delivery: DeliveryView;
+  /** Digits with the country, as WhatsApp's own links take it. */
+  phone: string;
+  text: string;
 }
 
 /** One opening of a tokenised link (docs/DATABASE.md §28.2). */

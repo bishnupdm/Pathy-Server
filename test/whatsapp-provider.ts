@@ -131,8 +131,10 @@ process.env.PUBLIC_BASE_URL = PUBLIC_BASE_URL;
 
 // Email is deliberately left unconfigured, so the suite can assert what a
 // receptionist is shown for a channel this deployment has not set up.
-delete process.env.SMTP_HOST;
-delete process.env.SMTP_FROM;
+// Emptied, not deleted: a missing one is filled in again from `.env`, and a test
+// would then have a real mail server to send through.
+process.env.SMTP_HOST = "";
+process.env.SMTP_FROM = "";
 
 // Small enough to reach both limits inside a test rather than by waiting.
 process.env.REPORT_LINK_MAX_ACCESSES = "2";

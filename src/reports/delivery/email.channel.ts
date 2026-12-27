@@ -60,7 +60,7 @@ export class EmailChannel implements DeliveryChannelSender {
       attachments: [
         {
           filename: deliverable.filename,
-          content: deliverable.pdf,
+          content: await deliverable.pdf(),
           contentType: "application/pdf",
         },
       ],

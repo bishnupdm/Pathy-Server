@@ -40,7 +40,7 @@ let EmailChannel = class EmailChannel {
             attachments: [
                 {
                     filename: deliverable.filename,
-                    content: deliverable.pdf,
+                    content: await deliverable.pdf(),
                     contentType: "application/pdf",
                 },
             ],

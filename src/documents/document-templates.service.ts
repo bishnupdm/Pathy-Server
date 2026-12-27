@@ -28,7 +28,6 @@ import { DocumentTemplateVersion } from "./entities/document-template-version.en
 import { FONT_STACKS } from "./document-types.js";
 import type { ContactGlyph } from "./curve-theme.js";
 import { DocumentTemplate } from "./entities/document-template.entity.js";
-import type { LabBranding } from "./entities/lab-branding.entity.js";
 import type { UpdateDocumentTemplateDto } from "./dto/document-template.dto.js";
 
 /**
@@ -140,15 +139,13 @@ export interface DocumentTemplateView extends Omit<
  *
  * `update`, `reset`, `setImage` and `clearImage` each write a
  * `document_template_versions` row inside the transaction that changed the
- * template. An invoice or a payment stamps the version in force when it was
- * raised, so editing a template changes what new documents look like and
- * never what an issued one looked like.
+ * template. An invoice or a payment stamps a version saying what its own branch
+ * printed when it was raised (`currentVersionId`), so editing a template changes
+ * what new documents look like and never what an issued one looked like.
  *
- * That is also why **a replaced header or footer image is never deleted**.
- * `ReportIdentityService.setLetterhead` removes the superseded letterhead
- * because nothing refers to it; here a snapshot written months ago names
- * the file id, and removing the bytes would leave a reissued bill unable to
- * draw the artwork it was issued with.
+ * That is also why **a replaced header or footer image is never deleted**: a
+ * snapshot written months ago names the file id, and removing the bytes would
+ * leave a reissued bill unable to draw the artwork it was issued with.
  */
 @Injectable()
 export class DocumentTemplatesService {
@@ -448,11 +445,18 @@ export class DocumentTemplatesService {
   }
 
   /**
-   * The version an issued document should be stamped with.
+   * The version an issued document should be stamped with: one that says what a
+   * document printed at this branch says **now**, written if there is none.
    *
-   * Resolves the template, makes sure it has a version, and returns that
-   * version's id. Called by `BillingService` inside the transaction that
-   * raises an invoice or records a payment.
+   * Never simply the latest. Branches with no design of their own share one
+   * template, and each resolves it to its own letterhead and address; and a new
+   * logo or address changes what is printed without anybody saving the template.
+   * The latest version would put one branch's letterhead on another's bill, or an
+   * address the laboratory has left.
+   *
+   * Called by `BillingService` before the transaction that raises an invoice or
+   * records a payment. Two calls racing may write the same thing twice, which
+   * changes nothing about either document.
    */
   async currentVersionId(
     context: TenantContext,
@@ -460,17 +464,24 @@ export class DocumentTemplatesService {
     documentType: DocumentType,
   ): Promise<string> {
     const template = await this.resolve(context, branchId, documentType);
-    const versions = this.repositories.for(DocumentTemplateVersion, context);
+    const snapshot = await this.snapshotOf(context, template, branchId);
 
-    const latest = await versions.findOne({
-      where: { templateId: template.id },
-      order: { versionNumber: "DESC" },
-    });
+    const held = await this.repositories
+      .for(DocumentTemplateVersion, context)
+      .createQueryBuilder("version")
+      .select("version.id")
+      .andWhere("version.templateId = :templateId", { templateId: template.id })
+      .andWhere("version.snapshot = CAST(:snapshot AS jsonb)", {
+        snapshot: JSON.stringify(snapshot),
+      })
+      .orderBy("version.versionNumber", "DESC")
+      .limit(1)
+      .getOne();
 
-    if (latest !== null) return latest.id;
+    if (held !== null) return held.id;
 
     const written = await this.dataSource.transaction((manager) =>
-      this.writeVersion(context, manager, template, null),
+      this.writeVersion(context, manager, template, null, snapshot),
     );
     return written.id;
   }
@@ -564,12 +575,13 @@ export class DocumentTemplatesService {
   async snapshotOf(
     context: TenantContext,
     template: DocumentTemplate,
-    brandingOverrides: Partial<LabBranding> = {},
+    printedAt?: string,
   ): Promise<TemplateSnapshot> {
-    // A branch override resolves against its own branch; the tenant default
-    // has no branch of its own, so it resolves against the one the caller
-    // is acting in — which is what a preview of the default should show.
-    const branchId = template.branchId ?? context.authorizedBranchIds[0];
+    // A branch override resolves against its own branch. The tenant default
+    // has none, so it takes the branch the document is for, or it would print
+    // one branch's letterhead on another's report. Only the design itself,
+    // which is for no branch, falls back to one the caller works in.
+    const branchId = template.branchId ?? printedAt ?? context.authorizedBranchIds[0];
 
     if (branchId === undefined) {
       throw new BadRequestException({
@@ -578,12 +590,7 @@ export class DocumentTemplatesService {
       });
     }
 
-    const identity = await this.branding.resolve(
-      context,
-      branchId,
-      template.theme,
-      brandingOverrides,
-    );
+    const identity = await this.branding.resolve(context, branchId, template.theme);
 
     const reachable: { kind: ContactGlyph; value: string | null }[] = [
       { kind: "PHONE", value: identity.phone },
@@ -952,6 +959,7 @@ export class DocumentTemplatesService {
     manager: EntityManager,
     template: DocumentTemplate,
     userId: string | null,
+    snapshot?: TemplateSnapshot,
   ): Promise<DocumentTemplateVersion> {
     await manager.query(
       `SELECT 1 FROM "document_templates"
@@ -970,7 +978,7 @@ export class DocumentTemplatesService {
     return versions.save({
       templateId: template.id,
       versionNumber: (latest?.versionNumber ?? 0) + 1,
-      snapshot: await this.snapshotOf(context, template),
+      snapshot: snapshot ?? (await this.snapshotOf(context, template)),
       createdBy: userId,
     });
   }

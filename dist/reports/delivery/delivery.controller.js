@@ -35,6 +35,9 @@ let ReportDeliveryController = class ReportDeliveryController {
     create(tenant, id, dto) {
         return this.deliveries.create(tenant, id, dto);
     }
+    whatsappMessage(tenant, id) {
+        return this.deliveries.whatsappMessage(tenant, id);
+    }
 };
 __decorate([
     RequirePermissions("report:read"),
@@ -65,6 +68,16 @@ __decorate([
     __metadata("design:paramtypes", [Object, String, CreateDeliveryDto]),
     __metadata("design:returntype", void 0)
 ], ReportDeliveryController.prototype, "create", null);
+__decorate([
+    RequirePermissions("report:deliver"),
+    RequiresFeature("reports"),
+    Post(":id/whatsapp-message"),
+    __param(0, CurrentTenant()),
+    __param(1, Param("id", ParseUUIDPipe)),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, String]),
+    __metadata("design:returntype", void 0)
+], ReportDeliveryController.prototype, "whatsappMessage", null);
 ReportDeliveryController = __decorate([
     Controller({ path: "reports", version: "1" }),
     __metadata("design:paramtypes", [DeliveryService,

@@ -175,13 +175,9 @@ export class BrandingService {
   /**
    * Replace a logo.
    *
-   * Stored, repointed, and the old row **kept** — unlike
-   * `ReportIdentityService.setLetterhead`, which removes the superseded
-   * letterhead. The difference is `document_template_versions`: a snapshot
-   * written months ago names the file id that was in force then, and
-   * deleting the bytes would leave a reissued bill unable to draw the mark
-   * it was issued with. A superseded logo is history here, where a
-   * superseded letterhead was not.
+   * Stored, repointed, and the old row **kept**. A design saved months ago,
+   * or a report made then, names the file that was in force, and deleting the
+   * bytes would leave it unable to draw the mark it was issued with.
    */
   async setLogo(
     context: TenantContext,

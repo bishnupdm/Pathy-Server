@@ -6,9 +6,9 @@ import { ApiErrorCode } from "../../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import type { AppEnvironment } from "../../config/configuration.js";
 import type { LinkAccessOutcome } from "../../database/entities/status.js";
-import { FilesService } from "../../files/files.service.js";
 import { ReportDelivery } from "../entities/report-delivery.entity.js";
 import { ReportLinkAccess } from "../entities/report-link-access.entity.js";
+import { ReportPdfService } from "../report-pdf.service.js";
 import { TenantRepositoryFactory } from "../../tenant/tenant-scoped.repository.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
 import type { TenantContext } from "../../tenant/types/tenant-context.js";
@@ -24,7 +24,7 @@ interface Resolved {
   tenant_id: string;
   status: string;
   token_expires_at: Date;
-  file_id: string;
+  report_version_id: string;
   report_number: string;
   version_number: number;
 }
@@ -71,7 +71,7 @@ export class ReportLinkService {
 
   constructor(
     private readonly repositories: TenantRepositoryFactory,
-    private readonly files: FilesService,
+    private readonly pdfs: ReportPdfService,
     config: ConfigService,
     private readonly dataSource: DataSource,
   ) {
@@ -81,9 +81,8 @@ export class ReportLinkService {
   /**
    * Open a report by its token.
    *
-   * Returns the stored PDF — never a fresh render, for the same reason the
-   * authenticated route does not: a released report renders identically on
-   * every later retrieval because it is not rendered again.
+   * The PDF of the version the link was made for, drawn from what that version
+   * holds, exactly as the laboratory's own copy is.
    */
   async open(
     token: string,
@@ -105,11 +104,8 @@ export class ReportLinkService {
       throw this.refuse();
     }
 
-    const context = this.contextFor(delivery);
-    const { bytes } = await this.files.read(context, delivery.file_id);
-
     return {
-      bytes,
+      bytes: await this.pdfs.ofVersion(this.contextFor(delivery), delivery.report_version_id),
       filename: `${delivery.report_number}-v${String(delivery.version_number)}.pdf`,
     };
   }
@@ -142,7 +138,7 @@ export class ReportLinkService {
    *
    * Keyed on the digest, never the token: the plaintext exists only in the
    * message the patient received. The join to `report_versions` is what
-   * makes the file this token opens the file that version was released as —
+   * makes what this token opens what that version was released as —
    * so a link minted for version 1 cannot start serving version 2.
    */
   private async resolve(token: string): Promise<Resolved | null> {
@@ -151,7 +147,7 @@ export class ReportLinkService {
     const [row] = await this.dataSource.query<Resolved[]>(
       `
         SELECT d."id", d."tenant_id", d."status", d."token_expires_at",
-               v."file_id", v."version_number", r."report_number"
+               d."report_version_id", v."version_number", r."report_number"
           FROM "report_deliveries" d
           JOIN "report_versions" v
             ON v."id" = d."report_version_id" AND v."tenant_id" = d."tenant_id"

@@ -5,6 +5,7 @@ import { JwtModule } from "@nestjs/jwt";
 import { AuthModule } from "../auth/auth.module.js";
 import { FilesModule } from "../files/files.module.js";
 import { PdfModule } from "../pdf/pdf.module.js";
+import { ReportsModule } from "../reports/reports.module.js";
 import {
   AccountAgreementsController,
   AccountDataController,
@@ -71,7 +72,7 @@ import { TicketsService } from "./tickets.service.js";
  */
 @Module({
   // Its own `JwtService`, holding no key: it only reads what a provider signed.
-  imports: [AuthModule, FilesModule, JwtModule.register({}), PdfModule],
+  imports: [AuthModule, FilesModule, JwtModule.register({}), PdfModule, ReportsModule],
   controllers: [
     SignupsController,
     PublicPlansController,

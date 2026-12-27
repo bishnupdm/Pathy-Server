@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  Inject,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -20,11 +19,9 @@ import { DeliveryService } from "./delivery/delivery.service.js";
 import { ReportVersion } from "./entities/report-version.entity.js";
 import { Report } from "./entities/report.entity.js";
 import { DocumentChromeService } from "../documents/document-chrome.service.js";
-import { pdfOptionsFor } from "../documents/document-chrome.html.js";
-import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
-import type { PdfRenderer } from "../pdf/pdf-renderer.js";
+import type { ReportContent } from "./report-content.js";
 import { ReportDocumentService } from "./report-document.service.js";
-import { ReportHtmlService } from "./report-html.service.js";
+import { ReportPdfService } from "./report-pdf.service.js";
 import { reportView } from "./report.view.js";
 import type { ReportDetailView, ReportView } from "./report.view.js";
 import type { AmendReportDto, ReportQueryDto } from "./dto/report.dto.js";
@@ -74,11 +71,10 @@ const UNACKNOWLEDGED_CRITICAL = `
  *
  * ## Generate, release, amend
  *
- * **Generate** renders what has been *verified* and stores the PDF as
- * version 1. Regenerating while that version is unreleased re-renders it in
- * place: an unreleased version is a working document, nothing outside the
- * laboratory refers to it, and the same reasoning makes a result draft
- * freely editable. The old file is removed once the new one is pointed at.
+ * **Generate** settles what has been *verified* as version 1. Regenerating
+ * while that version is unreleased replaces what it says: an unreleased
+ * version is a working document, nothing outside the laboratory refers to it,
+ * and the same reasoning makes a result draft freely editable.
  *
  * **Release** stamps the version and the report, and moves the results it
  * printed to `RELEASED` — the status `RESULT_STATUSES` reserved for this
@@ -87,29 +83,26 @@ const UNACKNOWLEDGED_CRITICAL = `
  * `critical_value_acknowledgements`.
  *
  * **Amend** is the only way past a released version, and it takes a reason.
- * It renders again, stores a new file, and writes version N+1 — leaving
- * version N and its bytes exactly as they were released. That is what makes
- * "released reports are immutable" a fact about the data rather than a rule
- * somebody remembers.
+ * It writes version N+1 from the results as they now stand and leaves version
+ * N exactly as it was released. That is what makes "released reports are
+ * immutable" a fact about the data rather than a rule somebody remembers.
  *
- * ## Why retrieval serves stored bytes
+ * ## No PDF is made here
  *
- * "A released report renders identically on every later retrieval" is a
- * completion criterion, and the only way to keep it is to not render again.
- * A version hands back the file it was generated with, so the document does
- * not depend on the results still saying what they said, the letterhead
- * still being the same image, or Chromium still laying out the same way.
+ * A version keeps what it says and how it looks (`ReportContent`), and
+ * `ReportPdfService` draws the PDF from that whenever one is wanted. A report
+ * therefore reads the same on every later retrieval, whatever has changed
+ * since, without a file being kept for it.
  */
 @Injectable()
 export class ReportLifecycleService {
   constructor(
     private readonly repositories: TenantRepositoryFactory,
     private readonly documents: ReportDocumentService,
-    private readonly html: ReportHtmlService,
+    private readonly pdfs: ReportPdfService,
     private readonly chrome: DocumentChromeService,
     private readonly files: FilesService,
     private readonly numbering: NumberingService,
-    @Inject(PDF_RENDERER) private readonly pdf: PdfRenderer,
     private readonly deliveries: DeliveryService,
     private readonly dataSource: DataSource,
   ) {}
@@ -117,9 +110,8 @@ export class ReportLifecycleService {
   /**
    * Generate the report for an order, or regenerate its unreleased version.
    *
-   * Rendering happens **before** the transaction opens. It takes a browser
-   * a second or two, and holding a row lock across it would serialise every
-   * report in the laboratory behind the slowest one.
+   * What it says is read **before** the transaction opens, so that no row lock
+   * is held while it is.
    */
   async generate(context: TenantContext, orderId: string): Promise<ReportDetailView> {
     const order = await this.order(context, orderId);
@@ -137,10 +129,10 @@ export class ReportLifecycleService {
     const version = existing?.currentVersionId ?? null;
     const nextNumber = existing === null ? 1 : (existing.currentVersion?.versionNumber ?? 1);
 
-    // Known before the document is drawn, so the first one carries it.
+    // Known before the document is settled, so the first one carries it.
     const number = existing?.reportNumber ?? this.numbering.reportNumberFor(order.orderNumber);
 
-    const pdf = await this.render(context, orderId, {
+    const content = await this.contentFor(context, orderId, {
       number,
       version: nextNumber,
       releasedAt: null,
@@ -168,17 +160,6 @@ export class ReportLifecycleService {
           status: "GENERATED" as const,
         }));
 
-      const file = await this.files.store(
-        context,
-        {
-          entityType: "REPORT",
-          entityId: report.id,
-          mimeType: "application/pdf",
-          bytes: pdf,
-        },
-        manager,
-      );
-
       const superseded =
         version === null ? null : await versions.findOne({ where: { id: version } });
 
@@ -186,7 +167,7 @@ export class ReportLifecycleService {
         const created = await versions.save({
           reportId: report.id,
           versionNumber: 1,
-          fileId: file.id,
+          content,
           generatedAt: new Date(),
           createdBy: context.userId,
           releaseReason: null,
@@ -194,16 +175,17 @@ export class ReportLifecycleService {
 
         await reports.update({ id: report.id }, { currentVersionId: created.id });
       } else {
-        // The unreleased version is a working document. Re-rendering it
-        // keeps its number — nothing outside the laboratory has seen it —
-        // and the file it pointed at is removed once nothing does.
+        // The unreleased version is a working document. Making it again
+        // keeps its number: nothing outside the laboratory has seen it.
         await versions.update(
           { id: superseded.id },
-          { fileId: file.id, generatedAt: new Date(), createdBy: context.userId },
+          { content, fileId: null, generatedAt: new Date(), createdBy: context.userId },
         );
-        // Inside the transaction that just repointed the version, or the
-        // delete sees a snapshot where it is still referenced.
-        await this.files.remove(context, superseded.fileId, manager);
+        // One made before versions held their content had a PDF. Inside the
+        // transaction, or the delete sees it still referenced.
+        if (superseded.fileId !== null) {
+          await this.files.remove(context, superseded.fileId, manager);
+        }
       }
 
       return this.detail(context, report.id, manager);
@@ -270,8 +252,7 @@ export class ReportLifecycleService {
    * Amend a released report as a new version carrying a reason.
    *
    * The phase's critical rule, in one method: nothing about version N
-   * changes — not its row, not its bytes — and version N+1 is rendered from
-   * what the results say now. It lands unreleased, so a corrected document
+   * changes, and version N+1 is made from what the results say now. It lands unreleased, so a corrected document
    * reaches the patient only when somebody releases it.
    */
   async amend(
@@ -292,7 +273,7 @@ export class ReportLifecycleService {
 
     const nextVersion = (report.currentVersion?.versionNumber ?? 1) + 1;
 
-    const pdf = await this.render(context, report.orderId, {
+    const content = await this.contentFor(context, report.orderId, {
       number: report.reportNumber,
       version: nextVersion,
       releasedAt: null,
@@ -302,21 +283,10 @@ export class ReportLifecycleService {
       const reports = this.repositories.inTransaction(Report, context, manager);
       const versions = this.repositories.inTransaction(ReportVersion, context, manager);
 
-      const file = await this.files.store(
-        context,
-        {
-          entityType: "REPORT",
-          entityId: report.id,
-          mimeType: "application/pdf",
-          bytes: pdf,
-        },
-        manager,
-      );
-
       const created = await versions.save({
         reportId: report.id,
         versionNumber: nextVersion,
-        fileId: file.id,
+        content,
         generatedAt: new Date(),
         createdBy: context.userId,
         releaseReason: dto.reason,
@@ -430,10 +400,8 @@ export class ReportLifecycleService {
   }
 
   /**
-   * The stored PDF of one version.
-   *
-   * The bytes as generated, never re-rendered — which is what makes a
-   * released report reproducible years later.
+   * The PDF of one version, and never of any other: what the laboratory
+   * opens is what the patient was sent.
    */
   async versionPdf(
     context: TenantContext,
@@ -452,25 +420,23 @@ export class ReportLifecycleService {
       });
     }
 
-    const { bytes } = await this.files.read(context, version.fileId);
-
-    return { bytes, report, version };
+    return { bytes: await this.pdfs.ofVersion(context, version.id), report, version };
   }
 
   // ------------------------------------------------------------- internals
 
   /**
-   * Render the document for a report.
+   * What a report says and how it looks, at this moment.
    *
    * `verifiedOnly` — the phase's first rule. A report says what the
    * laboratory has signed off, and nothing else.
    */
-  private async render(
+  private async contentFor(
     context: TenantContext,
     orderId: string,
     identity: { number: string | null; version: number; releasedAt: Date | null },
-  ): Promise<Buffer> {
-    const document = await this.documents.forOrder(context, orderId, {
+  ): Promise<ReportContent> {
+    const document = await this.documents.assemble(context, orderId, {
       // No watermark: this *is* the report. Phase 12.1's preview is the one
       // that has to say it is not.
       watermark: null,
@@ -490,15 +456,14 @@ export class ReportLifecycleService {
       });
     }
 
-    // The template in force now. A **generated** version is rendered under
-    // it and the bytes are stored (`report_versions.file_id` is NOT NULL),
-    // so a later template change cannot reach a document already issued —
-    // which is why a report carries no `template_version_id` the way an
-    // invoice does. Its stamp is its PDF.
+    // The design in force now, whole. Not the `template_version_id` an invoice
+    // carries: changing the laboratory's logo, address or colours makes no new
+    // version of a design, so a report naming one could print older letterhead
+    // than the preview somebody approved.
     const order = await this.order(context, orderId);
-    const chrome = await this.chrome.forBranch(context, order.branchId, "REPORT");
+    const chrome = await this.chrome.snapshotFor(context, order.branchId, "REPORT");
 
-    return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));
+    return { document, chrome };
   }
 
   private async order(context: TenantContext, orderId: string): Promise<Order> {

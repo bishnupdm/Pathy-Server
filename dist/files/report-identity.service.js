@@ -62,22 +62,16 @@ let ReportIdentityService = class ReportIdentityService {
             mimeType: upload.mimeType,
             bytes: upload.bytes,
         });
-        const previous = branch.letterheadFileId;
         await this.repositories
             .for(Branch, context)
             .update({ id: branch.id }, { letterheadFileId: stored.id });
-        if (previous !== null)
-            await this.files.remove(context, previous);
         return this.find(context, branchId);
     }
     async clearLetterhead(context, branchId) {
         const branch = await this.branch(context, branchId);
-        if (branch.letterheadFileId !== null) {
-            await this.repositories
-                .for(Branch, context)
-                .update({ id: branch.id }, { letterheadFileId: null });
-            await this.files.remove(context, branch.letterheadFileId);
-        }
+        await this.repositories
+            .for(Branch, context)
+            .update({ id: branch.id }, { letterheadFileId: null });
         return this.find(context, branchId);
     }
     async addSignatory(context, branchId, dto) {
@@ -140,12 +134,9 @@ let ReportIdentityService = class ReportIdentityService {
             mimeType: upload.mimeType,
             bytes: upload.bytes,
         });
-        const previous = signatory.signatureFileId;
         await this.repositories
             .for(ReportSignatory, context)
             .update({ id: signatory.id }, { signatureFileId: stored.id });
-        if (previous !== null)
-            await this.files.remove(context, previous);
         return this.signatory(context, branchId, signatoryId);
     }
     async activeSignatories(context, branchId) {

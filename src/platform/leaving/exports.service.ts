@@ -11,6 +11,8 @@ import type { QueryRunner } from "typeorm";
 
 import { ApiErrorCode } from "../../common/http/api-error-code.js";
 import { FilesService } from "../../files/files.service.js";
+import { ReportPdfService } from "../../reports/report-pdf.service.js";
+import { systemContext } from "../../tenant/types/tenant-context.js";
 import { PlatformEmailsService } from "../billing/platform-emails.service.js";
 import { PlatformLogService } from "../platform-log.service.js";
 import type { Actor } from "../platform-log.service.js";
@@ -22,14 +24,30 @@ export interface FileMonth {
   /** "2026-12". */
   month: string;
   files: number;
-  bytes: string;
 }
 
 const TICKET_MINUTES = 5;
 /** Each holds a database connection for as long as somebody's line takes. */
 const AT_ONCE = 2;
 const ROWS = 500;
-const MONTH = `to_char(f."created_at" AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')`;
+const monthOf = (time: string) => `to_char(${time} AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM')`;
+
+const REPORT_NAME = `'reports/' || r."report_number" || ' version ' || v."version_number"`;
+
+/** A laboratory's files: the ones it stored, and the reports, drawn as they are read. */
+const FILES = `
+  SELECT ${monthOf(`f."created_at"`)} AS "month", f."created_at" AS "at",
+         f."storage_provider" AS "provider", f."storage_key" AS "key",
+         f."id",
+         CASE WHEN v."id" IS NULL THEN 'pictures/' || f."id" ELSE ${REPORT_NAME} END AS "name"
+    FROM "files" f
+    LEFT JOIN "report_versions" v ON v."file_id" = f."id" AND v."tenant_id" = f."tenant_id"
+    LEFT JOIN "reports" r ON r."id" = v."report_id"
+   WHERE f."tenant_id" = $1
+  UNION ALL
+  SELECT ${monthOf(`v."generated_at"`)}, v."generated_at", NULL, NULL, v."id", ${REPORT_NAME}
+    FROM "report_versions" v JOIN "reports" r ON r."id" = v."report_id"
+   WHERE v."tenant_id" = $1 AND v."file_id" IS NULL`;
 
 interface Sheet {
   /** What each column is called, and the SQL for it. */
@@ -133,15 +151,16 @@ export class ExportsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly files: FilesService,
+    private readonly reports: ReportPdfService,
     private readonly emails: PlatformEmailsService,
     private readonly log: PlatformLogService,
   ) {}
 
-  /** Files are downloaded a month at a time: a year of reports is large. */
+  /** Files are downloaded a month at a time: a year of reports is long to draw. */
   months(tenantId: string): Promise<FileMonth[]> {
     return this.dataSource.query<FileMonth[]>(
-      `SELECT ${MONTH} AS "month", count(*)::int AS "files", sum(f."size")::text AS "bytes"
-         FROM "files" f WHERE f."tenant_id" = $1 GROUP BY 1 ORDER BY 1 DESC`,
+      `SELECT "month", count(*)::int AS "files" FROM (${FILES}) "each"
+        GROUP BY 1 ORDER BY 1 DESC`,
       [tenantId],
     );
   }
@@ -274,25 +293,25 @@ export class ExportsService {
   }
 
   private async *month(tenantId: string, month: string): AsyncGenerator<ZipEntry> {
-    const files = await this.dataSource.query<{ id: string; key: string; name: string }[]>(
-      `SELECT f."id", f."storage_key" AS "key",
-              coalesce('reports/' || r."report_number" || ' version ' || v."version_number",
-                       'pictures/' || f."id") AS "name"
-         FROM "files" f
-         LEFT JOIN "report_versions" v ON v."file_id" = f."id" AND v."tenant_id" = f."tenant_id"
-         LEFT JOIN "reports" r ON r."id" = v."report_id"
-        WHERE f."tenant_id" = $1 AND ${MONTH} = $2 ORDER BY f."created_at"`,
+    const files = await this.dataSource.query<
+      { id: string; provider: string | null; key: string | null; name: string }[]
+    >(
+      `SELECT "id", "provider", "key", "name" FROM (${FILES}) "each" WHERE "month" = $2 ORDER BY "at"`,
       [tenantId, month],
     );
+    const context = systemContext(tenantId);
     const lost: string[] = [];
-    for (const { key, name } of files) {
-      const bytes = await this.files.bytes(key);
-      const file = `${name}${/\.\w+$/.exec(key)?.[0] ?? ""}`;
+    for (const { id, provider, key, name } of files) {
+      const stored = provider !== null && key !== null;
+      const file = `${name}${stored ? (/\.\w+$/.exec(key)?.[0] ?? "") : ".pdf"}`;
+      const bytes = stored
+        ? await this.files.bytes(provider, key)
+        : await this.reports.ofVersion(context, id).catch(() => null);
       if (bytes === null) lost.push(file);
       else yield { name: file, data: only(bytes) };
     }
     if (lost.length > 0) {
-      const words = "These were recorded, and their contents are missing from our store:";
+      const words = "These are recorded, and could not be read or made just now:";
       yield { name: "MISSING.txt", data: only([words, "", ...lost, ""].join("\n")) };
     }
   }

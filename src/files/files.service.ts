@@ -10,7 +10,7 @@ import { StoredFile } from "./entities/file.entity.js";
 import type { FileEntityType } from "./entities/file.entity.js";
 import { A4_ASPECT, A4_ASPECT_TOLERANCE } from "../documents/document-types.js";
 import { probeImage } from "./image-probe.js";
-import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
+import { STORAGE_PROVIDER, STORAGE_PROVIDERS } from "./storage/storage-provider.js";
 import type { StorageProvider } from "./storage/storage-provider.js";
 
 /**
@@ -81,6 +81,7 @@ export class FilesService {
   constructor(
     private readonly repositories: TenantRepositoryFactory,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
+    @Inject(STORAGE_PROVIDERS) private readonly providers: readonly StorageProvider[],
   ) {}
 
   /**
@@ -144,7 +145,7 @@ export class FilesService {
     const file = await this.repositories.for(StoredFile, context).findByIdOrFail(fileId);
 
     try {
-      return { file, bytes: await this.storage.get(file.storageKey) };
+      return { file, bytes: await this.holding(file.storageProvider).get(file.storageKey) };
     } catch {
       // The row says the object exists and it does not. That is a broken
       // store rather than a missing record, and saying so is more use than
@@ -189,7 +190,7 @@ export class FilesService {
     // trips over. A row deleted while the object remains leaves an orphan;
     // an object deleted while the row remains leaves a broken reference.
     await files.delete({ id: file.id });
-    await this.storage.remove(file.storageKey);
+    await this.holding(file.storageProvider).remove(file.storageKey);
   }
 
   /**
@@ -303,16 +304,25 @@ export class FilesService {
   }
 
   /**
-   * The bytes at a key already read from `files` by whoever owns the row: an
+   * The bytes of a row already read from `files` by whoever owns it: an
    * export, which reads a whole laboratory. Null when the store has lost them.
    */
-  async bytes(storageKey: string): Promise<Buffer | null> {
-    return this.storage.get(storageKey).catch(() => null);
+  async bytes(provider: string, storageKey: string): Promise<Buffer | null> {
+    return this.holding(provider)
+      .get(storageKey)
+      .catch(() => null);
   }
 
   /** Every file of a laboratory whose rows have been erased. */
   async removeLaboratory(tenantId: string): Promise<void> {
-    await this.storage.removeAll(`tenant/${tenantId}`);
+    // From all of them: its older files may be where a setting no longer points.
+    for (const provider of this.providers) await provider.removeAll(`tenant/${tenantId}`);
+  }
+
+  private holding(name: string): StorageProvider {
+    const provider = this.providers.find((each) => each.name === name);
+    if (provider === undefined) throw new Error(`This build has no file store called ${name}.`);
+    return provider;
   }
 
   private keyFor(context: TenantContext, file: StorableFile, fileId: string): string {

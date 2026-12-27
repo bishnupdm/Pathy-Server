@@ -7,10 +7,7 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-var __param = (this && this.__param) || function (paramIndex, decorator) {
-    return function (target, key) { decorator(target, key, paramIndex); }
-};
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, } from "@nestjs/common";
 import { DataSource, In } from "typeorm";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
@@ -22,10 +19,8 @@ import { DeliveryService } from "./delivery/delivery.service.js";
 import { ReportVersion } from "./entities/report-version.entity.js";
 import { Report } from "./entities/report.entity.js";
 import { DocumentChromeService } from "../documents/document-chrome.service.js";
-import { pdfOptionsFor } from "../documents/document-chrome.html.js";
-import { PDF_RENDERER } from "../pdf/pdf-renderer.js";
 import { ReportDocumentService } from "./report-document.service.js";
-import { ReportHtmlService } from "./report-html.service.js";
+import { ReportPdfService } from "./report-pdf.service.js";
 import { reportView } from "./report.view.js";
 const AWAITING_RELEASE = ["GENERATED", "AMENDED"];
 const UNACKNOWLEDGED_CRITICAL = `
@@ -49,21 +44,19 @@ const UNACKNOWLEDGED_CRITICAL = `
 let ReportLifecycleService = class ReportLifecycleService {
     repositories;
     documents;
-    html;
+    pdfs;
     chrome;
     files;
     numbering;
-    pdf;
     deliveries;
     dataSource;
-    constructor(repositories, documents, html, chrome, files, numbering, pdf, deliveries, dataSource) {
+    constructor(repositories, documents, pdfs, chrome, files, numbering, deliveries, dataSource) {
         this.repositories = repositories;
         this.documents = documents;
-        this.html = html;
+        this.pdfs = pdfs;
         this.chrome = chrome;
         this.files = files;
         this.numbering = numbering;
-        this.pdf = pdf;
         this.deliveries = deliveries;
         this.dataSource = dataSource;
     }
@@ -80,7 +73,7 @@ let ReportLifecycleService = class ReportLifecycleService {
         const version = existing?.currentVersionId ?? null;
         const nextNumber = existing === null ? 1 : (existing.currentVersion?.versionNumber ?? 1);
         const number = existing?.reportNumber ?? this.numbering.reportNumberFor(order.orderNumber);
-        const pdf = await this.render(context, orderId, {
+        const content = await this.contentFor(context, orderId, {
             number,
             version: nextNumber,
             releasedAt: null,
@@ -97,18 +90,12 @@ let ReportLifecycleService = class ReportLifecycleService {
                         (await this.numbering.next(manager, NumberScope.REPORT, context.tenantId, order.branchId)),
                     status: "GENERATED",
                 }));
-            const file = await this.files.store(context, {
-                entityType: "REPORT",
-                entityId: report.id,
-                mimeType: "application/pdf",
-                bytes: pdf,
-            }, manager);
             const superseded = version === null ? null : await versions.findOne({ where: { id: version } });
             if (superseded === null) {
                 const created = await versions.save({
                     reportId: report.id,
                     versionNumber: 1,
-                    fileId: file.id,
+                    content,
                     generatedAt: new Date(),
                     createdBy: context.userId,
                     releaseReason: null,
@@ -116,8 +103,10 @@ let ReportLifecycleService = class ReportLifecycleService {
                 await reports.update({ id: report.id }, { currentVersionId: created.id });
             }
             else {
-                await versions.update({ id: superseded.id }, { fileId: file.id, generatedAt: new Date(), createdBy: context.userId });
-                await this.files.remove(context, superseded.fileId, manager);
+                await versions.update({ id: superseded.id }, { content, fileId: null, generatedAt: new Date(), createdBy: context.userId });
+                if (superseded.fileId !== null) {
+                    await this.files.remove(context, superseded.fileId, manager);
+                }
             }
             return this.detail(context, report.id, manager);
         });
@@ -165,7 +154,7 @@ let ReportLifecycleService = class ReportLifecycleService {
             });
         }
         const nextVersion = (report.currentVersion?.versionNumber ?? 1) + 1;
-        const pdf = await this.render(context, report.orderId, {
+        const content = await this.contentFor(context, report.orderId, {
             number: report.reportNumber,
             version: nextVersion,
             releasedAt: null,
@@ -173,16 +162,10 @@ let ReportLifecycleService = class ReportLifecycleService {
         return this.dataSource.transaction(async (manager) => {
             const reports = this.repositories.inTransaction(Report, context, manager);
             const versions = this.repositories.inTransaction(ReportVersion, context, manager);
-            const file = await this.files.store(context, {
-                entityType: "REPORT",
-                entityId: report.id,
-                mimeType: "application/pdf",
-                bytes: pdf,
-            }, manager);
             const created = await versions.save({
                 reportId: report.id,
                 versionNumber: nextVersion,
-                fileId: file.id,
+                content,
                 generatedAt: new Date(),
                 createdBy: context.userId,
                 releaseReason: dto.reason,
@@ -259,11 +242,10 @@ let ReportLifecycleService = class ReportLifecycleService {
                 message: "That version belongs to a different report.",
             });
         }
-        const { bytes } = await this.files.read(context, version.fileId);
-        return { bytes, report, version };
+        return { bytes: await this.pdfs.ofVersion(context, version.id), report, version };
     }
-    async render(context, orderId, identity) {
-        const document = await this.documents.forOrder(context, orderId, {
+    async contentFor(context, orderId, identity) {
+        const document = await this.documents.assemble(context, orderId, {
             watermark: null,
             verifiedOnly: true,
             report: identity.number === null
@@ -278,8 +260,8 @@ let ReportLifecycleService = class ReportLifecycleService {
             });
         }
         const order = await this.order(context, orderId);
-        const chrome = await this.chrome.forBranch(context, order.branchId, "REPORT");
-        return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));
+        const chrome = await this.chrome.snapshotFor(context, order.branchId, "REPORT");
+        return { document, chrome };
     }
     async order(context, orderId) {
         const order = await this.repositories.for(Order, context).findByIdOrFail(orderId);
@@ -337,13 +319,13 @@ let ReportLifecycleService = class ReportLifecycleService {
 };
 ReportLifecycleService = __decorate([
     Injectable(),
-    __param(6, Inject(PDF_RENDERER)),
     __metadata("design:paramtypes", [TenantRepositoryFactory,
         ReportDocumentService,
-        ReportHtmlService,
+        ReportPdfService,
         DocumentChromeService,
         FilesService,
-        NumberingService, Object, DeliveryService,
+        NumberingService,
+        DeliveryService,
         DataSource])
 ], ReportLifecycleService);
 export { ReportLifecycleService };

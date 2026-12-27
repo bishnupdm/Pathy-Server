@@ -27,6 +27,7 @@ import { ErrorListService } from "../common/alerts/error-list.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
+import { DeliveryWorkerService } from "../reports/delivery/delivery-worker.service.js";
 import { AGREEMENT_KINDS, AgreementsService } from "./agreements.service.js";
 import { ChargesService } from "./billing/charges.service.js";
 import { ForgedMessageError, PAYMENT_PROVIDER } from "./billing/payment-provider.js";
@@ -152,6 +153,7 @@ export class JobsController {
 
   constructor(
     private readonly worker: PlatformWorkerService,
+    private readonly deliveries: DeliveryWorkerService,
     config: ConfigService,
   ) {
     this.secret = Buffer.from(
@@ -166,6 +168,8 @@ export class JobsController {
     if (!set || given.length !== this.secret.length || !timingSafeEqual(given, this.secret)) {
       throw notHere();
     }
+    // Reports waiting to be emailed, where nothing stays running to send them.
+    await this.deliveries.drain();
     return this.worker.runAll();
   }
 }

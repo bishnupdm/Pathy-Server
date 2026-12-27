@@ -27,6 +27,7 @@ import type {
   ReportSpecimen,
   ReportTimeline,
 } from "./report-document.js";
+import type { StoredReportDocument } from "./report-content.js";
 
 /** Statuses a document prints. A draft is working state nobody has stated. */
 const STATED = ["SUBMITTED", "UNDER_VERIFICATION", "VERIFIED", "RELEASED"];
@@ -79,11 +80,46 @@ export class ReportDocumentService {
     private readonly dataSource: DataSource,
   ) {}
 
+  /** The document as it stands now, ready to draw. */
   async forOrder(
     context: TenantContext,
     orderId: string,
     options: DocumentOptions,
   ): Promise<ReportDocument> {
+    return this.inline(context, await this.assemble(context, orderId, options));
+  }
+
+  /**
+   * The pictures themselves in place of their file ids.
+   *
+   * A signature whose picture cannot be read stops the document. A report that
+   * went out without the signature it was released with would look unsigned.
+   */
+  async inline(context: TenantContext, stored: StoredReportDocument): Promise<ReportDocument> {
+    const {
+      branch: { letterheadFileId, ...branch },
+      ...document
+    } = stored;
+
+    const [letterhead, signatories] = await Promise.all([
+      this.picture(context, letterheadFileId),
+      Promise.all(
+        stored.signatories.map(async ({ signatureFileId, ...signatory }) => ({
+          ...signatory,
+          signature: await this.picture(context, signatureFileId),
+        })),
+      ),
+    ]);
+
+    return { ...document, branch: { ...branch, letterhead }, signatories };
+  }
+
+  /** The same, with each picture named by its file: what a version keeps. */
+  async assemble(
+    context: TenantContext,
+    orderId: string,
+    options: DocumentOptions,
+  ): Promise<StoredReportDocument> {
     const order = await this.repositories
       .for(Order, context)
       .findByIdOrFail(orderId, { relations: { patient: true } });
@@ -107,13 +143,10 @@ export class ReportDocumentService {
       .filter((item) => item.testId !== null && item.status !== "CANCELLED")
       .sort((left, right) => (left.test?.name ?? "").localeCompare(right.test?.name ?? ""));
 
-    const [sections, awaiting, signatories, letterhead] = await Promise.all([
+    const [sections, awaiting, signatories] = await Promise.all([
       this.sectionsFor(context, live, order, options.verifiedOnly === true),
       this.awaitingFor(context, live),
-      this.signatoriesFor(context, order.branchId),
-      branch.letterheadFileId === null
-        ? Promise.resolve(null)
-        : this.files.dataUri(context, branch.letterheadFileId),
+      this.identity.activeSignatories(context, order.branchId),
     ]);
 
     // One instant for the whole document: the stamp at the head and the
@@ -130,7 +163,7 @@ export class ReportDocumentService {
         phone: branch.phone,
         email: branch.email,
         accreditationNumber: branch.accreditationNumber,
-        letterhead,
+        letterheadFileId: branch.letterheadFileId,
         footer: branch.reportFooter,
       },
       patient: {
@@ -150,7 +183,12 @@ export class ReportDocumentService {
       sections,
       awaiting,
       timeline: timelineOf(order, sections, options.report ?? null, generatedAt),
-      signatories,
+      signatories: signatories.map((signatory) => ({
+        name: signatory.name,
+        designation: signatory.designation,
+        registrationNumber: signatory.registrationNumber,
+        signatureFileId: signatory.signatureFileId,
+      })),
       generatedAt,
       watermark: options.watermark,
     };
@@ -640,24 +678,8 @@ export class ReportDocumentService {
     return specimens;
   }
 
-  private async signaturesFor(
-    context: TenantContext,
-    fileId: string | null,
-  ): Promise<string | null> {
+  private async picture(context: TenantContext, fileId: string | null): Promise<string | null> {
     return fileId === null ? null : this.files.dataUri(context, fileId);
-  }
-
-  private async signatoriesFor(context: TenantContext, branchId: string) {
-    const signatories = await this.identity.activeSignatories(context, branchId);
-
-    return Promise.all(
-      signatories.map(async (signatory) => ({
-        name: signatory.name,
-        designation: signatory.designation,
-        registrationNumber: signatory.registrationNumber,
-        signature: await this.signaturesFor(context, signatory.signatureFileId),
-      })),
-    );
   }
 }
 
@@ -692,10 +714,10 @@ function timelineOf(
     registeredAt: order.createdAt,
     collectedAt: earliest(collected),
     receivedAt: latest(received),
-    // When this document was produced. Not `report.releasedAt`: a version
-    // owns its PDF and release never re-renders it (Phase 12.2), so the
-    // release time does not exist yet when these bytes are written and
-    // every issued report would print an em dash here.
+    // When this document was produced. Not `report.releasedAt`: a version is
+    // settled when it is made and release does not touch it (Phase 12.2), so
+    // the release time does not exist yet and every issued report would print
+    // an em dash here.
     reportedAt: report === null ? null : generatedAt,
   };
 }

@@ -126,7 +126,6 @@ __decorate([
 __decorate([
     RequirePermissions("report:generate"),
     RequiresFeature("reports"),
-    RequestCost(HEAVY),
     Post(":id/amend"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),
@@ -138,6 +137,7 @@ __decorate([
 ], ReportLifecycleController.prototype, "amend", null);
 __decorate([
     RequirePermissions("report:read"),
+    RequestCost(HEAVY),
     Get(":id/versions/:versionId/pdf"),
     __param(0, CurrentTenant()),
     __param(1, Param("id", ParseUUIDPipe)),
@@ -176,7 +176,6 @@ __decorate([
 __decorate([
     RequirePermissions("report:generate"),
     RequiresFeature("reports"),
-    RequestCost(HEAVY),
     Post(":id/report"),
     HttpCode(HttpStatus.OK),
     __param(0, CurrentTenant()),

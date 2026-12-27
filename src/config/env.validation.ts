@@ -16,13 +16,13 @@ export type NodeEnvironment = "development" | "test" | "production";
 /**
  * Storage backends this build knows how to talk to.
  *
- * One value today. It is a named set rather than a free string so that a
- * typo in a deployment's environment fails at boot with a list of what is
- * valid, instead of at the moment somebody uploads a letterhead.
+ * A named set rather than a free string, so that a typo in a deployment's
+ * environment fails at boot with a list of what is valid, instead of at the
+ * moment somebody uploads a letterhead.
  */
-export type StorageProviderName = "LOCAL_DISK";
+export type StorageProviderName = "DATABASE" | "LOCAL_DISK";
 
-const STORAGE_PROVIDERS: readonly StorageProviderName[] = ["LOCAL_DISK"];
+const STORAGE_PROVIDERS: readonly StorageProviderName[] = ["DATABASE", "LOCAL_DISK"];
 
 /** Nest log levels, ordered most severe first. */
 export type LogLevel = "error" | "warn" | "log" | "debug" | "verbose";
@@ -213,11 +213,9 @@ export interface AppEnvironment {
     readonly requireResultVerification: boolean;
   };
   /**
-   * Where uploaded and generated files live (docs/PHASES.md Phase 12.1).
-   *
-   * The provider is named in configuration rather than chosen in code, so
-   * moving a deployment from local disk to object storage is a setting and
-   * a new `StorageProvider`, not a change to anything that stores a file.
+   * Where uploaded logos, letterheads and signatures go
+   * (docs/PHASES.md Phase 12.1). One already stored is read from wherever its
+   * own row says, so changing this moves nothing and loses nothing.
    */
   readonly storage: {
     readonly provider: StorageProviderName;
@@ -234,6 +232,8 @@ export interface AppEnvironment {
    */
   readonly reports: {
     readonly chromiumPath: string;
+    /** On Vercel, which has no browser: one small enough to bring along. */
+    readonly bringsChromium: boolean;
     readonly renderTimeoutMs: number;
   };
   /**
@@ -442,13 +442,13 @@ function readOrigins(source: NodeJS.ProcessEnv, key: string, issues: string[]): 
 
 function readStorageProvider(source: NodeJS.ProcessEnv, issues: string[]): StorageProviderName {
   const raw = source.FILE_STORAGE_PROVIDER?.trim().toUpperCase();
-  if (!raw) return "LOCAL_DISK";
+  if (!raw) return "DATABASE";
 
   if (!STORAGE_PROVIDERS.includes(raw as StorageProviderName)) {
     issues.push(
       `FILE_STORAGE_PROVIDER must be one of ${STORAGE_PROVIDERS.join(", ")}, received "${raw}"`,
     );
-    return "LOCAL_DISK";
+    return "DATABASE";
   }
   return raw as StorageProviderName;
 }
@@ -826,6 +826,8 @@ export function validateEnvironment(source: NodeJS.ProcessEnv = process.env): Ap
     },
     reports: {
       chromiumPath: source.PDF_CHROMIUM_PATH?.trim() ?? "",
+      // Vercel sets this itself, in every function.
+      bringsChromium: Boolean(source.VERCEL) && !source.PDF_CHROMIUM_PATH?.trim(),
       // Generous: a twenty-page report with an embedded letterhead is still
       // seconds, and a timeout that fires on a slow machine turns a report
       // into an error the laboratory cannot explain.

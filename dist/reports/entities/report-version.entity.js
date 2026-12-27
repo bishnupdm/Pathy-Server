@@ -17,6 +17,7 @@ let ReportVersion = class ReportVersion {
     reportId;
     report;
     versionNumber;
+    content;
     fileId;
     file;
     generatedAt;
@@ -51,13 +52,17 @@ __decorate([
     __metadata("design:type", Number)
 ], ReportVersion.prototype, "versionNumber", void 0);
 __decorate([
-    Column({ name: "file_id", type: "uuid" }),
-    __metadata("design:type", String)
+    Column({ name: "content", type: "jsonb", nullable: true, select: false }),
+    __metadata("design:type", Object)
+], ReportVersion.prototype, "content", void 0);
+__decorate([
+    Column({ name: "file_id", type: "uuid", nullable: true }),
+    __metadata("design:type", Object)
 ], ReportVersion.prototype, "fileId", void 0);
 __decorate([
-    ManyToOne(() => StoredFile, { onDelete: "RESTRICT", nullable: false }),
+    ManyToOne(() => StoredFile, { onDelete: "RESTRICT", nullable: true }),
     JoinColumn({ name: "file_id" }),
-    __metadata("design:type", StoredFile)
+    __metadata("design:type", Object)
 ], ReportVersion.prototype, "file", void 0);
 __decorate([
     Column({ name: "generated_at", type: "timestamptz" }),

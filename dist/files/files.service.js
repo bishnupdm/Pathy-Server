@@ -17,7 +17,7 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { StoredFile } from "./entities/file.entity.js";
 import { A4_ASPECT, A4_ASPECT_TOLERANCE } from "../documents/document-types.js";
 import { probeImage } from "./image-probe.js";
-import { STORAGE_PROVIDER } from "./storage/storage-provider.js";
+import { STORAGE_PROVIDER, STORAGE_PROVIDERS } from "./storage/storage-provider.js";
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"];
 export const MIN_IMAGE_EDGE = 64;
 export const MAX_IMAGE_EDGE = 6000;
@@ -30,9 +30,11 @@ const EXTENSIONS = {
 let FilesService = class FilesService {
     repositories;
     storage;
-    constructor(repositories, storage) {
+    providers;
+    constructor(repositories, storage, providers) {
         this.repositories = repositories;
         this.storage = storage;
+        this.providers = providers;
     }
     async store(context, file, manager) {
         if (file.bytes.length === 0) {
@@ -67,7 +69,7 @@ let FilesService = class FilesService {
     async read(context, fileId) {
         const file = await this.repositories.for(StoredFile, context).findByIdOrFail(fileId);
         try {
-            return { file, bytes: await this.storage.get(file.storageKey) };
+            return { file, bytes: await this.holding(file.storageProvider).get(file.storageKey) };
         }
         catch {
             throw new NotFoundException({
@@ -86,7 +88,7 @@ let FilesService = class FilesService {
             : this.repositories.for(StoredFile, context);
         const file = await files.findByIdOrFail(fileId);
         await files.delete({ id: file.id });
-        await this.storage.remove(file.storageKey);
+        await this.holding(file.storageProvider).remove(file.storageKey);
     }
     assertImage(mimeType) {
         if (IMAGE_MIME_TYPES.includes(mimeType))
@@ -145,11 +147,20 @@ let FilesService = class FilesService {
         }
         return probed;
     }
-    async bytes(storageKey) {
-        return this.storage.get(storageKey).catch(() => null);
+    async bytes(provider, storageKey) {
+        return this.holding(provider)
+            .get(storageKey)
+            .catch(() => null);
     }
     async removeLaboratory(tenantId) {
-        await this.storage.removeAll(`tenant/${tenantId}`);
+        for (const provider of this.providers)
+            await provider.removeAll(`tenant/${tenantId}`);
+    }
+    holding(name) {
+        const provider = this.providers.find((each) => each.name === name);
+        if (provider === undefined)
+            throw new Error(`This build has no file store called ${name}.`);
+        return provider;
     }
     keyFor(context, file, fileId) {
         const kind = file.entityType.toLowerCase();
@@ -160,7 +171,8 @@ let FilesService = class FilesService {
 FilesService = __decorate([
     Injectable(),
     __param(1, Inject(STORAGE_PROVIDER)),
-    __metadata("design:paramtypes", [TenantRepositoryFactory, Object])
+    __param(2, Inject(STORAGE_PROVIDERS)),
+    __metadata("design:paramtypes", [TenantRepositoryFactory, Object, Array])
 ], FilesService);
 export { FilesService };
 //# sourceMappingURL=files.service.js.map

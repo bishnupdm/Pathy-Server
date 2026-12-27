@@ -17,8 +17,8 @@ import { DataSource } from "typeorm";
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import { ErrorListService } from "../../common/alerts/error-list.service.js";
 import { FeaturesService } from "../../common/features/features.service.js";
-import { FilesService } from "../../files/files.service.js";
 import { systemContext } from "../../tenant/types/tenant-context.js";
+import { ReportPdfService } from "../report-pdf.service.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery-channel.js";
 import { digest, mintToken } from "./delivery.service.js";
 const BATCH_SIZE = 10;
@@ -49,7 +49,7 @@ const CLAIM = `
 `;
 let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerService {
     senders;
-    files;
+    pdfs;
     dataSource;
     features;
     errors;
@@ -57,9 +57,9 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
     config;
     timer = null;
     running = false;
-    constructor(senders, files, config, dataSource, features, errors) {
+    constructor(senders, pdfs, config, dataSource, features, errors) {
         this.senders = senders;
-        this.files = files;
+        this.pdfs = pdfs;
         this.dataSource = dataSource;
         this.features = features;
         this.errors = errors;
@@ -128,13 +128,12 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
                     delivery.tenant_id,
                 ]);
             }
-            const { bytes } = await this.files.read(context, assembled.fileId);
             await sender.send({
                 destination: delivery.destination,
                 patientName: assembled.patientName,
                 reportNumber: assembled.reportNumber,
                 laboratoryName: assembled.laboratoryName,
-                pdf: bytes,
+                pdf: () => this.pdfs.ofVersion(context, delivery.report_version_id),
                 filename: `${assembled.reportNumber}-v${String(assembled.versionNumber)}.pdf`,
                 link: token === null ? null : `${this.config.publicBaseUrl}/api/v1/r/${token}`,
             });
@@ -171,7 +170,7 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
         const [row] = await this.dataSource.query(`
         SELECT p."first_name", p."last_name", r."report_number",
                b."legal_name", b."name" AS branch_name,
-               v."file_id", v."version_number"
+               v."version_number"
           FROM "reports" r
           JOIN "patients" p ON p."id" = r."patient_id" AND p."tenant_id" = r."tenant_id"
           JOIN "branches" b ON b."id" = r."branch_id" AND b."tenant_id" = r."tenant_id"
@@ -186,7 +185,6 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
             patientName: [row.first_name, row.last_name].filter(Boolean).join(" "),
             reportNumber: row.report_number,
             laboratoryName: row.legal_name ?? row.branch_name,
-            fileId: row.file_id,
             versionNumber: row.version_number,
         };
     }
@@ -201,7 +199,7 @@ let DeliveryWorkerService = DeliveryWorkerService_1 = class DeliveryWorkerServic
 DeliveryWorkerService = DeliveryWorkerService_1 = __decorate([
     Injectable(),
     __param(0, Inject(DELIVERY_CHANNELS_TOKEN)),
-    __metadata("design:paramtypes", [Array, FilesService,
+    __metadata("design:paramtypes", [Array, ReportPdfService,
         ConfigService,
         DataSource,
         FeaturesService,

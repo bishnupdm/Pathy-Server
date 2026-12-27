@@ -7,6 +7,8 @@ import { DataSource } from "typeorm";
 import request from "supertest";
 import cookieParser from "cookie-parser";
 
+import { BranchMembership } from "../src/branch/entities/branch-membership.entity.js";
+import { Branch } from "../src/branch/entities/branch.entity.js";
 import { PasswordService } from "../src/auth/password.service.js";
 import { BillDocumentService } from "../src/billing/document/bill-document.service.js";
 import { BillHtmlService } from "../src/billing/document/bill-html.service.js";
@@ -790,6 +792,78 @@ describe("document templates", () => {
       expect((await chromeFor("RECEIPT")).title).toBe("Cash Memo");
     });
 
+    it("puts each branch's own head on its bills and receipts, from the design they share", async () => {
+      const north = await dataSource.getRepository(Branch).save({
+        tenantId: alpha.tenant.id,
+        name: "Alpha North",
+        code: "NORTH",
+        status: "ACTIVE" as const,
+      });
+      await dataSource.getRepository(BranchMembership).save({
+        tenantId: alpha.tenant.id,
+        membershipId: alpha.membership.id,
+        branchId: north.id,
+      });
+      const branches = [
+        { id: alpha.branch.id, name: "Main Road" },
+        { id: north.id, name: "North Road" },
+      ];
+      for (const { id, name } of branches) {
+        await dataSource.query(`UPDATE "branches" SET "legal_name" = $2 WHERE "id" = $1`, [
+          id,
+          name,
+        ]);
+      }
+      // Saved once, by somebody who works in both.
+      for (const type of ["INVOICE", "RECEIPT"]) {
+        await request(httpServer(app))
+          .put(`/api/v1/document-templates/${type}`)
+          .set(auth(token))
+          .send({ headerHeightMm: 30 })
+          .expect(200);
+      }
+
+      for (const { id, name } of branches) {
+        const invoiceId = await raiseInvoiceFor(alpha, token, id);
+        const payment = dataOf<{ id: string }>(
+          await request(httpServer(app))
+            .post("/api/v1/payments")
+            .set(auth(token))
+            .send({ invoiceId, amount: "100.00", method: "CASH" })
+            .expect(201),
+        );
+
+        for (const path of [`invoices/${invoiceId}/bill`, `payments/${payment.id}/receipt`]) {
+          const { chrome } = dataOf<{ chrome: ChromeRow }>(
+            await request(httpServer(app)).get(`/api/v1/${path}`).set(auth(token)).expect(200),
+          );
+          expect(chrome.header).toMatchObject({ name, heightMm: 30 });
+        }
+      }
+    });
+
+    it("puts a new name on the next bill without the design being saved again", async () => {
+      const rename = (name: string) =>
+        request(httpServer(app))
+          .put("/api/v1/branding")
+          .set(auth(token))
+          .send({ name })
+          .expect(200);
+      const headOf = async (stamp: string | null) =>
+        (await chromes.forVersion(alpha.context, stamp, alpha.branch.id, "INVOICE")).header?.name;
+
+      await rename("Old Name");
+      const first = await stampOf("invoices", await raiseInvoiceFor(alpha, token));
+      // The same paper is the same version: a bill does not write one each time.
+      expect(await stampOf("invoices", await raiseInvoiceFor(alpha, token))).toBe(first);
+
+      await rename("New Name");
+      const next = await stampOf("invoices", await raiseInvoiceFor(alpha, token));
+
+      expect(await headOf(next)).toBe("New Name");
+      expect(await headOf(first)).toBe("Old Name");
+    });
+
     it("renders a receipt from the payment, and never from an unpaid invoice", async () => {
       const invoiceId = await raiseInvoiceFor(alpha, token);
 
@@ -1299,7 +1373,11 @@ describe("document templates", () => {
   }
 
   /** One patient, one visit, one order of one ₹100 test, and its invoice. */
-  async function raiseInvoiceFor(fixture: TenantFixture, t: string): Promise<string> {
+  async function raiseInvoiceFor(
+    fixture: TenantFixture,
+    t: string,
+    branchId = fixture.branch.id,
+  ): Promise<string> {
     const sampleType = await dataSource.getRepository(SampleType).save({
       tenantId: fixture.tenant.id,
       name: "Serum",
@@ -1334,7 +1412,7 @@ describe("document templates", () => {
       await request(httpServer(app))
         .post("/api/v1/visits")
         .set(auth(t))
-        .send({ patientId: patient.id })
+        .send({ patientId: patient.id, branchId })
         .expect(201),
     );
 

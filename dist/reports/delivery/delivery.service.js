@@ -19,12 +19,14 @@ import { paginatedMeta, paginationOf } from "../../common/http/pagination.dto.js
 import { APP_CONFIG_KEY } from "../../config/configuration.js";
 import { DELIVERY_CHANNELS } from "../../database/entities/status.js";
 import { PatientDeliveryConsent } from "../../patients/entities/patient-delivery-consent.entity.js";
+import { Branch } from "../../branch/entities/branch.entity.js";
 import { Patient } from "../../patients/entities/patient.entity.js";
 import { TenantRepositoryFactory } from "../../tenant/tenant-scoped.repository.js";
 import { ReportDelivery } from "../entities/report-delivery.entity.js";
 import { Report } from "../entities/report.entity.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery-channel.js";
 import { deliveryView } from "./delivery.view.js";
+import { whatsappNumber } from "./whatsapp-number.js";
 const RETRIABLE = ["FAILED"];
 let DeliveryService = class DeliveryService {
     repositories;
@@ -54,23 +56,72 @@ let DeliveryService = class DeliveryService {
                     : channel !== "COUNTER" && consent?.granted !== true
                         ? `This patient has not consented to ${channel === "EMAIL" ? "email" : "WhatsApp"}.`
                         : "";
-            return {
+            const offer = {
                 channel,
                 available: unavailable === "",
                 reason: unavailable === "" ? null : unavailable,
                 destination,
             };
+            if (channel !== "WHATSAPP")
+                return offer;
+            const reason = this.byHandReason(patient, consent?.granted === true);
+            return {
+                ...offer,
+                byHand: {
+                    available: reason === null,
+                    reason,
+                    onPatient: reason !== null && this.config.publicBaseUrl !== "",
+                },
+            };
         });
     }
-    async create(context, reportId, dto) {
-        const report = await this.report(context, reportId);
-        if (report.status !== "RELEASED" || report.currentVersionId === null) {
-            throw new ConflictException({
-                code: ApiErrorCode.CONFLICT,
-                message: `Report ${report.reportNumber} has not been released, so it cannot be sent to the ` +
-                    "patient. Release it first.",
+    async whatsappMessage(context, reportId) {
+        const { report, versionId } = await this.released(context, reportId);
+        const offers = await this.channelsFor(context, reportId);
+        const offer = offers.find((row) => row.channel === "WHATSAPP");
+        const phone = whatsappNumber(offer?.destination ?? null);
+        if (offer?.byHand?.available !== true || phone === null) {
+            throw new BadRequestException({
+                code: ApiErrorCode.VALIDATION_FAILED,
+                message: offer?.byHand?.reason ?? "This report cannot be sent by WhatsApp.",
             });
         }
+        const [patient, branch] = await Promise.all([
+            this.repositories.for(Patient, context).findByIdOrFail(report.patientId),
+            this.repositories.for(Branch, context).findByIdOrFail(report.branchId),
+        ]);
+        const token = mintToken();
+        const now = new Date();
+        const created = await this.repositories.for(ReportDelivery, context).save({
+            branchId: report.branchId,
+            reportId: report.id,
+            reportVersionId: versionId,
+            channel: "WHATSAPP",
+            destination: offer.destination,
+            status: "SENT",
+            attempts: 1,
+            nextAttemptAt: now,
+            sentAt: now,
+            tokenHash: digest(token),
+            tokenExpiresAt: new Date(now.getTime() + this.config.linkTtlHours * 3_600_000),
+            requestedBy: context.userId,
+        });
+        const name = [patient.firstName, patient.lastName].filter(Boolean).join(" ");
+        return {
+            delivery: deliveryView(created),
+            phone,
+            text: [
+                `Dear ${name},`,
+                `Your report ${report.reportNumber} from ${branch.legalName ?? branch.name} is ready.`,
+                "",
+                `${this.config.publicBaseUrl}/api/v1/r/${token}`,
+                "",
+                `This link works for ${period(this.config.linkTtlHours)}. Please do not share it.`,
+            ].join("\n"),
+        };
+    }
+    async create(context, reportId, dto) {
+        const { report, versionId } = await this.released(context, reportId);
         const offers = await this.channelsFor(context, reportId);
         const offer = offers.find((row) => row.channel === dto.channel);
         if (offer === undefined || !offer.available) {
@@ -83,7 +134,7 @@ let DeliveryService = class DeliveryService {
         const created = await this.repositories.for(ReportDelivery, context).save({
             branchId: report.branchId,
             reportId: report.id,
-            reportVersionId: report.currentVersionId,
+            reportVersionId: versionId,
             channel: dto.channel,
             destination: offer.destination,
             status: counter ? "SENT" : "PENDING",
@@ -166,6 +217,28 @@ let DeliveryService = class DeliveryService {
             return patient.phone;
         return null;
     }
+    byHandReason(patient, consented) {
+        if (this.config.publicBaseUrl === "") {
+            return "Report links are not set up for this deployment. Set PUBLIC_BASE_URL.";
+        }
+        if (patient.phone === null)
+            return "This patient has no phone number on record.";
+        if (whatsappNumber(patient.phone) === null) {
+            return "This patient's phone number is not complete.";
+        }
+        return consented ? null : "This patient has not consented to WhatsApp.";
+    }
+    async released(context, reportId) {
+        const report = await this.report(context, reportId);
+        if (report.status !== "RELEASED" || report.currentVersionId === null) {
+            throw new ConflictException({
+                code: ApiErrorCode.CONFLICT,
+                message: `Report ${report.reportNumber} has not been released, so it cannot be sent to the ` +
+                    "patient. Release it first.",
+            });
+        }
+        return { report, versionId: report.currentVersionId };
+    }
     sender(channel) {
         const sender = this.senders.find((candidate) => candidate.channel === channel);
         if (sender === undefined) {
@@ -195,6 +268,10 @@ DeliveryService = __decorate([
 export { DeliveryService };
 export function mintToken() {
     return randomBytes(32).toString("base64url");
+}
+function period(hours) {
+    const [count, unit] = hours >= 48 ? [Math.floor(hours / 24), "day"] : [hours, "hour"];
+    return `${String(count)} ${unit}${count === 1 ? "" : "s"}`;
 }
 export function digest(token) {
     return createHash("sha256").update(token).digest("hex");

@@ -34,9 +34,9 @@ import { DocumentTemplate } from "./document-template.entity.js";
  * which is what that argument was protecting, and the appearance stays
  * fixed, which is what it did not cover.
  *
- * A report needs none of this — `report_versions.file_id` is NOT NULL and
- * retrieval serves stored bytes — and stamping one would be a second,
- * weaker answer to a question already settled. The stamp is on the two
+ * A report needs none of this — `report_versions.content` holds the whole
+ * design it was made with — and stamping one would be a second, weaker
+ * answer to a question already settled. The stamp is on the two
  * financial documents only.
  *
  * ## Why the snapshot is `jsonb`
@@ -44,8 +44,8 @@ import { DocumentTemplate } from "./document-template.entity.js";
  * The same argument `docs/DATABASE.md` §25.1 makes for
  * `micro_result_versions.isolates`, not an analogy to it: this is a frozen
  * document read by one code path to reproduce a rendering, and **nothing
- * queries it**. No report filters on it, no index covers it, no join
- * reaches into it. The alternative is a mirror of fifty-odd columns that
+ * looks inside it**. No report filters on it, no index covers it, no join
+ * reaches into it; stamping a bill compares it whole. The alternative is a mirror of fifty-odd columns that
  * has to be altered in lockstep with the live table for ever, where the
  * first omission silently rewrites history rather than failing.
  *

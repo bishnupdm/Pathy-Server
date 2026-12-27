@@ -79,6 +79,19 @@ export class ReportDeliveryController {
   ) {
     return this.deliveries.create(tenant, id, dto);
   }
+
+  /**
+   * A message for somebody to send from the laboratory's own WhatsApp.
+   *
+   * 201 for the same reason as above: it records a delivery. It takes no body,
+   * because who it goes to is the patient's record and nobody's choice.
+   */
+  @RequirePermissions("report:deliver")
+  @RequiresFeature("reports")
+  @Post(":id/whatsapp-message")
+  whatsappMessage(@CurrentTenant() tenant: TenantContext, @Param("id", ParseUUIDPipe) id: string) {
+    return this.deliveries.whatsappMessage(tenant, id);
+  }
 }
 
 /**

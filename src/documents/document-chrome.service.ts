@@ -52,8 +52,17 @@ export class DocumentChromeService {
     branchId: string,
     documentType: DocumentType,
   ): Promise<DocumentChrome> {
+    return this.inline(context, await this.snapshotFor(context, branchId, documentType));
+  }
+
+  /** The same, as a report version keeps it: pictures named, not inlined. */
+  async snapshotFor(
+    context: TenantContext,
+    branchId: string,
+    documentType: DocumentType,
+  ): Promise<TemplateSnapshot> {
     const template = await this.templates.resolve(context, branchId, documentType);
-    return this.inline(context, await this.templates.snapshotOf(context, template));
+    return this.templates.snapshotOf(context, template, branchId);
   }
 
   /**
@@ -77,7 +86,7 @@ export class DocumentChromeService {
 
   // ------------------------------------------------------------- internals
 
-  /** Inline a snapshot's images. Public for the draft-preview route. */
+  /** Inline a snapshot's images: a draft being previewed, or a report's own. */
   async fromSnapshot(context: TenantContext, snapshot: TemplateSnapshot): Promise<DocumentChrome> {
     return this.inline(context, snapshot);
   }

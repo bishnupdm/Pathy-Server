@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-const STORAGE_PROVIDERS = ["LOCAL_DISK"];
+const STORAGE_PROVIDERS = ["DATABASE", "LOCAL_DISK"];
 const NODE_ENVIRONMENTS = ["development", "test", "production"];
 const LOG_LEVELS = ["error", "warn", "log", "debug", "verbose"];
 class EnvironmentValidationError extends Error {
@@ -101,10 +101,10 @@ function readOrigins(source, key, issues) {
 function readStorageProvider(source, issues) {
     const raw = source.FILE_STORAGE_PROVIDER?.trim().toUpperCase();
     if (!raw)
-        return "LOCAL_DISK";
+        return "DATABASE";
     if (!STORAGE_PROVIDERS.includes(raw)) {
         issues.push(`FILE_STORAGE_PROVIDER must be one of ${STORAGE_PROVIDERS.join(", ")}, received "${raw}"`);
-        return "LOCAL_DISK";
+        return "DATABASE";
     }
     return raw;
 }
@@ -328,6 +328,7 @@ export function validateEnvironment(source = process.env) {
         },
         reports: {
             chromiumPath: source.PDF_CHROMIUM_PATH?.trim() ?? "",
+            bringsChromium: Boolean(source.VERCEL) && !source.PDF_CHROMIUM_PATH?.trim(),
             renderTimeoutMs: readPositiveInt(source, "PDF_RENDER_TIMEOUT_MS", issues, 30_000, 300_000),
         },
         database: readDatabase(source, issues, nodeEnv),

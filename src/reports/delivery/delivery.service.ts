@@ -13,6 +13,7 @@ import type { AppEnvironment } from "../../config/configuration.js";
 import { DELIVERY_CHANNELS } from "../../database/entities/status.js";
 import type { DeliveryChannel } from "../../database/entities/status.js";
 import { PatientDeliveryConsent } from "../../patients/entities/patient-delivery-consent.entity.js";
+import { Branch } from "../../branch/entities/branch.entity.js";
 import { Patient } from "../../patients/entities/patient.entity.js";
 import { TenantRepositoryFactory } from "../../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../../tenant/types/tenant-context.js";
@@ -21,7 +22,8 @@ import { Report } from "../entities/report.entity.js";
 import { DELIVERY_CHANNELS_TOKEN } from "./delivery-channel.js";
 import type { DeliveryChannelSender } from "./delivery-channel.js";
 import { deliveryView } from "./delivery.view.js";
-import type { ChannelOfferView, DeliveryView } from "./delivery.view.js";
+import type { ChannelOfferView, DeliveryView, WhatsAppMessageView } from "./delivery.view.js";
+import { whatsappNumber } from "./whatsapp-number.js";
 import type { CreateDeliveryDto, DeliveryQueryDto } from "../dto/delivery.dto.js";
 
 /** Statuses a delivery may still be retried from. */
@@ -60,6 +62,9 @@ const RETRIABLE = ["FAILED"];
  * the worker to find, which defeats hashing it, or minting a token nobody
  * can ever use. `DeliveryWorkerService` mints it, writes the digest, and
  * hands the plaintext straight to the channel.
+ *
+ * `whatsappMessage` is the one exception and keeps the same rule: there the
+ * message itself is the answer, so the token is minted with it.
  */
 @Injectable()
 export class DeliveryService {
@@ -103,13 +108,83 @@ export class DeliveryService {
             ? `This patient has not consented to ${channel === "EMAIL" ? "email" : "WhatsApp"}.`
             : "";
 
-      return {
+      const offer: ChannelOfferView = {
         channel,
         available: unavailable === "",
         reason: unavailable === "" ? null : unavailable,
         destination,
       };
+      if (channel !== "WHATSAPP") return offer;
+
+      const reason = this.byHandReason(patient, consent?.granted === true);
+      return {
+        ...offer,
+        byHand: {
+          available: reason === null,
+          reason,
+          onPatient: reason !== null && this.config.publicBaseUrl !== "",
+        },
+      };
     });
+  }
+
+  /**
+   * A WhatsApp message for somebody here to send from the laboratory's own
+   * WhatsApp, on the web or in the app.
+   *
+   * It carries what the automatic one does, a link that expires and never the
+   * document, and it asks the same consent. It is recorded as sent when it is
+   * handed over, as a counter hand-over is: what happens in WhatsApp after that
+   * is out of this system's sight.
+   */
+  async whatsappMessage(context: TenantContext, reportId: string): Promise<WhatsAppMessageView> {
+    const { report, versionId } = await this.released(context, reportId);
+    const offers = await this.channelsFor(context, reportId);
+    const offer = offers.find((row) => row.channel === "WHATSAPP");
+    const phone = whatsappNumber(offer?.destination ?? null);
+
+    if (offer?.byHand?.available !== true || phone === null) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: offer?.byHand?.reason ?? "This report cannot be sent by WhatsApp.",
+      });
+    }
+
+    const [patient, branch] = await Promise.all([
+      this.repositories.for(Patient, context).findByIdOrFail(report.patientId),
+      this.repositories.for(Branch, context).findByIdOrFail(report.branchId),
+    ]);
+
+    const token = mintToken();
+    const now = new Date();
+    const created = await this.repositories.for(ReportDelivery, context).save({
+      branchId: report.branchId,
+      reportId: report.id,
+      reportVersionId: versionId,
+      channel: "WHATSAPP" as const,
+      destination: offer.destination,
+      status: "SENT" as const,
+      attempts: 1,
+      nextAttemptAt: now,
+      sentAt: now,
+      tokenHash: digest(token),
+      tokenExpiresAt: new Date(now.getTime() + this.config.linkTtlHours * 3_600_000),
+      requestedBy: context.userId,
+    });
+
+    const name = [patient.firstName, patient.lastName].filter(Boolean).join(" ");
+    return {
+      delivery: deliveryView(created),
+      phone,
+      text: [
+        `Dear ${name},`,
+        `Your report ${report.reportNumber} from ${branch.legalName ?? branch.name} is ready.`,
+        "",
+        `${this.config.publicBaseUrl}/api/v1/r/${token}`,
+        "",
+        `This link works for ${period(this.config.linkTtlHours)}. Please do not share it.`,
+      ].join("\n"),
+    };
   }
 
   /**
@@ -125,16 +200,7 @@ export class DeliveryService {
     reportId: string,
     dto: CreateDeliveryDto,
   ): Promise<DeliveryView> {
-    const report = await this.report(context, reportId);
-
-    if (report.status !== "RELEASED" || report.currentVersionId === null) {
-      throw new ConflictException({
-        code: ApiErrorCode.CONFLICT,
-        message:
-          `Report ${report.reportNumber} has not been released, so it cannot be sent to the ` +
-          "patient. Release it first.",
-      });
-    }
+    const { report, versionId } = await this.released(context, reportId);
 
     const offers = await this.channelsFor(context, reportId);
     const offer = offers.find((row) => row.channel === dto.channel);
@@ -153,7 +219,7 @@ export class DeliveryService {
       reportId: report.id,
       // The version as it stands now, stored rather than followed: a later
       // amendment must not retroactively change what was sent.
-      reportVersionId: report.currentVersionId,
+      reportVersionId: versionId,
       channel: dto.channel,
       destination: offer.destination,
       status: counter ? ("SENT" as const) : ("PENDING" as const),
@@ -316,6 +382,37 @@ export class DeliveryService {
     return null;
   }
 
+  /** Why nobody here can send it from the laboratory's own WhatsApp, or null. */
+  private byHandReason(patient: Patient, consented: boolean): string | null {
+    if (this.config.publicBaseUrl === "") {
+      return "Report links are not set up for this deployment. Set PUBLIC_BASE_URL.";
+    }
+    if (patient.phone === null) return "This patient has no phone number on record.";
+    if (whatsappNumber(patient.phone) === null) {
+      return "This patient's phone number is not complete.";
+    }
+    return consented ? null : "This patient has not consented to WhatsApp.";
+  }
+
+  /** The report and the version that may leave the building, or a refusal. */
+  private async released(
+    context: TenantContext,
+    reportId: string,
+  ): Promise<{ report: Report; versionId: string }> {
+    const report = await this.report(context, reportId);
+
+    if (report.status !== "RELEASED" || report.currentVersionId === null) {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message:
+          `Report ${report.reportNumber} has not been released, so it cannot be sent to the ` +
+          "patient. Release it first.",
+      });
+    }
+
+    return { report, versionId: report.currentVersionId };
+  }
+
   private sender(channel: DeliveryChannel): DeliveryChannelSender {
     const sender = this.senders.find((candidate) => candidate.channel === channel);
 
@@ -354,6 +451,12 @@ export class DeliveryService {
  */
 export function mintToken(): string {
   return randomBytes(32).toString("base64url");
+}
+
+/** How long a link stands, as a patient would say it. */
+function period(hours: number): string {
+  const [count, unit] = hours >= 48 ? [Math.floor(hours / 24), "day"] : [hours, "hour"];
+  return `${String(count)} ${unit}${count === 1 ? "" : "s"}`;
 }
 
 /** The digest stored in place of a token. */

@@ -104,12 +104,9 @@ export class ReportIdentityService {
   /**
    * Replace the letterhead.
    *
-   * The new file is stored, the branch is repointed, and only then is the
-   * old one removed — in that order, so a failure anywhere leaves the branch
-   * pointing at an image that exists. The old row is removed rather than
-   * kept, because a superseded letterhead is not history: nothing released
-   * refers to it. A released *report* embeds the image in its own PDF
-   * (Phase 12.2), which is what makes it safe to delete this one.
+   * The old picture stays, as a replaced logo does. A report already made
+   * names the one it was made with (`ReportContent`), and so does a bill's
+   * design, and each is drawn again from it.
    */
   async setLetterhead(
     context: TenantContext,
@@ -126,26 +123,20 @@ export class ReportIdentityService {
       bytes: upload.bytes,
     });
 
-    const previous = branch.letterheadFileId;
-
     await this.repositories
       .for(Branch, context)
       .update({ id: branch.id }, { letterheadFileId: stored.id });
 
-    if (previous !== null) await this.files.remove(context, previous);
-
     return this.find(context, branchId);
   }
 
+  /** Stop printing it. The picture stays: see `setLetterhead`. */
   async clearLetterhead(context: TenantContext, branchId: string): Promise<ReportIdentityView> {
     const branch = await this.branch(context, branchId);
 
-    if (branch.letterheadFileId !== null) {
-      await this.repositories
-        .for(Branch, context)
-        .update({ id: branch.id }, { letterheadFileId: null });
-      await this.files.remove(context, branch.letterheadFileId);
-    }
+    await this.repositories
+      .for(Branch, context)
+      .update({ id: branch.id }, { letterheadFileId: null });
 
     return this.find(context, branchId);
   }
@@ -227,6 +218,7 @@ export class ReportIdentityService {
     return this.signatory(context, branchId, signatoryId);
   }
 
+  /** The old picture stays: see `setLetterhead`. */
   async setSignature(
     context: TenantContext,
     branchId: string,
@@ -243,13 +235,9 @@ export class ReportIdentityService {
       bytes: upload.bytes,
     });
 
-    const previous = signatory.signatureFileId;
-
     await this.repositories
       .for(ReportSignatory, context)
       .update({ id: signatory.id }, { signatureFileId: stored.id });
-
-    if (previous !== null) await this.files.remove(context, previous);
 
     return this.signatory(context, branchId, signatoryId);
   }

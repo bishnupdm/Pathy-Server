@@ -44,3 +44,9 @@ export interface StorageProvider {
  * survive to runtime for Nest to resolve.
  */
 export const STORAGE_PROVIDER = Symbol("STORAGE_PROVIDER");
+
+/**
+ * Every provider this build has. A new file goes to `STORAGE_PROVIDER`; one
+ * already stored is read from wherever its row says it was put.
+ */
+export const STORAGE_PROVIDERS = Symbol("STORAGE_PROVIDERS");

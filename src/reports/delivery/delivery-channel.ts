@@ -7,8 +7,8 @@ export interface Deliverable {
   patientName: string;
   reportNumber: string;
   laboratoryName: string;
-  /** The stored PDF. A channel that attaches the document uses this. */
-  pdf: Buffer;
+  /** Draws the PDF. Only a channel that attaches the document asks. */
+  pdf: () => Promise<Buffer>;
   /** The document's filename, for a channel that attaches it. */
   filename: string;
   /**
