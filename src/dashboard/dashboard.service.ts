@@ -1,18 +1,28 @@
 import { Injectable } from "@nestjs/common";
+import { In, IsNull, Not } from "typeorm";
 import type { SelectQueryBuilder } from "typeorm";
 
 import { Invoice } from "../billing/entities/invoice.entity.js";
 import { Payment } from "../billing/entities/payment.entity.js";
+import { FeaturesService } from "../common/features/features.service.js";
+import { Doctor } from "../doctors/entities/doctor.entity.js";
+import { LabBranding } from "../documents/entities/lab-branding.entity.js";
+import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
+import { Test } from "../master-data/entities/test.entity.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
 import { Sample } from "../samples/entities/sample.entity.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import type { DashboardQueryDto } from "./dto/dashboard.dto.js";
 
 /** How many rows a "needs attention" list shows before linking onward. */
 const ATTENTION_ROWS = 5;
+
+/** How long a laboratory counts as new. */
+const NEW_FOR = "30 days";
 
 /**
  * A received specimen with work still outstanding on it
@@ -48,6 +58,16 @@ const AWAITING_RESULTS = `
           AND r."tenant_id" = oi."tenant_id"
           AND r."status" <> 'DRAFT'
       )
+  )
+`;
+
+/** An ordered test somebody has stated a result for. A draft states nothing. */
+const HAS_RESULT = `
+  EXISTS (
+    SELECT 1 FROM "order_item_results" r
+    WHERE r."order_item_id" = "item"."id"
+      AND r."tenant_id" = "item"."tenant_id"
+      AND r."status" <> 'DRAFT'
   )
 `;
 
@@ -120,6 +140,32 @@ export interface DashboardSummary {
   readonly results?: ResultsSection;
   readonly reports?: ReportsSection;
   readonly billing?: BillingSection;
+  readonly setup?: SetupSection;
+}
+
+/**
+ * The first steps of a new laboratory, each answered by the records themselves
+ * (docs/DESIGN.md §25). Sent to the account owner alone, for the first 30 days.
+ */
+interface SetupSection {
+  /** An address or a telephone number, which is what a bill and a report print. */
+  readonly details: boolean;
+  readonly tests: boolean;
+  /** Somebody besides the owner. */
+  readonly team: boolean;
+  readonly firstCase: boolean;
+}
+
+/** The Getting started guide: those four, and the way to a first report. */
+interface GettingStarted extends SetupSection {
+  readonly logo: boolean;
+  readonly signatory: boolean;
+  readonly doctor: boolean;
+  readonly payment: boolean;
+  /** A result stated for any test, of any kind. */
+  readonly results: boolean;
+  /** Absent where the server or the plan makes no reports. */
+  readonly report: boolean | undefined;
 }
 
 /**
@@ -279,7 +325,10 @@ interface UnpaidInvoice {
  */
 @Injectable()
 export class DashboardService {
-  constructor(private readonly repositories: TenantRepositoryFactory) {}
+  constructor(
+    private readonly repositories: TenantRepositoryFactory,
+    private readonly features: FeaturesService,
+  ) {}
 
   async summary(context: TenantContext, query: DashboardQueryDto): Promise<DashboardSummary> {
     const date = query.date ?? new Date().toISOString().slice(0, 10);
@@ -292,7 +341,7 @@ export class DashboardService {
       return { date, branchIds, ...this.emptySections(context) };
     }
 
-    const [orders, samples, results, reports, billing] = await Promise.all([
+    const [orders, samples, results, reports, billing, setup] = await Promise.all([
       context.permissions.has("order:read")
         ? this.ordersSection(context, branchIds, date)
         : undefined,
@@ -300,9 +349,68 @@ export class DashboardService {
       context.permissions.has("result:read") ? this.resultsSection(context, branchIds) : undefined,
       context.permissions.has("report:read") ? this.reportsSection(context, branchIds) : undefined,
       context.permissions.has("billing:read") ? this.billingSection(context, branchIds) : undefined,
+      this.setupSection(context),
     ]);
 
-    return { date, branchIds, orders, samples, results, reports, billing };
+    return { date, branchIds, orders, samples, results, reports, billing, setup };
+  }
+
+  /** The whole laboratory, whichever branch is chosen: it is set up once. */
+  private async setupSection(context: TenantContext): Promise<SetupSection | undefined> {
+    if (!context.isOwner) return undefined;
+
+    const isNew = await this.repositories
+      .for(TenantMembership, context)
+      .createQueryBuilder("membership")
+      .andWhere("membership.isOwner")
+      .andWhere("membership.createdAt > now() - CAST(:newFor AS interval)", { newFor: NEW_FOR })
+      .getExists();
+    if (!isNew) return undefined;
+
+    return this.firstSteps(context);
+  }
+
+  /** What the welcome and the guide both ask, so they cannot disagree. */
+  private async firstSteps(context: TenantContext): Promise<SetupSection> {
+    const [details, tests, team, firstCase] = await Promise.all([
+      this.repositories
+        .for(LabBranding, context)
+        .createQueryBuilder("branding")
+        .andWhere("(branding.address <> '' OR branding.phone <> '')")
+        .getExists(),
+      this.repositories.for(Test, context).exists({}),
+      this.repositories.for(TenantMembership, context).exists({ isOwner: false }),
+      this.repositories.for(Order, context).exists({}),
+    ]);
+    return { details, tests, team, firstCase };
+  }
+
+  /**
+   * How far the laboratory has come, from its first settings to its first
+   * released report. Read from the records each time and never stored, so a step
+   * cannot say done when it is not.
+   *
+   * The whole laboratory, whichever branches the caller has: these are yes or no
+   * about it, and say nothing of any patient.
+   */
+  async gettingStarted(context: TenantContext): Promise<GettingStarted> {
+    const [first, logo, signatory, doctor, payment, results, report] = await Promise.all([
+      this.firstSteps(context),
+      this.repositories.for(LabBranding, context).exists({ logoFileId: Not(IsNull()) }),
+      this.repositories.for(ReportSignatory, context).exists({ status: "ACTIVE" }),
+      this.repositories.for(Doctor, context).exists({}),
+      this.repositories.for(Payment, context).exists({ status: "COMPLETED" }),
+      this.repositories
+        .for(OrderItem, context)
+        .createQueryBuilder("item")
+        .andWhere(HAS_RESULT)
+        .getExists(),
+      // Left out, not false, where reports cannot be made: it could never be done.
+      this.features.isEnabled("reports", context)
+        ? this.repositories.for(Report, context).exists({ status: In(["RELEASED", "AMENDED"]) })
+        : undefined,
+    ]);
+    return { ...first, logo, signatory, doctor, payment, results, report };
   }
 
   /**

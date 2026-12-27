@@ -23,6 +23,9 @@ let DashboardController = class DashboardController {
     summary(tenant, query) {
         return this.dashboard.summary(tenant, query);
     }
+    gettingStarted(tenant) {
+        return this.dashboard.gettingStarted(tenant);
+    }
 };
 __decorate([
     RequirePermissions("dashboard:read"),
@@ -33,6 +36,14 @@ __decorate([
     __metadata("design:paramtypes", [Object, DashboardQueryDto]),
     __metadata("design:returntype", void 0)
 ], DashboardController.prototype, "summary", null);
+__decorate([
+    RequirePermissions("tenant:manage"),
+    Get("getting-started"),
+    __param(0, CurrentTenant()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], DashboardController.prototype, "gettingStarted", null);
 DashboardController = __decorate([
     Controller({ path: "dashboard", version: "1" }),
     __metadata("design:paramtypes", [DashboardService])

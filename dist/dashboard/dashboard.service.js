@@ -8,14 +8,22 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Injectable } from "@nestjs/common";
+import { In, IsNull, Not } from "typeorm";
 import { Invoice } from "../billing/entities/invoice.entity.js";
 import { Payment } from "../billing/entities/payment.entity.js";
+import { FeaturesService } from "../common/features/features.service.js";
+import { Doctor } from "../doctors/entities/doctor.entity.js";
+import { LabBranding } from "../documents/entities/lab-branding.entity.js";
+import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
+import { Test } from "../master-data/entities/test.entity.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
 import { Sample } from "../samples/entities/sample.entity.js";
+import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 const ATTENTION_ROWS = 5;
+const NEW_FOR = "30 days";
 const AWAITING_RESULTS = `
   "sample"."status" = 'RECEIVED' AND EXISTS (
     SELECT 1
@@ -32,6 +40,14 @@ const AWAITING_RESULTS = `
           AND r."tenant_id" = oi."tenant_id"
           AND r."status" <> 'DRAFT'
       )
+  )
+`;
+const HAS_RESULT = `
+  EXISTS (
+    SELECT 1 FROM "order_item_results" r
+    WHERE r."order_item_id" = "item"."id"
+      AND r."tenant_id" = "item"."tenant_id"
+      AND r."status" <> 'DRAFT'
   )
 `;
 const AWAITING_VERIFICATION = `
@@ -62,8 +78,10 @@ const SUBMITTED_AT = `(
 const AWAITING_RELEASE = `"report"."status" IN ('GENERATED', 'AMENDED')`;
 let DashboardService = class DashboardService {
     repositories;
-    constructor(repositories) {
+    features;
+    constructor(repositories, features) {
         this.repositories = repositories;
+        this.features = features;
     }
     async summary(context, query) {
         const date = query.date ?? new Date().toISOString().slice(0, 10);
@@ -71,7 +89,7 @@ let DashboardService = class DashboardService {
         if (branchIds.length === 0) {
             return { date, branchIds, ...this.emptySections(context) };
         }
-        const [orders, samples, results, reports, billing] = await Promise.all([
+        const [orders, samples, results, reports, billing, setup] = await Promise.all([
             context.permissions.has("order:read")
                 ? this.ordersSection(context, branchIds, date)
                 : undefined,
@@ -79,8 +97,53 @@ let DashboardService = class DashboardService {
             context.permissions.has("result:read") ? this.resultsSection(context, branchIds) : undefined,
             context.permissions.has("report:read") ? this.reportsSection(context, branchIds) : undefined,
             context.permissions.has("billing:read") ? this.billingSection(context, branchIds) : undefined,
+            this.setupSection(context),
         ]);
-        return { date, branchIds, orders, samples, results, reports, billing };
+        return { date, branchIds, orders, samples, results, reports, billing, setup };
+    }
+    async setupSection(context) {
+        if (!context.isOwner)
+            return undefined;
+        const isNew = await this.repositories
+            .for(TenantMembership, context)
+            .createQueryBuilder("membership")
+            .andWhere("membership.isOwner")
+            .andWhere("membership.createdAt > now() - CAST(:newFor AS interval)", { newFor: NEW_FOR })
+            .getExists();
+        if (!isNew)
+            return undefined;
+        return this.firstSteps(context);
+    }
+    async firstSteps(context) {
+        const [details, tests, team, firstCase] = await Promise.all([
+            this.repositories
+                .for(LabBranding, context)
+                .createQueryBuilder("branding")
+                .andWhere("(branding.address <> '' OR branding.phone <> '')")
+                .getExists(),
+            this.repositories.for(Test, context).exists({}),
+            this.repositories.for(TenantMembership, context).exists({ isOwner: false }),
+            this.repositories.for(Order, context).exists({}),
+        ]);
+        return { details, tests, team, firstCase };
+    }
+    async gettingStarted(context) {
+        const [first, logo, signatory, doctor, payment, results, report] = await Promise.all([
+            this.firstSteps(context),
+            this.repositories.for(LabBranding, context).exists({ logoFileId: Not(IsNull()) }),
+            this.repositories.for(ReportSignatory, context).exists({ status: "ACTIVE" }),
+            this.repositories.for(Doctor, context).exists({}),
+            this.repositories.for(Payment, context).exists({ status: "COMPLETED" }),
+            this.repositories
+                .for(OrderItem, context)
+                .createQueryBuilder("item")
+                .andWhere(HAS_RESULT)
+                .getExists(),
+            this.features.isEnabled("reports", context)
+                ? this.repositories.for(Report, context).exists({ status: In(["RELEASED", "AMENDED"]) })
+                : undefined,
+        ]);
+        return { ...first, logo, signatory, doctor, payment, results, report };
     }
     branchesInScope(context, requested) {
         const granted = [...context.authorizedBranchIds];
@@ -362,7 +425,8 @@ let DashboardService = class DashboardService {
 };
 DashboardService = __decorate([
     Injectable(),
-    __metadata("design:paramtypes", [TenantRepositoryFactory])
+    __metadata("design:paramtypes", [TenantRepositoryFactory,
+        FeaturesService])
 ], DashboardService);
 export { DashboardService };
 function fullName(first, last) {

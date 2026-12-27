@@ -33,4 +33,14 @@ export class DashboardController {
   summary(@CurrentTenant() tenant: TenantContext, @Query() query: DashboardQueryDto) {
     return this.dashboard.summary(tenant, query);
   }
+
+  /**
+   * The Getting started guide. Its steps are laboratory settings for the most
+   * part, so it takes the code that changes them.
+   */
+  @RequirePermissions("tenant:manage")
+  @Get("getting-started")
+  gettingStarted(@CurrentTenant() tenant: TenantContext) {
+    return this.dashboard.gettingStarted(tenant);
+  }
 }

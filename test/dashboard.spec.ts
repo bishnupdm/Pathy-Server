@@ -34,6 +34,8 @@ interface DashboardSummary {
     /** Absent without `payment:read`. */
     recentPayments?: { amount: string; status: string; patientName: string | null }[];
   };
+  /** The owner's, while the laboratory is new. */
+  setup?: { details: boolean; tests: boolean; team: boolean; firstCase: boolean };
 }
 
 /**
@@ -133,6 +135,19 @@ describe("dashboard", () => {
       .expect(200);
     return dataOf<DashboardSummary>(response);
   };
+
+  const makeOwner = (fixture: TenantFixture) =>
+    dataSource.query(`UPDATE "tenant_memberships" SET "is_owner" = true WHERE "tenant_id" = $1`, [
+      fixture.tenant.id,
+    ]);
+
+  const guide = async (t: string): Promise<Record<string, boolean>> =>
+    dataOf<Record<string, boolean>>(
+      await request(httpServer(app))
+        .get("/api/v1/dashboard/getting-started")
+        .set(auth(t))
+        .expect(200),
+    );
 
   beforeEach(async () => {
     await truncateAll(dataSource);
@@ -292,6 +307,144 @@ describe("dashboard", () => {
     });
   });
 
+  describe("a new laboratory's first steps", () => {
+    it("tells the owner alone, and ticks each from this laboratory's own records", async () => {
+      // Another laboratory's work is not this one's.
+      await placeOrder(betaToken, (await seedTest(beta, "GLU", "100.00")).id);
+      expect((await summary(token)).setup).toBeUndefined();
+
+      await makeOwner(alpha);
+      expect((await summary(token)).setup).toEqual({
+        details: false,
+        tests: false,
+        team: false,
+        firstCase: false,
+      });
+
+      await request(httpServer(app))
+        .put("/api/v1/branding")
+        .set(auth(token))
+        .send({ phone: "+91 98765 43210" })
+        .expect(200);
+      await placeOrder(token, (await seedTest(alpha, "CBC", "300.00")).id);
+      expect((await summary(token)).setup).toEqual({
+        details: true,
+        tests: true,
+        team: false,
+        firstCase: true,
+      });
+
+      // Still sent with all four done: the owner closes it, the server does not.
+      await dataSource.query(
+        `INSERT INTO "tenant_memberships" ("tenant_id", "user_id", "status") VALUES ($1, $2, 'ACTIVE')`,
+        [alpha.tenant.id, beta.user.id],
+      );
+      expect((await summary(token)).setup).toEqual({
+        details: true,
+        tests: true,
+        team: true,
+        firstCase: true,
+      });
+    });
+
+    it("stops once the laboratory is no longer new", async () => {
+      await makeOwner(alpha);
+      await dataSource.query(
+        `UPDATE "tenant_memberships" SET "created_at" = now() - interval '31 days'
+         WHERE "tenant_id" = $1`,
+        [alpha.tenant.id],
+      );
+      expect((await summary(token)).setup).toBeUndefined();
+    });
+  });
+
+  describe("the Getting started guide", () => {
+    const nothing = {
+      details: false,
+      logo: false,
+      signatory: false,
+      tests: false,
+      doctor: false,
+      team: false,
+      firstCase: false,
+      payment: false,
+      results: false,
+      report: false,
+    };
+
+    it("ticks each step from this laboratory's own records, and no other's", async () => {
+      // Their one member is the owner, who is not a team.
+      await makeOwner(alpha);
+      await makeOwner(beta);
+      expect(await guide(token)).toEqual(nothing);
+
+      const order = await placeOrder(token, (await seedTest(alpha, "CBC", "300.00")).id);
+      const invoice = dataOf<{ id: string }>(
+        await request(httpServer(app))
+          .post("/api/v1/invoices")
+          .set(auth(token))
+          .send({ orderId: order.id })
+          .expect(201),
+      );
+      const paid = dataOf<{ id: string }>(
+        await request(httpServer(app))
+          .post("/api/v1/payments")
+          .set(auth(token))
+          .send({ invoiceId: invoice.id, amount: "300.00", method: "CASH" })
+          .expect(201),
+      );
+      await request(httpServer(app))
+        .post("/api/v1/doctors")
+        .set(auth(token))
+        .send({ name: "Dr Meera Iyer" })
+        .expect(201);
+      await dataSource.query(
+        `INSERT INTO "report_signatories" ("tenant_id", "branch_id", "name") VALUES ($1, $2, 'Dr Rao')`,
+        [alpha.tenant.id, alpha.branch.id],
+      );
+      await dataSource.query(
+        `INSERT INTO "reports" ("tenant_id", "branch_id", "patient_id", "order_id", "report_number")
+         SELECT "tenant_id", "branch_id", "patient_id", "id", 'R1' FROM "orders" WHERE "id" = $1`,
+        [order.id],
+      );
+      // A report that was made has not gone to anybody.
+      const soFar = {
+        ...nothing,
+        signatory: true,
+        tests: true,
+        doctor: true,
+        firstCase: true,
+        payment: true,
+      };
+      expect(await guide(token)).toEqual(soFar);
+
+      await dataSource.query(`UPDATE "reports" SET "status" = 'RELEASED', "released_at" = now()`);
+      await request(httpServer(app))
+        .post(`/api/v1/payments/${paid.id}/void`)
+        .set(auth(token))
+        .send({ reason: "Entered twice" })
+        .expect(200);
+      expect(await guide(token)).toEqual({ ...soFar, payment: false, report: true });
+
+      expect(await guide(betaToken)).toEqual(nothing);
+    });
+
+    it("leaves the report out where the plan makes none", async () => {
+      await dataSource.query(`UPDATE "tenants" SET "reports_included" = false WHERE "id" = $1`, [
+        alpha.tenant.id,
+      ]);
+      expect(await guide(token)).not.toHaveProperty("report");
+    });
+
+    it("is for whoever may change the laboratory's settings", async () => {
+      const clerk = await seedTenant(dataSource, passwords, "CLERK", ["dashboard:read"]);
+      await request(httpServer(app))
+        .get("/api/v1/dashboard/getting-started")
+        .set(auth(await login(clerk)))
+        .expect(403);
+    });
+  });
+
   describe("branch scope", () => {
     it("counts nothing when the membership has no branch access", async () => {
       const test = await seedTest(alpha, "CBC", "300.00");
@@ -423,6 +576,7 @@ describe("dashboard", () => {
         .expect(200);
 
       expect((await summary(token)).samples?.awaitingResults).toBe(1);
+      expect((await guide(token)).results).toBe(false);
 
       await request(httpServer(app))
         .post(`/api/v1/order-items/${line}/results/submit`)
@@ -431,6 +585,7 @@ describe("dashboard", () => {
         .expect(200);
 
       expect((await summary(token)).samples?.awaitingResults).toBe(0);
+      expect((await guide(token)).results).toBe(true);
     });
   });
 });
