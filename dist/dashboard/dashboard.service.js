@@ -16,6 +16,7 @@ import { Doctor } from "../doctors/entities/doctor.entity.js";
 import { LabBranding } from "../documents/entities/lab-branding.entity.js";
 import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
+import { needsSpecimenConfiguration } from "../master-data/specimen-configuration.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
@@ -128,10 +129,11 @@ let DashboardService = class DashboardService {
         return { details, tests, team, firstCase };
     }
     async gettingStarted(context) {
-        const [first, logo, signatory, doctor, payment, results, report] = await Promise.all([
+        const [first, logo, signatory, prices, doctor, payment, results, report] = await Promise.all([
             this.firstSteps(context),
             this.repositories.for(LabBranding, context).exists({ logoFileId: Not(IsNull()) }),
             this.repositories.for(ReportSignatory, context).exists({ status: "ACTIVE" }),
+            this.testsReady(context),
             this.repositories.for(Doctor, context).exists({}),
             this.repositories.for(Payment, context).exists({ status: "COMPLETED" }),
             this.repositories
@@ -143,7 +145,15 @@ let DashboardService = class DashboardService {
                 ? this.repositories.for(Report, context).exists({ status: In(["RELEASED", "AMENDED"]) })
                 : undefined,
         ]);
-        return { ...first, logo, signatory, doctor, payment, results, report };
+        return { ...first, logo, signatory, prices, doctor, payment, results, report };
+    }
+    async testsReady(context) {
+        const tests = await this.repositories.for(Test, context).find({
+            select: { id: true, name: true, price: true, requiresSpecimen: true, sampleTypeId: true },
+            where: { status: "ACTIVE" },
+        });
+        return (tests.length > 0 &&
+            tests.every((test) => test.price !== "0.00" && !needsSpecimenConfiguration(test)));
     }
     branchesInScope(context, requested) {
         const granted = [...context.authorizedBranchIds];

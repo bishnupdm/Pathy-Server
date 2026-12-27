@@ -364,6 +364,7 @@ describe("dashboard", () => {
       logo: false,
       signatory: false,
       tests: false,
+      prices: false,
       doctor: false,
       team: false,
       firstCase: false,
@@ -412,6 +413,7 @@ describe("dashboard", () => {
         ...nothing,
         signatory: true,
         tests: true,
+        prices: true,
         doctor: true,
         firstCase: true,
         payment: true,
@@ -427,6 +429,25 @@ describe("dashboard", () => {
       expect(await guide(token)).toEqual({ ...soFar, payment: false, report: true });
 
       expect(await guide(betaToken)).toEqual(nothing);
+    });
+
+    it("counts the tests as checked once each one in use has a price and a specimen", async () => {
+      await seedTest(alpha, "CBC", "300.00");
+      expect(await guide(token)).toMatchObject({ tests: true, prices: true });
+
+      const free = await seedTest(alpha, "ESR", "0");
+      expect(await guide(token)).toMatchObject({ tests: true, prices: false });
+
+      const tests = dataSource.getRepository(LabTest);
+      await tests.update(free.id, { price: "0.50" });
+      expect(await guide(token)).toMatchObject({ prices: true });
+
+      await tests.update(free.id, { sampleTypeId: null });
+      expect(await guide(token)).toMatchObject({ prices: false });
+
+      // Off the list, so nobody can be billed for it.
+      await tests.update(free.id, { status: "INACTIVE" });
+      expect(await guide(token)).toMatchObject({ prices: true });
     });
 
     it("leaves the report out where the plan makes none", async () => {
