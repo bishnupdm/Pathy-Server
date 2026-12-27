@@ -16,7 +16,7 @@ import { Doctor } from "../doctors/entities/doctor.entity.js";
 import { LabBranding } from "../documents/entities/lab-branding.entity.js";
 import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
-import { needsSpecimenConfiguration } from "../master-data/specimen-configuration.js";
+import { needsAttention } from "../master-data/specimen-configuration.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
@@ -148,12 +148,16 @@ let DashboardService = class DashboardService {
         return { ...first, logo, signatory, prices, doctor, payment, results, report };
     }
     async testsReady(context) {
-        const tests = await this.repositories.for(Test, context).find({
-            select: { id: true, name: true, price: true, requiresSpecimen: true, sampleTypeId: true },
-            where: { status: "ACTIVE" },
-        });
-        return (tests.length > 0 &&
-            tests.every((test) => test.price !== "0.00" && !needsSpecimenConfiguration(test)));
+        const tests = this.repositories.for(Test, context);
+        const [some, waiting] = await Promise.all([
+            tests.exists({ status: "ACTIVE" }),
+            tests
+                .createQueryBuilder("test")
+                .andWhere("test.status = 'ACTIVE'")
+                .andWhere(needsAttention("test"))
+                .getExists(),
+        ]);
+        return some && !waiting;
     }
     branchesInScope(context, requested) {
         const granted = [...context.authorizedBranchIds];

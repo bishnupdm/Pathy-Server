@@ -42,6 +42,8 @@ let CatalogueService = class CatalogueService {
                 continue;
             builder.andWhere(`record.${field} = :${field}`, { [field]: value });
         }
+        if (options.where)
+            builder.andWhere(options.where);
         const [rows, total] = await builder.getManyAndCount();
         return { rows, meta: paginatedMeta(page, pageSize, total) };
     }

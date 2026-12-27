@@ -15,7 +15,35 @@ import { Transform, Type } from "class-transformer";
 
 import { RESULT_TYPES } from "../../database/entities/status.js";
 import type { ResultType } from "../../database/entities/status.js";
-import { CODE_MESSAGE, CODE_PATTERN, bool, trim, upper } from "./catalogue.dto.js";
+import {
+  CatalogueQueryDto,
+  CODE_MESSAGE,
+  CODE_PATTERN,
+  bool,
+  trim,
+  upper,
+} from "./catalogue.dto.js";
+
+/** The list of tests, narrowed by what a test is or by what it is missing. */
+export class TestQueryDto extends CatalogueQueryDto {
+  @IsOptional()
+  @IsUUID()
+  departmentId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  sampleTypeId?: string;
+
+  @IsOptional()
+  @IsIn(RESULT_TYPES)
+  resultType?: ResultType;
+
+  /** Only the tests that cannot go on a bill as they are (`needsAttention`). */
+  @IsOptional()
+  @IsBoolean()
+  @Transform(bool)
+  attention?: boolean;
+}
 
 export class CreateTestDto {
   @IsString()
@@ -110,7 +138,7 @@ export class UpdateTestDto {
   @Transform(upper)
   code?: string;
 
-  @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string;
+  @IsOptional() @IsString() @MaxLength(2000) @Transform(trim) description?: string | null;
 
   /**
    * The three tenant-owned references, each nullable on the wire.
@@ -127,9 +155,9 @@ export class UpdateTestDto {
   @IsOptional() @IsUUID() sampleTypeId?: string | null;
   @IsOptional() @IsUUID() containerId?: string | null;
   @IsOptional() @IsNumberString({}, { message: "price must be a decimal amount" }) price?: string;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) turnaroundTime?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) turnaroundTime?: number | null;
   @IsOptional() @IsIn(RESULT_TYPES) resultType?: ResultType;
-  @IsOptional() @IsString() @MaxLength(200) @Transform(trim) method?: string;
+  @IsOptional() @IsString() @MaxLength(200) @Transform(trim) method?: string | null;
   @IsOptional() @IsIn(["ACTIVE", "INACTIVE"]) status?: "ACTIVE" | "INACTIVE";
 }
 

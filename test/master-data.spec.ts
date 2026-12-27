@@ -505,6 +505,79 @@ describe("master data", () => {
     });
   });
 
+  describe("narrowing the list of tests", () => {
+    const add = async (body: Record<string, unknown>, t = token) =>
+      dataOf<Record_>(
+        await request(httpServer(app)).post("/api/v1/tests").set(auth(t)).send(body).expect(201),
+      );
+    const codes = async (query: string) =>
+      dataOf<Record_[]>(
+        await request(httpServer(app)).get(`/api/v1/tests?${query}`).set(auth(token)).expect(200),
+      ).map((row) => row.code);
+
+    it("finds those with no price or no specimen type, and those of a department", async () => {
+      const ready = { requiresSpecimen: false, price: "250.00" };
+      await add({ name: "Ready", code: "READY", ...ready, departmentId: alpha.department.id });
+      await add({ name: "Free", code: "FREE", requiresSpecimen: false });
+      await add({ name: "No tube", code: "TUBE", price: "0.50" });
+      const gone = await add({ name: "Gone", code: "GONE" });
+      await request(httpServer(app))
+        .put(`/api/v1/tests/${gone.id}/status`)
+        .set(auth(token))
+        .send({ status: "INACTIVE" })
+        .expect(200);
+      await add({ name: "Theirs", code: "THEIRS" }, betaToken);
+
+      expect(await codes("attention=true")).toEqual(["FREE", "TUBE"]);
+      expect(await codes("attention=false")).toEqual(["FREE", "TUBE", "READY"]);
+      expect(await codes(`departmentId=${alpha.department.id}`)).toEqual(["READY"]);
+      expect(await codes(`departmentId=${alpha.department.id}&attention=true`)).toEqual([]);
+      expect(await codes(`departmentId=${beta.department.id}`)).toEqual([]);
+    });
+
+    it("narrows by specimen type and result type together", async () => {
+      const serum = dataOf<Record_>(
+        await request(httpServer(app))
+          .post("/api/v1/sample-types")
+          .set(auth(token))
+          .send({ name: "Serum", code: "SER" })
+          .expect(201),
+      );
+      const drawn = { requiresSpecimen: true, sampleTypeId: serum.id };
+      await add({ name: "Culture", code: "CULT", ...drawn, resultType: "MICROBIOLOGY" });
+      await add({ name: "Glucose", code: "GLU", ...drawn });
+      await add({ name: "Other", code: "OTHER", resultType: "MICROBIOLOGY" });
+
+      expect(await codes(`sampleTypeId=${serum.id}`)).toEqual(["CULT", "GLU"]);
+      expect(await codes("resultType=MICROBIOLOGY")).toEqual(["CULT", "OTHER"]);
+      expect(await codes(`sampleTypeId=${serum.id}&resultType=MICROBIOLOGY`)).toEqual(["CULT"]);
+      await request(httpServer(app))
+        .get("/api/v1/tests?resultType=NONSENSE")
+        .set(auth(token))
+        .expect(400);
+    });
+
+    it("clears what the form was emptied of", async () => {
+      const test = await add({
+        name: "Glucose",
+        code: "GLU",
+        method: "Trinder",
+        description: "Fasting",
+        turnaroundTime: 60,
+      });
+      const cleared = await request(httpServer(app))
+        .patch(`/api/v1/tests/${test.id}`)
+        .set(auth(token))
+        .send({ method: null, description: null, turnaroundTime: null })
+        .expect(200);
+      expect(dataOf(cleared)).toMatchObject({
+        method: null,
+        description: null,
+        turnaroundTime: null,
+      });
+    });
+  });
+
   describe("reference ranges are versioned, never edited", () => {
     async function seedParameter(): Promise<{ testId: string; parameterId: string }> {
       const test = dataOf<Record_>(

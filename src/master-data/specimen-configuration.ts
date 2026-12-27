@@ -38,6 +38,18 @@ export function needsSpecimenConfiguration(test: SpecimenConfigurable): boolean 
 }
 
 /**
+ * The tests somebody has to put right before they can go on a bill: one that
+ * `needsSpecimenConfiguration`, and one with no price, which would be billed at
+ * nothing. The list's filter and the Getting started guide both ask it here.
+ *
+ * The first half is `needsSpecimenConfiguration` again, for a query to use.
+ * They stay side by side, and `test/master-data.spec.ts` holds this one.
+ */
+export function needsAttention(alias: string): string {
+  return `(${alias}.price = 0 OR (${alias}.requiresSpecimen AND ${alias}.sampleTypeId IS NULL))`;
+}
+
+/**
  * Refuse, naming every test that has to be configured first.
  *
  * 409 rather than 400: the request is well formed and the caller has done

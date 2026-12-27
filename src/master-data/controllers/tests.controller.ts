@@ -19,11 +19,12 @@ import { RequirePermissions } from "../../roles/decorators/require-permissions.d
 import { CurrentTenant } from "../../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../../tenant/types/tenant-context.js";
 import { CatalogueService } from "../catalogue.service.js";
-import { CatalogueQueryDto, SetStatusDto } from "../dto/catalogue.dto.js";
+import { SetStatusDto } from "../dto/catalogue.dto.js";
 
 import { ImportTestsDto } from "../dto/test-import.dto.js";
-import { CreateTestDto, UpdateTestDto } from "../dto/test.dto.js";
+import { CreateTestDto, TestQueryDto, UpdateTestDto } from "../dto/test.dto.js";
 import { Test } from "../entities/test.entity.js";
+import { needsAttention } from "../specimen-configuration.js";
 import { TestImportService } from "../test-import.service.js";
 import { TestsService } from "../tests.service.js";
 
@@ -44,8 +45,15 @@ export class TestsController {
 
   @RequirePermissions("masterdata:read")
   @Get()
-  async list(@CurrentTenant() tenant: TenantContext, @Query() query: CatalogueQueryDto) {
-    const { rows, meta } = await this.catalogue.list(Test, tenant, query);
+  async list(@CurrentTenant() tenant: TenantContext, @Query() query: TestQueryDto) {
+    const { rows, meta } = await this.catalogue.list(Test, tenant, query, {
+      equals: {
+        departmentId: query.departmentId,
+        sampleTypeId: query.sampleTypeId,
+        resultType: query.resultType,
+      },
+      where: query.attention ? needsAttention("record") : undefined,
+    });
     return withMeta(rows, meta);
   }
 

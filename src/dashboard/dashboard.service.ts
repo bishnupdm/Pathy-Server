@@ -9,7 +9,7 @@ import { Doctor } from "../doctors/entities/doctor.entity.js";
 import { LabBranding } from "../documents/entities/lab-branding.entity.js";
 import { ReportSignatory } from "../files/entities/report-signatory.entity.js";
 import { Test } from "../master-data/entities/test.entity.js";
-import { needsSpecimenConfiguration } from "../master-data/specimen-configuration.js";
+import { needsAttention } from "../master-data/specimen-configuration.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Report } from "../reports/entities/report.entity.js";
@@ -418,20 +418,20 @@ export class DashboardService {
   }
 
   /**
-   * Whether every test in use can go on a bill at a price. One saved without a
-   * price is stored at nought and billed at nothing, and one with no specimen
-   * type is refused when it is ordered. Retired tests are on no bill.
+   * Whether there are tests in use and none is waiting on a price or a specimen
+   * type. Retired tests are on no bill.
    */
   private async testsReady(context: TenantContext): Promise<boolean> {
-    const tests = await this.repositories.for(Test, context).find({
-      select: { id: true, name: true, price: true, requiresSpecimen: true, sampleTypeId: true },
-      where: { status: "ACTIVE" },
-    });
-    // NUMERIC(12,2) arrives as text, so nought is always "0.00".
-    return (
-      tests.length > 0 &&
-      tests.every((test) => test.price !== "0.00" && !needsSpecimenConfiguration(test))
-    );
+    const tests = this.repositories.for(Test, context);
+    const [some, waiting] = await Promise.all([
+      tests.exists({ status: "ACTIVE" }),
+      tests
+        .createQueryBuilder("test")
+        .andWhere("test.status = 'ACTIVE'")
+        .andWhere(needsAttention("test"))
+        .getExists(),
+    ]);
+    return some && !waiting;
   }
 
   /**

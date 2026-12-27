@@ -49,7 +49,12 @@ export class CatalogueService {
     entity: EntityTarget<T>,
     context: TenantContext,
     query: CatalogueQueryDto,
-    options: { searchFields?: readonly string[]; equals?: Readonly<Record<string, unknown>> } = {},
+    options: {
+      searchFields?: readonly string[];
+      equals?: Readonly<Record<string, unknown>>;
+      /** A condition of the resource's own on `record`. Never from a request. */
+      where?: string;
+    } = {},
   ): Promise<Paginated<T>> {
     const { page, pageSize, skip, take } = paginationOf(query);
     const fields = options.searchFields ?? ["name", "code"];
@@ -78,6 +83,8 @@ export class CatalogueService {
       if (value === undefined) continue;
       builder.andWhere(`record.${field} = :${field}`, { [field]: value });
     }
+
+    if (options.where) builder.andWhere(options.where);
 
     const [rows, total] = await builder.getManyAndCount();
 

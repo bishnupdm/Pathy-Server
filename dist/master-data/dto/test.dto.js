@@ -10,7 +10,34 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 import { IsBoolean, IsIn, IsInt, IsNumberString, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, MinLength, } from "class-validator";
 import { Transform, Type } from "class-transformer";
 import { RESULT_TYPES } from "../../database/entities/status.js";
-import { CODE_MESSAGE, CODE_PATTERN, bool, trim, upper } from "./catalogue.dto.js";
+import { CatalogueQueryDto, CODE_MESSAGE, CODE_PATTERN, bool, trim, upper, } from "./catalogue.dto.js";
+export class TestQueryDto extends CatalogueQueryDto {
+    departmentId;
+    sampleTypeId;
+    resultType;
+    attention;
+}
+__decorate([
+    IsOptional(),
+    IsUUID(),
+    __metadata("design:type", String)
+], TestQueryDto.prototype, "departmentId", void 0);
+__decorate([
+    IsOptional(),
+    IsUUID(),
+    __metadata("design:type", String)
+], TestQueryDto.prototype, "sampleTypeId", void 0);
+__decorate([
+    IsOptional(),
+    IsIn(RESULT_TYPES),
+    __metadata("design:type", String)
+], TestQueryDto.prototype, "resultType", void 0);
+__decorate([
+    IsOptional(),
+    IsBoolean(),
+    Transform(bool),
+    __metadata("design:type", Boolean)
+], TestQueryDto.prototype, "attention", void 0);
 export class CreateTestDto {
     name;
     code;
@@ -133,7 +160,7 @@ __decorate([
     IsString(),
     MaxLength(2000),
     Transform(trim),
-    __metadata("design:type", String)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "description", void 0);
 __decorate([
     IsOptional(),
@@ -166,7 +193,7 @@ __decorate([
     Type(() => Number),
     IsInt(),
     Min(1),
-    __metadata("design:type", Number)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "turnaroundTime", void 0);
 __decorate([
     IsOptional(),
@@ -178,7 +205,7 @@ __decorate([
     IsString(),
     MaxLength(200),
     Transform(trim),
-    __metadata("design:type", String)
+    __metadata("design:type", Object)
 ], UpdateTestDto.prototype, "method", void 0);
 __decorate([
     IsOptional(),
