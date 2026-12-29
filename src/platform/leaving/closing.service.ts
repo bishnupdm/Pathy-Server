@@ -226,7 +226,8 @@ export class ClosingService {
     labId: string | null,
   ): Promise<Laboratory> {
     const [lab] = await manager.query<Laboratory[]>(
-      `SELECT "name", "code", "status" FROM "tenants" WHERE "id" = $1 FOR UPDATE`,
+      `SELECT "name", "code", "status" FROM "tenants"
+        WHERE "id" = $1 AND "status" <> 'MASTER' FOR UPDATE`,
       [tenantId],
     );
     if (!lab) {

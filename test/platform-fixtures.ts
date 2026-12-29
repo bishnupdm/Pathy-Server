@@ -8,7 +8,7 @@ import type { OperatorRole } from "../src/platform/operators.service.js";
 import { dataOf, httpServer, seedTenant } from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
 
-type Method = "get" | "post" | "put" | "delete";
+type Method = "get" | "post" | "put" | "patch" | "delete";
 export type Call = (method: Method, path: string, body?: object) => request.Test;
 
 /**

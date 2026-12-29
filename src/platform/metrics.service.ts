@@ -103,7 +103,8 @@ WITH "ends" AS (
    WHERE t."trial_ends_at" <= now()
 )
 SELECT to_char(e."month", 'YYYY-MM') AS "month",
-       (SELECT count(*)::int FROM "tenants" t WHERE ${MONTH(`t."created_at"`)} = e."month")
+       (SELECT count(*)::int FROM "tenants" t
+         WHERE t."status" <> 'MASTER' AND ${MONTH(`t."created_at"`)} = e."month")
          AS "joined",
        (SELECT count(*)::int FROM "paying" p WHERE p."month" = e."month") AS "paying",
        (SELECT count(*)::int FROM "paying" p WHERE p."month" = e."month" AND NOT EXISTS (

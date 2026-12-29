@@ -21,6 +21,7 @@ import { FormulaService } from "./formula.service.js";
 import { PackagesService } from "./packages.service.js";
 import { ReferenceRangesService } from "./reference-ranges.service.js";
 import { TestImportService } from "./test-import.service.js";
+import { TestParametersService } from "./test-parameters.service.js";
 import { TestsService } from "./tests.service.js";
 let MasterDataModule = class MasterDataModule {
 };
@@ -42,12 +43,20 @@ MasterDataModule = __decorate([
         providers: [
             CatalogueService,
             TestsService,
+            TestParametersService,
             TestImportService,
             ReferenceRangesService,
             PackagesService,
             FormulaService,
         ],
-        exports: [CatalogueService, FormulaService, ReferenceRangesService],
+        exports: [
+            CatalogueService,
+            FormulaService,
+            ReferenceRangesService,
+            TestsService,
+            TestParametersService,
+            TestImportService,
+        ],
     })
 ], MasterDataModule);
 export { MasterDataModule };

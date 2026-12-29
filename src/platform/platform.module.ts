@@ -4,6 +4,7 @@ import { JwtModule } from "@nestjs/jwt";
 
 import { AuthModule } from "../auth/auth.module.js";
 import { FilesModule } from "../files/files.module.js";
+import { MasterDataModule } from "../master-data/master-data.module.js";
 import { PdfModule } from "../pdf/pdf.module.js";
 import { ReportsModule } from "../reports/reports.module.js";
 import {
@@ -28,6 +29,13 @@ import { ErrorsService } from "./errors.service.js";
 import { LaboratoriesService } from "./laboratories.service.js";
 import { ClosingService } from "./leaving/closing.service.js";
 import { ExportsService } from "./leaving/exports.service.js";
+import {
+  MasterItemsController,
+  MasterListsController,
+  MasterTestsController,
+} from "./master-data/master-data.controllers.js";
+import { MasterDataService } from "./master-data/master-data.service.js";
+import { MasterListsService } from "./master-data/master-lists.service.js";
 import { MetricsService } from "./metrics.service.js";
 import { NoticesService } from "./notices.service.js";
 import { OperatorGuard } from "./operator.guard.js";
@@ -41,7 +49,6 @@ import {
   PlatformLogController,
   PlatformMetricsController,
   PlatformSessionController,
-  PlatformStarterTestsController,
   PlatformTeamController,
   PlatformTicketsController,
 } from "./platform.controllers.js";
@@ -63,7 +70,6 @@ import {
 import { SignupsController } from "./signups.controller.js";
 import { SignupsService } from "./signups.service.js";
 import { SsoService } from "./sso.service.js";
-import { StarterTestsService } from "./starter-tests.service.js";
 import { TeamService } from "./team.service.js";
 import { TicketsService } from "./tickets.service.js";
 
@@ -74,7 +80,14 @@ import { TicketsService } from "./tickets.service.js";
  */
 @Module({
   // Its own `JwtService`, holding no key: it only reads what a provider signed.
-  imports: [AuthModule, FilesModule, JwtModule.register({}), PdfModule, ReportsModule],
+  imports: [
+    AuthModule,
+    FilesModule,
+    JwtModule.register({}),
+    MasterDataModule,
+    PdfModule,
+    ReportsModule,
+  ],
   controllers: [
     SignupsController,
     PublicPlansController,
@@ -90,7 +103,9 @@ import { TicketsService } from "./tickets.service.js";
     PlatformSessionController,
     PlatformTeamController,
     PlatformLaboratoriesController,
-    PlatformStarterTestsController,
+    MasterListsController,
+    MasterTestsController,
+    MasterItemsController,
     PlatformInvitationsController,
     PlatformErrorsController,
     PlatformTicketsController,
@@ -114,7 +129,8 @@ import { TicketsService } from "./tickets.service.js";
     NoticesService,
     SignupsService,
     LaboratoriesService,
-    StarterTestsService,
+    MasterDataService,
+    MasterListsService,
     MetricsService,
     ErrorsService,
     TicketsService,

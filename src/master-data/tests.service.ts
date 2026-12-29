@@ -3,8 +3,9 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
+import type { Paginated } from "../common/http/pagination.dto.js";
 import { CatalogueService } from "./catalogue.service.js";
-import { assertSpecimenStated } from "./specimen-configuration.js";
+import { assertSpecimenStated, needsAttention } from "./specimen-configuration.js";
 import { Container } from "./entities/container.entity.js";
 import { Department } from "./entities/department.entity.js";
 import { ReferenceRange } from "./entities/reference-range.entity.js";
@@ -12,7 +13,7 @@ import { SampleType } from "./entities/sample-type.entity.js";
 import { TestParameterOption } from "./entities/test-parameter-option.entity.js";
 import { TestParameter } from "./entities/test-parameter.entity.js";
 import { Test } from "./entities/test.entity.js";
-import type { CreateTestDto, UpdateTestDto } from "./dto/test.dto.js";
+import type { CreateTestDto, TestQueryDto, UpdateTestDto } from "./dto/test.dto.js";
 
 /**
  * Whether this body says anything at all about the test's specimen.
@@ -42,6 +43,17 @@ export class TestsService {
     private readonly catalogue: CatalogueService,
     private readonly repositories: TenantRepositoryFactory,
   ) {}
+
+  list(context: TenantContext, query: TestQueryDto): Promise<Paginated<Test>> {
+    return this.catalogue.list(Test, context, query, {
+      equals: {
+        departmentId: query.departmentId,
+        sampleTypeId: query.sampleTypeId,
+        resultType: query.resultType,
+      },
+      where: query.attention ? needsAttention("record") : undefined,
+    });
+  }
 
   async create(context: TenantContext, dto: CreateTestDto): Promise<Test> {
     await this.assertReferencesOwned(context, dto);

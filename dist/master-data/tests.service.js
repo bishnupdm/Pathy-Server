@@ -11,7 +11,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { CatalogueService } from "./catalogue.service.js";
-import { assertSpecimenStated } from "./specimen-configuration.js";
+import { assertSpecimenStated, needsAttention } from "./specimen-configuration.js";
 import { Container } from "./entities/container.entity.js";
 import { Department } from "./entities/department.entity.js";
 import { ReferenceRange } from "./entities/reference-range.entity.js";
@@ -30,6 +30,16 @@ let TestsService = class TestsService {
     constructor(catalogue, repositories) {
         this.catalogue = catalogue;
         this.repositories = repositories;
+    }
+    list(context, query) {
+        return this.catalogue.list(Test, context, query, {
+            equals: {
+                departmentId: query.departmentId,
+                sampleTypeId: query.sampleTypeId,
+                resultType: query.resultType,
+            },
+            where: query.attention ? needsAttention("record") : undefined,
+        });
     }
     async create(context, dto) {
         await this.assertReferencesOwned(context, dto);

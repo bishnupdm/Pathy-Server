@@ -1,7 +1,8 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { DataSource, In, IsNull } from "typeorm";
 import type { EntityManager } from "typeorm";
 
+import { ApiErrorCode } from "../common/http/api-error-code.js";
 import type { PatientGender } from "../database/entities/status.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
@@ -95,6 +96,14 @@ export class ReferenceRangesService {
     const ageUnit = dto.ageUnit ?? "YEAR";
     const ageMin = dto.ageMin ?? null;
     const ageMax = dto.ageMax ?? null;
+
+    // The two CHECK constraints, said in words.
+    if (ageMin !== null && ageMax !== null && ageMin > ageMax) {
+      throw refused("The first age is more than the last.");
+    }
+    if (dto.lowValue && dto.highValue && Number(dto.lowValue) > Number(dto.highValue)) {
+      throw refused("The lowest normal value is more than the highest.");
+    }
 
     const publish = async (manager: EntityManager): Promise<ReferenceRange> => {
       const repository = manager.getRepository(ReferenceRange);
@@ -238,3 +247,6 @@ export class ReferenceRangesService {
     return range;
   }
 }
+
+const refused = (message: string) =>
+  new BadRequestException({ code: ApiErrorCode.VALIDATION_FAILED, message });

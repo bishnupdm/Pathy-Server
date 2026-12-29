@@ -45,7 +45,7 @@ export interface LaboratoryUse {
   /** The last time anybody signed in or saved something. */
   lastUsedAt: Date | null;
   storageBytes: string;
-  /** In its test list. None, and it can be given the starter list. */
+  /** In its test list. None, and it can be given the master list. */
   tests: number;
 }
 
@@ -251,7 +251,7 @@ export class LaboratoriesService {
     const rows = await manager.query<LaboratoryRow[]>(
       `SELECT "name", "status", "reports_included" AS "reportsIncluded",
               "trial_ends_at" AS "trialEndsAt"
-         FROM "tenants" WHERE "id" = $1 FOR UPDATE`,
+         FROM "tenants" WHERE "id" = $1 AND "status" <> 'MASTER' FOR UPDATE`,
       [id],
     );
     if (!rows[0]) throw notFound();

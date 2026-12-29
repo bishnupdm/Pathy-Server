@@ -12,6 +12,11 @@ const PARAMETER = `
     JOIN "test_parameters" np ON np."test_id" = n."id" AND np."code" = op."code"
    WHERE op."id" = s."test_parameter_id" AND op."tenant_id" = $1`;
 
+const IN_USE = `s."status" = 'ACTIVE'`;
+/** Also a retired one that a test still names, or the test would lose it. */
+const inUseBy = (column: string) => `(${IN_USE} OR EXISTS (
+  SELECT 1 FROM "tests" x WHERE x."${column}" = s."id" AND x."status" = 'ACTIVE'))`;
+
 interface Copy {
   readonly table: string;
   readonly columns: readonly string[];
@@ -22,13 +27,30 @@ interface Copy {
 
 /** In order: each names only what is above it. */
 const COPIES: readonly Copy[] = [
-  { table: "departments", columns: ["name", "code", "status"] },
-  { table: "sample_types", columns: ["name", "code", "description", "status"] },
-  { table: "containers", columns: ["name", "code", "description", "status"] },
-  { table: "organisms", columns: ["name", "code", "gram_stain", "description", "status"] },
+  {
+    table: "departments",
+    columns: ["name", "code", "status"],
+    where: inUseBy("department_id"),
+  },
+  {
+    table: "sample_types",
+    columns: ["name", "code", "description", "status"],
+    where: inUseBy("sample_type_id"),
+  },
+  {
+    table: "containers",
+    columns: ["name", "code", "description", "status"],
+    where: inUseBy("container_id"),
+  },
+  {
+    table: "organisms",
+    columns: ["name", "code", "gram_stain", "description", "status"],
+    where: IN_USE,
+  },
   {
     table: "antibiotics",
     columns: ["name", "code", "antibiotic_class", "description", "display_order", "status"],
+    where: IN_USE,
   },
   {
     table: "narrative_templates",
@@ -43,6 +65,7 @@ const COPIES: readonly Copy[] = [
       "status",
     ],
     links: { sample_type_id: { find: byCode("sample_types", "sample_type_id"), optional: true } },
+    where: IN_USE,
   },
   {
     table: "tests",
@@ -62,6 +85,7 @@ const COPIES: readonly Copy[] = [
       sample_type_id: { find: byCode("sample_types", "sample_type_id"), optional: true },
       container_id: { find: byCode("containers", "container_id"), optional: true },
     },
+    where: IN_USE,
   },
   {
     table: "test_parameters",
@@ -96,7 +120,14 @@ const COPIES: readonly Copy[] = [
     columns: ["kind", "title", "body", "display_order"],
     links: { test_id: { find: byCode("tests", "test_id") } },
   },
-  { table: "packages", columns: ["name", "code", "description", "price", "status"] },
+  {
+    table: "packages",
+    columns: ["name", "code", "description", "price", "status"],
+    // Its price is for all of its tests, so it is not copied short of one.
+    where: `${IN_USE} AND NOT EXISTS (
+      SELECT 1 FROM "package_tests" i JOIN "tests" x ON x."id" = i."test_id"
+       WHERE i."package_id" = s."id" AND x."status" <> 'ACTIVE')`,
+  },
   {
     table: "package_tests",
     columns: [],
@@ -130,14 +161,14 @@ function statementFor({ table, columns, links = {}, where }: Copy): string {
 }
 
 /**
- * Gives a new laboratory its own copy of another's test list: the tests with
- * their parameters, normal ranges, prices and specimens, and the packages.
+ * Copies one test list to where there is none: the tests in use with their
+ * parameters, normal ranges, prices and specimens, and the packages.
  *
- * **Copied, never shared.** Every row belongs to the new laboratory from then
- * on, so what either one changes later is seen by nobody else. No patient, case,
- * person or picture is read. It crosses from one laboratory to another, which
- * `TenantScopedRepository` exists to prevent, so it is for `provisionLaboratory`
- * and `StarterTestsService`, and no laboratory can ask for it.
+ * **Copied, never shared.** Every row belongs to its new place from then on, so
+ * what either one changes later is seen by nobody else. No patient, case, person
+ * or picture is read. It crosses from one tenant to another, which
+ * `TenantScopedRepository` exists to prevent, so one of the two is always the
+ * master list, and no laboratory can ask for it.
  *
  * A department or a tube it already has under the same code is used as it is.
  * Call it inside a transaction. How many tests it has now, or null, with nothing

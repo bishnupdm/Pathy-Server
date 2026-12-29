@@ -301,7 +301,7 @@ describe("the platform", () => {
       expect((await me(renewed.accessToken)).activeTenant).not.toBeNull();
     });
 
-    it("starts with its own copy of a laboratory's tests, and neither sees the other's changes", async () => {
+    it("starts with its own copy of the master list, and neither sees the other's changes", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       const from = alpha.tenant.id;
       const add = async (sql: string, ...values: unknown[]): Promise<string> =>
@@ -321,7 +321,7 @@ describe("the platform", () => {
         blood,
         tube,
       );
-      await add(
+      const old = await add(
         `INSERT INTO "tests" ("tenant_id", "name", "code", "status") VALUES ($1, 'Old', 'OLD', 'INACTIVE')`,
       );
       const hb = await add(
@@ -369,16 +369,31 @@ describe("the platform", () => {
         pack,
         cbc,
       );
+      // Not copied: a range that was replaced, what is retired, and a package
+      // that would be short of a test.
+      const left = [replaced, old];
+      const short = await add(
+        `INSERT INTO "packages" ("tenant_id", "name", "code", "price") VALUES ($1, 'Big', 'BIG', 900)`,
+      );
+      left.push(short);
+      for (const test of [cbc, old]) {
+        left.push(
+          await add(
+            `INSERT INTO "package_tests" ("tenant_id", "package_id", "test_id") VALUES ($1, $2, $3)`,
+            short,
+            test,
+          ),
+        );
+      }
 
-      // Chosen on the admin site.
+      // The master list begins as a copy of theirs.
       const { call } = await asOperator();
-      expect(dataOf(await call("get", "starter-tests").expect(200))).toEqual({
-        tenantId: null,
-        laboratories: [{ id: from, code: alpha.tenant.code, name: alpha.tenant.name, tests: 2 }],
-      });
+      expect(dataOf(await call("get", "master-data/sources").expect(200))).toEqual([
+        { id: from, code: alpha.tenant.code, name: alpha.tenant.name, tests: 1 },
+      ]);
       expect(
-        dataOf(await call("put", "starter-tests", { tenantId: from }).expect(200)),
-      ).toMatchObject({ tenantId: from });
+        dataOf(await call("post", "master-data/start", { tenantId: from }).expect(200)),
+      ).toEqual({ tests: 1 });
 
       const platform = Reflect.get(app.get(SignupsService), "platform") as {
         signupNeedsApproval: boolean;
@@ -414,8 +429,8 @@ describe("the platform", () => {
         (
           await dataSource.query<{ row: string }[]>(
             `SELECT (to_jsonb(x) - $2::text[])::text AS "row" FROM "${table}" x
-              WHERE "tenant_id" = $1 AND "id" <> $3 ORDER BY 1`,
-            [tenantId, `${OWN} ${LINKS}`.split(" "), replaced],
+              WHERE "tenant_id" = $1 AND "id" <> ALL($3) ORDER BY 1`,
+            [tenantId, `${OWN} ${LINKS}`.split(" "), left],
           )
         ).map(({ row }) => row);
       for (const table of TABLES) {
@@ -468,11 +483,12 @@ describe("the platform", () => {
         ),
       ).toEqual([
         { tenant_id: from, price: "111.00" },
+        { tenant_id: expect.any(String) as string, price: "250.50" },
         { tenant_id: to, price: "999.00" },
       ]);
     });
 
-    it("gives the starter tests to one opened without them, once", async () => {
+    it("gives the master list to one opened without it, once", async () => {
       await signUp();
       const alpha = await seedTenant(dataSource, passwords, "ALPHA");
       const [made] = await dataSource.query<{ id: string }[]>(
@@ -483,16 +499,20 @@ describe("the platform", () => {
       const lab = `laboratories/${made?.id ?? ""}`;
       const give = (status: number) => call("post", `${lab}/starter-tests`).expect(status);
 
-      // Nobody chosen, then one with nothing to copy.
-      expect(errorOf(await give(409)).message).toContain("choose in Settings");
-      await call("put", "starter-tests", { tenantId: alpha.tenant.id }).expect(404);
-      await call("put", "starter-tests", { tenantId: "mine" }).expect(400);
+      const start = (tenantId: string) => call("post", "master-data/start", { tenantId });
+
+      // Nothing to give, then nothing to begin it from.
+      expect(errorOf(await give(409)).message).toContain("no tests to give");
+      await start(alpha.tenant.id).expect(409);
+      await start(randomUUID()).expect(404);
+      await start("mine").expect(400);
 
       await dataSource.query(
         `INSERT INTO "tests" ("tenant_id", "name", "code", "department_id") VALUES ($1, 'Urea', 'UREA', $2)`,
         [alpha.tenant.id, alpha.department.id],
       );
-      await call("put", "starter-tests", { tenantId: alpha.tenant.id }).expect(200);
+      await start(alpha.tenant.id).expect(200);
+      expect(errorOf(await start(alpha.tenant.id).expect(409)).message).toContain("already");
       // It has made a department of that code itself. The test goes under it.
       await dataSource.query(
         `INSERT INTO "departments" ("tenant_id", "name", "code") VALUES ($1, 'My chemistry', 'BIO')`,
@@ -511,10 +531,9 @@ describe("the platform", () => {
 
       // It has its own now, and nothing is written over.
       expect(errorOf(await give(409)).message).toContain("already has tests");
-      await call("put", "starter-tests", { tenantId: null }).expect(200);
       const log = dataOf<{ action: string }[]>(await call("get", "log").expect(200));
       expect(log.map(({ action }) => action)).toEqual(
-        expect.arrayContaining(["starter-tests.chosen", "starter-tests.given"]),
+        expect.arrayContaining(["master.started", "starter-tests.given"]),
       );
     });
 

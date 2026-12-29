@@ -32,7 +32,6 @@ import {
   OperatorLoginDto,
   OperatorRoleDto,
   ReportsIncludedDto,
-  StarterTestsDto,
   SuspendDto,
 } from "./dto/platform.dto.js";
 import { CloseDto, LabIdDto } from "./dto/leaving.dto.js";
@@ -40,6 +39,7 @@ import { ResolveTicketDto, TicketQueryDto } from "./dto/ticket.dto.js";
 import { ErrorsService } from "./errors.service.js";
 import { LaboratoriesService } from "./laboratories.service.js";
 import { ClosingService } from "./leaving/closing.service.js";
+import { MasterListsService } from "./master-data/master-lists.service.js";
 import { MetricsService } from "./metrics.service.js";
 import {
   BeforeSignIn,
@@ -55,7 +55,6 @@ import { PlatformLogService } from "./platform-log.service.js";
 import type { Actor } from "./platform-log.service.js";
 import { SignupsService } from "./signups.service.js";
 import { SsoService } from "./sso.service.js";
-import { StarterTestsService } from "./starter-tests.service.js";
 import { TeamService } from "./team.service.js";
 import { TicketsService } from "./tickets.service.js";
 
@@ -214,7 +213,7 @@ export class PlatformLaboratoriesController {
     private readonly laboratories: LaboratoriesService,
     private readonly agreements: AgreementsService,
     private readonly closing: ClosingService,
-    private readonly starter: StarterTestsService,
+    private readonly master: MasterListsService,
   ) {}
 
   @Get()
@@ -258,12 +257,12 @@ export class PlatformLaboratoriesController {
     return this.laboratories.reopen(actor, id);
   }
 
-  /** A copy of the starter list, for one that has no tests. */
+  /** A copy of the master test list, for one that has no tests. */
   @OperatorMay("SUPPORT")
   @Post(":id/starter-tests")
   @HttpCode(HttpStatus.OK)
   giveTests(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
-    return this.starter.give(actor, id);
+    return this.master.give(actor, id);
   }
 
   /** With thirty days' notice while anybody can sign in, and at once when nobody can. */
@@ -306,24 +305,6 @@ export class PlatformLaboratoriesController {
     @Body() dto: ReportsIncludedDto,
   ) {
     return this.laboratories.setReports(actor, id, dto.included);
-  }
-}
-
-/** Whose test list a new laboratory gets its own copy of. */
-@PlatformController("starter-tests")
-export class PlatformStarterTestsController {
-  constructor(private readonly starter: StarterTestsService) {}
-
-  @Get()
-  read() {
-    return this.starter.read();
-  }
-
-  /** Owners only: that laboratory's prices go to every new one. */
-  @OperatorMay()
-  @Put()
-  choose(@CurrentOperator() actor: Actor, @Body() dto: StarterTestsDto) {
-    return this.starter.choose(actor, dto.tenantId);
   }
 }
 

@@ -20,7 +20,6 @@ import { SetStatusDto } from "../dto/catalogue.dto.js";
 import { ImportTestsDto } from "../dto/test-import.dto.js";
 import { CreateTestDto, TestQueryDto, UpdateTestDto } from "../dto/test.dto.js";
 import { Test } from "../entities/test.entity.js";
-import { needsAttention } from "../specimen-configuration.js";
 import { TestImportService } from "../test-import.service.js";
 import { TestsService } from "../tests.service.js";
 let TestsController = class TestsController {
@@ -33,14 +32,7 @@ let TestsController = class TestsController {
         this.imports = imports;
     }
     async list(tenant, query) {
-        const { rows, meta } = await this.catalogue.list(Test, tenant, query, {
-            equals: {
-                departmentId: query.departmentId,
-                sampleTypeId: query.sampleTypeId,
-                resultType: query.resultType,
-            },
-            where: query.attention ? needsAttention("record") : undefined,
-        });
+        const { rows, meta } = await this.tests.list(tenant, query);
         return withMeta(rows, meta);
     }
     findOne(tenant, id) {

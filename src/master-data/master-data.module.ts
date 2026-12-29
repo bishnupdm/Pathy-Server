@@ -16,6 +16,7 @@ import { FormulaService } from "./formula.service.js";
 import { PackagesService } from "./packages.service.js";
 import { ReferenceRangesService } from "./reference-ranges.service.js";
 import { TestImportService } from "./test-import.service.js";
+import { TestParametersService } from "./test-parameters.service.js";
 import { TestsService } from "./tests.service.js";
 
 /**
@@ -49,6 +50,7 @@ import { TestsService } from "./tests.service.js";
   providers: [
     CatalogueService,
     TestsService,
+    TestParametersService,
     TestImportService,
     ReferenceRangesService,
     PackagesService,
@@ -59,6 +61,16 @@ import { TestsService } from "./tests.service.js";
   // for itself. `FormulaService` stays the only thing that evaluates a
   // formula, and `ReferenceRangesService` the only thing that decides which
   // range applied to a patient on a date.
-  exports: [CatalogueService, FormulaService, ReferenceRangesService],
+  //
+  // The other three are for the admin site, which edits the list new
+  // laboratories are given through the same services (`platform/master-data/`).
+  exports: [
+    CatalogueService,
+    FormulaService,
+    ReferenceRangesService,
+    TestsService,
+    TestParametersService,
+    TestImportService,
+  ],
 })
 export class MasterDataModule {}

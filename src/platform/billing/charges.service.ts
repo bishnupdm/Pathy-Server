@@ -580,7 +580,7 @@ export class ChargesService {
 
   private async lock(manager: EntityManager, tenantId: string): Promise<void> {
     const rows = await manager.query<unknown[]>(
-      `SELECT 1 FROM "tenants" WHERE "id" = $1 FOR UPDATE`,
+      `SELECT 1 FROM "tenants" WHERE "id" = $1 AND "status" <> 'MASTER' FOR UPDATE`,
       [tenantId],
     );
     if (rows.length === 0) {

@@ -7,8 +7,9 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { DataSource, In, IsNull } from "typeorm";
+import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import { ReferenceRange } from "./entities/reference-range.entity.js";
 const AGE_IN_RANGE_UNIT = `
@@ -43,6 +44,12 @@ let ReferenceRangesService = class ReferenceRangesService {
         const ageUnit = dto.ageUnit ?? "YEAR";
         const ageMin = dto.ageMin ?? null;
         const ageMax = dto.ageMax ?? null;
+        if (ageMin !== null && ageMax !== null && ageMin > ageMax) {
+            throw refused("The first age is more than the last.");
+        }
+        if (dto.lowValue && dto.highValue && Number(dto.lowValue) > Number(dto.highValue)) {
+            throw refused("The lowest normal value is more than the highest.");
+        }
         const publish = async (manager) => {
             const repository = manager.getRepository(ReferenceRange);
             const now = new Date();
@@ -130,4 +137,5 @@ ReferenceRangesService = __decorate([
         DataSource])
 ], ReferenceRangesService);
 export { ReferenceRangesService };
+const refused = (message) => new BadRequestException({ code: ApiErrorCode.VALIDATION_FAILED, message });
 //# sourceMappingURL=reference-ranges.service.js.map

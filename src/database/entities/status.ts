@@ -18,6 +18,13 @@ export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 export const TENANT_STATUSES = ["PENDING", ...ACCOUNT_STATUSES] as const;
 export type TenantStatus = (typeof TENANT_STATUSES)[number];
 
+/**
+ * The status of the one row in `tenants` that is no laboratory: it holds the test
+ * list new laboratories are given (docs/DATABASE.md §52.1). Not among the statuses
+ * above, because nothing may move a laboratory into it or out of it.
+ */
+export const MASTER_STATUS = "MASTER";
+
 /** Configuration records, which are simply in use or retired. */
 export const RECORD_STATUSES = ["ACTIVE", "INACTIVE"] as const;
 export type RecordStatus = (typeof RECORD_STATUSES)[number];

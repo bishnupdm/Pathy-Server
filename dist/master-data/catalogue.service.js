@@ -90,8 +90,8 @@ let CatalogueService = class CatalogueService {
                 throw new ConflictException({
                     code: ApiErrorCode.CONFLICT,
                     message: typeof code === "string"
-                        ? `The code "${code}" is already used in this laboratory.`
-                        : "That code is already used in this laboratory.",
+                        ? `The code "${code}" is already used.`
+                        : "That code is already used.",
                 });
             }
             throw error;
