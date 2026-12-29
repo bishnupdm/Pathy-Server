@@ -381,7 +381,7 @@ export class SignupsService {
   /** Never fails the signup: the laboratory is in the list either way. */
   private tellOperators(signup: SignupRow): void {
     void this.operators
-      .activeEmails()
+      .emailsOf("laboratories:manage")
       .then(async (to) => {
         if (to.length === 0 || !this.mail.available()) return;
         const adminSite = this.platform.adminOrigins[0];

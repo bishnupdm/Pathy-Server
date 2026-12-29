@@ -35,12 +35,13 @@ import { sendPdf } from "./send-pdf.js";
 export class PlatformSettingsController {
   constructor(private readonly settings: PlatformSettingsService) {}
 
+  @OperatorMay("billing:view")
   @Get()
   read() {
     return this.settings.read();
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Put()
   save(@CurrentOperator() actor: Actor, @Body() dto: SettingsDto) {
     return this.settings.save(actor, dto);
@@ -59,18 +60,19 @@ export class PlatformSettingsController {
 export class PlatformPlansController {
   constructor(private readonly plans: PlansService) {}
 
+  @OperatorMay("billing:view")
   @Get()
   list() {
     return this.plans.list();
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Post()
   create(@CurrentOperator() actor: Actor, @Body() dto: PlanDto) {
     return this.plans.create(actor, dto);
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Put(":id")
   update(
     @CurrentOperator() actor: Actor,
@@ -88,18 +90,20 @@ export class PlatformInvoicesController {
     private readonly charges: ChargesService,
   ) {}
 
+  @OperatorMay("billing:view")
   @Get()
   async list(@Query() query: InvoiceQueryDto) {
     const { rows, meta } = await this.invoices.list(query);
     return withMeta(rows, meta);
   }
 
+  @OperatorMay("billing:view")
   @Get(":id/pdf")
   async pdf(@Param("id", ParseUUIDPipe) id: string, @Res() response: Response) {
     sendPdf(response, await this.invoices.pdf(id, null));
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Post(":id/paid")
   @HttpCode(HttpStatus.OK)
   async paid(
@@ -111,7 +115,7 @@ export class PlatformInvoicesController {
     return { paid: true };
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Post(":id/void")
   @HttpCode(HttpStatus.OK)
   async void(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -128,12 +132,13 @@ export class PlatformLaboratoryPlanController {
     private readonly charges: ChargesService,
   ) {}
 
+  @OperatorMay("billing:view")
   @Get()
   read(@Param("id", ParseUUIDPipe) id: string) {
     return this.view.read(id, true);
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Put()
   async agree(
     @CurrentOperator() actor: Actor,
@@ -144,7 +149,7 @@ export class PlatformLaboratoryPlanController {
     return this.view.read(id, true);
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Post("choose")
   @HttpCode(HttpStatus.OK)
   async choose(
@@ -156,7 +161,7 @@ export class PlatformLaboratoryPlanController {
     return this.view.read(id, true);
   }
 
-  @OperatorMay("BILLING")
+  @OperatorMay("billing:manage")
   @Put("details")
   async saveDetails(
     @CurrentOperator() actor: Actor,

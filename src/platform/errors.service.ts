@@ -26,7 +26,9 @@ const MATCHING = `
   FROM "server_errors" e LEFT JOIN "tenants" t ON t."code" = e."lab_id"
  WHERE (e."resolved_at" IS NOT NULL) = $1
    AND ($2 = '' OR e."lab_id" ILIKE $2 OR t."name" ILIKE $2 OR e."happened_in" ILIKE $2
-        OR e."last_request_id" ILIKE $2)`;
+        OR e."last_request_id" ILIKE $2
+        OR EXISTS (SELECT 1 FROM "support_tickets" s
+                    WHERE s."error_id" = e."id" AND s."reference" ILIKE $2))`;
 
 /** Reads the list that `ErrorListService` writes (docs/API.md §25.6). */
 @Injectable()

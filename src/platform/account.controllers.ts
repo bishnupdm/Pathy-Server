@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Param,
   ParseUUIDPipe,
   Post,
@@ -20,8 +21,10 @@ import { CredentialsService } from "../auth/credentials.service.js";
 import { CurrentUser } from "../auth/decorators/current-user.decorator.js";
 import { HEAVY, RequestCost } from "../auth/decorators/request-cost.decorator.js";
 import type { AuthenticatedUser } from "../auth/types/authenticated-user.js";
+import { ErrorListService } from "../common/alerts/error-list.service.js";
 import { withMeta } from "../common/http/api-response.js";
 import { PaginationQueryDto } from "../common/http/pagination.dto.js";
+import { requestIdOf } from "../common/middleware/request-id.middleware.js";
 import { CurrentTenant } from "../tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { AccountOwnerGuard } from "./account-owner.guard.js";
@@ -31,6 +34,7 @@ import { PlatformInvoicesService } from "./billing/invoices.service.js";
 import { PlanViewService } from "./billing/plan-view.service.js";
 import { AcceptDto } from "./dto/announcement.dto.js";
 import { BillingDetailsDto, ChoosePlanDto } from "./dto/billing.dto.js";
+import { CrashDto } from "./dto/crash.dto.js";
 import { ExportDto, OwnerCloseDto } from "./dto/leaving.dto.js";
 import { NewTicketDto } from "./dto/ticket.dto.js";
 import { ClosingService } from "./leaving/closing.service.js";
@@ -241,6 +245,33 @@ export class AccountTicketsController {
     return this.tickets.raise(tenant, user, dto);
   }
 }
+
+/** A screen that stopped working, told by the browser itself. Everybody's can. */
+@Controller({ path: "account/crashes", version: "1" })
+export class AccountCrashesController {
+  private readonly logger = new Logger(AccountCrashesController.name);
+
+  constructor(private readonly errors: ErrorListService) {}
+
+  /** Heavy, so that one browser cannot fill the list. */
+  @RequestCost(HEAVY)
+  @Post()
+  record(@CurrentTenant() tenant: TenantContext, @Req() request: Request, @Body() dto: CrashDto) {
+    const reference = requestIdOf(request);
+    const where = `Screen ${pageOf(dto.page)}`;
+    this.errors.list({ ...dto, where, labId: tenant.tenantCode, requestId: reference });
+    this.logger.warn(`${where} [${tenant.tenantCode}] [${reference}] ${dto.kind} ${dto.place}`);
+    return { reference };
+  }
+}
+
+/** The page and not whose record was open: only plain words of an address are kept. */
+const pageOf = (path: string): string =>
+  `/${path
+    .split("/")
+    .filter(Boolean)
+    .map((part) => (/^[a-z]+(-[a-z]+)*$/.test(part) ? part : "[id]"))
+    .join("/")}`;
 
 const ownerOf = (user: AuthenticatedUser, request: Request): Actor => ({
   operatorId: null,

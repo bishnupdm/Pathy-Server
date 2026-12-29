@@ -12,6 +12,7 @@ import { AUDIT_TARGETS, describeRoute } from "./audit-targets.js";
 import { AuditService } from "./audit.service.js";
 
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const NOT_DONE_BY_SOMEBODY = new Set(["auth", "crashes"]);
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
@@ -22,7 +23,8 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * the handler runs, which is what lets an entry say what a value used to be.
  *
  * `/auth` is left out: those routes act on a login, not on a laboratory, and
- * `AuthService` records them itself.
+ * `AuthService` records them itself. So is a browser saying that a screen stopped
+ * working, which nobody did.
  */
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
@@ -36,7 +38,7 @@ export class AuditInterceptor implements NestInterceptor {
     const pattern = (request.route as { path?: unknown } | undefined)?.path;
     const route =
       typeof pattern === "string" ? describeRoute(request.method, pattern) : /* unmatched */ null;
-    if (!route || route.entity === "auth") return next.handle();
+    if (!route || NOT_DONE_BY_SOMEBODY.has(route.entity)) return next.handle();
 
     const target = AUDIT_TARGETS[route.entity];
     const param = route.idParam === null ? undefined : request.params[route.idParam];

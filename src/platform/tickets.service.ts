@@ -30,6 +30,10 @@ export interface LaboratoryTicket extends Ticket {
   labId: string;
   labName: string;
   resolvedBy: string | null;
+  /** The request id it was raised with. Null unless it is about something that broke. */
+  reference: string | null;
+  /** Whether that is still in the list of errors, and fixed. Null when it is not there. */
+  error: "open" | "resolved" | null;
 }
 
 const COLUMNS = `
@@ -47,6 +51,7 @@ const MATCHING = `
   FROM "support_tickets" s
   JOIN "tenants" t ON t."id" = s."tenant_id"
   LEFT JOIN "platform_operators" o ON o."id" = s."resolved_by"
+  LEFT JOIN "server_errors" e ON e."id" = s."error_id"
  WHERE (s."resolved_at" IS NOT NULL) = $1
    AND ($2 = '' OR s."subject" ILIKE $2 OR s."raised_by" ILIKE $2 OR t."name" ILIKE $2
         OR t."code" ILIKE $2 OR concat('#', s."number") ILIKE $2
@@ -68,15 +73,28 @@ export class TicketsService {
   // -------------------------------------------------------------- a laboratory
 
   async raise(
-    { tenantId }: TenantContext,
+    { tenantId, tenantCode }: TenantContext,
     user: AuthenticatedUser,
     dto: NewTicketDto,
   ): Promise<Ticket> {
     const [made] = await this.dataSource.query<Ticket[]>(
       `INSERT INTO "support_tickets" AS s
-         ("tenant_id", "user_id", "raised_by", "phone", "subject", "message")
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLUMNS}`,
-      [tenantId, user.userId, user.name || user.email, dto.phone, dto.subject, dto.message],
+         ("tenant_id", "user_id", "raised_by", "phone", "subject", "message", "reference",
+          "error_id")
+       VALUES ($1, $2, $3, $4, $5, $6, $7::varchar,
+               (SELECT "id" FROM "server_errors"
+                 WHERE "last_request_id" = $7::varchar AND "lab_id" = $8 LIMIT 1))
+       RETURNING ${COLUMNS}`,
+      [
+        tenantId,
+        user.userId,
+        user.name || user.email,
+        dto.phone,
+        dto.subject,
+        dto.message,
+        dto.reference ?? null,
+        tenantCode,
+      ],
     );
     if (!made) throw new Error("The ticket was not saved.");
     return made;
@@ -115,7 +133,9 @@ export class TicketsService {
     const [rows, count] = await Promise.all([
       this.dataSource.query<LaboratoryTicket[]>(
         `SELECT ${COLUMNS}, t."id" AS "tenantId", t."code" AS "labId", t."name" AS "labName",
-                o."name" AS "resolvedBy"
+                o."name" AS "resolvedBy", s."reference",
+                CASE WHEN e."id" IS NULL THEN NULL
+                     WHEN e."resolved_at" IS NULL THEN 'open' ELSE 'resolved' END AS "error"
            ${MATCHING}
           ORDER BY coalesce(s."resolved_at", s."created_at") DESC, s."id" LIMIT $4 OFFSET $5`,
         [...which, take, skip],

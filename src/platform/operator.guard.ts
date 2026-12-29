@@ -20,7 +20,8 @@ import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
 import { addressCheck } from "./operator-addresses.js";
 import { OperatorsService } from "./operators.service.js";
-import type { Operator, OperatorRole } from "./operators.service.js";
+import type { OperatorPermission } from "./operator-access.js";
+import type { Operator } from "./operators.service.js";
 import type { Actor } from "./platform-log.service.js";
 
 export const OPERATOR_COOKIE = "labman_operator";
@@ -32,11 +33,15 @@ export const BeforeSignIn = () => SetMetadata(BEFORE_SIGN_IN, true);
 
 export const OPERATOR_MAY = "platform:operator-may";
 /**
- * Which roles may use a route. An owner always may, so `@OperatorMay()` alone
- * means owners only. Every route that changes something needs one.
+ * What it takes to use a route: any one of these. An owner always may, so
+ * `@OperatorMay()` alone means owners only.
  */
-export const OperatorMay = (...roles: Exclude<OperatorRole, "OWNER">[]) =>
-  SetMetadata(OPERATOR_MAY, roles);
+export const OperatorMay = (...permissions: OperatorPermission[]) =>
+  SetMetadata(OPERATOR_MAY, permissions);
+
+export const ANY_OPERATOR = "platform:any-operator";
+/** For what is the caller's own, or leaves out by itself what they may not see. */
+export const AnyOperator = () => SetMetadata(ANY_OPERATOR, true);
 
 declare module "express" {
   interface Request {
@@ -88,14 +93,17 @@ export class OperatorGuard implements CanActivate {
     }
     request.operator = operator;
 
-    // Reading is for every operator unless the route says otherwise. A change
-    // that says nothing is refused, rather than open to all by accident.
-    const may = this.reflector.get<OperatorRole[] | undefined>(OPERATOR_MAY, context.getHandler());
-    const open = may === undefined && request.method === "GET";
-    if (operator.role !== "OWNER" && !open && !may?.includes(operator.role)) {
+    // A route that says nothing is an owner's, rather than open by accident.
+    const handler = context.getHandler();
+    const may = this.reflector.get<OperatorPermission[] | undefined>(OPERATOR_MAY, handler);
+    if (
+      operator.role !== "OWNER" &&
+      !this.reflector.get<boolean | undefined>(ANY_OPERATOR, handler) &&
+      !may?.some((permission) => operator.permissions.includes(permission))
+    ) {
       throw new ForbiddenException({
         code: ApiErrorCode.FORBIDDEN,
-        message: "Your role does not include this. Ask an owner.",
+        message: "Your access does not include this. Ask an owner.",
       });
     }
     return true;
@@ -123,6 +131,13 @@ export const CurrentOperator = createParamDecorator((_: unknown, context: Execut
     name: operator.name,
     ipAddress: request.ip ?? null,
   } satisfies Actor;
+});
+
+/** Everything about the caller, for a route that answers them differently. */
+export const Me = createParamDecorator((_: unknown, context: ExecutionContext) => {
+  const { operator } = context.switchToHttp().getRequest<Request>();
+  if (!operator) throw new UnauthorizedException({ code: ApiErrorCode.UNAUTHENTICATED });
+  return operator;
 });
 
 export function operatorToken(request: Request): string | null {

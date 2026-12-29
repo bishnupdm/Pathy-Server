@@ -1,6 +1,9 @@
 import { Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
 
+import type { OperatorPermission } from "./operator-access.js";
+import type { Operator } from "./operators.service.js";
+
 export interface MetricMonth {
   /** "2026-12", in India. */
   month: string;
@@ -190,4 +193,42 @@ export class MetricsService {
     if (!now || !state) throw new Error("The platform's settings are missing.");
     return { ...state, now, months, calls };
   }
+
+  /** How many of each wait for somebody. The three an operator can do something about. */
+  async waiting(may: readonly OperatorPermission[]): Promise<Waiting> {
+    const [row] = await this.dataSource.query<Required<Waiting>[]>(
+      `SELECT (SELECT count(*)::int FROM "tenants" WHERE "status" = 'PENDING') AS "laboratories",
+              (SELECT count(*)::int FROM "support_tickets" WHERE "resolved_at" IS NULL)
+                AS "tickets",
+              (SELECT count(*)::int FROM "server_errors" WHERE "resolved_at" IS NULL) AS "errors"`,
+    );
+    if (!row) return {};
+    return {
+      ...(may.includes("laboratories:view") ? { laboratories: row.laboratories } : {}),
+      ...(may.includes("tickets:view") ? { tickets: row.tickets } : {}),
+      ...(may.includes("errors:view") ? { errors: row.errors } : {}),
+    };
+  }
+}
+
+export interface Waiting {
+  laboratories?: number;
+  tickets?: number;
+  errors?: number;
+}
+
+/** A figure somebody may not see is left out, never zero. */
+export function forEyesOf({ permissions }: Operator, metrics: Metrics) {
+  const { months, calls, now, ...rest } = metrics;
+  const laboratories = permissions.includes("laboratories:view");
+  const billing = permissions.includes("billing:view");
+  return {
+    ...rest,
+    ...(laboratories ? { now, calls } : {}),
+    months: months.map(({ month, joined, ...money }) => ({
+      month,
+      ...(laboratories ? { joined } : {}),
+      ...(billing ? money : {}),
+    })),
+  };
 }

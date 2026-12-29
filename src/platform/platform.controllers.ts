@@ -28,22 +28,35 @@ import { AgreementDto, AnnouncementDto } from "./dto/announcement.dto.js";
 import {
   ErrorQueryDto,
   LaboratoryQueryDto,
+  LogQueryDto,
   NewLaboratoryDto,
   OperatorLoginDto,
-  OperatorRoleDto,
   ReportsIncludedDto,
   SuspendDto,
 } from "./dto/platform.dto.js";
 import { CloseDto, LabIdDto } from "./dto/leaving.dto.js";
+import {
+  ConfirmedDto,
+  NewOperatorDto,
+  OperatorAccessDto,
+  OperatorNameDto,
+  OwnAuthenticatorDto,
+  OwnPasswordDto,
+  SetupDto,
+  SetupTokenDto,
+} from "./dto/team.dto.js";
 import { ResolveTicketDto, TicketQueryDto } from "./dto/ticket.dto.js";
 import { ErrorsService } from "./errors.service.js";
 import { LaboratoriesService } from "./laboratories.service.js";
 import { ClosingService } from "./leaving/closing.service.js";
 import { MasterListsService } from "./master-data/master-lists.service.js";
-import { MetricsService } from "./metrics.service.js";
+import { forEyesOf, MetricsService } from "./metrics.service.js";
+import { OperatorAccountService } from "./operator-account.service.js";
 import {
+  AnyOperator,
   BeforeSignIn,
   CurrentOperator,
+  Me,
   OPERATOR_COOKIE,
   OPERATOR_COOKIE_PATH,
   OperatorMay,
@@ -51,6 +64,7 @@ import {
   PlatformController,
 } from "./operator.guard.js";
 import { OperatorsService } from "./operators.service.js";
+import type { OpenedSession, Operator } from "./operators.service.js";
 import { PlatformLogService } from "./platform-log.service.js";
 import type { Actor } from "./platform-log.service.js";
 import { SignupsService } from "./signups.service.js";
@@ -72,6 +86,7 @@ export class PlatformSessionController {
 
   constructor(
     private readonly operators: OperatorsService,
+    private readonly account: OperatorAccountService,
     private readonly sso: SsoService,
     config: ConfigService,
   ) {
@@ -134,9 +149,10 @@ export class PlatformSessionController {
     response.redirect(`${this.adminSite}/?sso=${why}`);
   }
 
+  @AnyOperator()
   @Get()
-  current(@Req() request: Request) {
-    return request.operator;
+  current(@Me() me: Operator) {
+    return me;
   }
 
   @BeforeSignIn()
@@ -150,12 +166,36 @@ export class PlatformSessionController {
     // One door at a time: otherwise somebody removed from the company's own
     // accounts would still have a password here.
     if (this.sso.enabled) throw noSso("Sign in with your company account.");
-    const { operator, token, expiresAt } = await this.operators.signIn(
-      dto.email,
-      dto.password,
-      dto.code,
-      request.ip ?? null,
+    const { email, password, code } = dto;
+    return this.keep(
+      response,
+      await this.operators.signIn(email, password, code, request.ip ?? null),
     );
+  }
+
+  /** What the page behind an owner's link shows: whose it is, and the key for their app. */
+  @BeforeSignIn()
+  @Post("setup/check")
+  @HttpCode(HttpStatus.OK)
+  readLink(@Body() dto: SetupTokenDto) {
+    if (this.sso.enabled) throw noSso("Sign in with your company account.");
+    return this.account.readLink(dto.token);
+  }
+
+  /** Signs them in as well: they have just given a password and a code. */
+  @BeforeSignIn()
+  @Post("setup")
+  @HttpCode(HttpStatus.OK)
+  async useLink(
+    @Body() dto: SetupDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    if (this.sso.enabled) throw noSso("Sign in with your company account.");
+    return this.keep(response, await this.account.useLink(dto, request.ip ?? null));
+  }
+
+  private keep(response: Response, { operator, token, expiresAt }: OpenedSession): Operator {
     response.cookie(OPERATOR_COOKIE, token, { ...this.cookie, expires: expiresAt });
     return operator;
   }
@@ -173,37 +213,145 @@ export class PlatformSessionController {
 const noSso = (message = "Single sign-on is not set up.") =>
   new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message });
 
+/** Their own name and sign-in. What they may do is never theirs to change. */
+@PlatformController("account")
+export class PlatformAccountController {
+  constructor(
+    private readonly account: OperatorAccountService,
+    private readonly sso: SsoService,
+  ) {}
+
+  @AnyOperator()
+  @Get()
+  async read(@Me() me: Operator, @Req() request: Request) {
+    return {
+      how: this.sso.enabled ? "sso" : "password",
+      sessions: await this.account.sessions(me.id, operatorToken(request)),
+    };
+  }
+
+  @AnyOperator()
+  @Put()
+  async rename(@CurrentOperator() actor: Actor, @Body() dto: OperatorNameDto) {
+    await this.account.rename(actor, dto.name);
+    return { name: dto.name };
+  }
+
+  @AnyOperator()
+  @Put("password")
+  async changePassword(
+    @CurrentOperator() actor: Actor,
+    @Req() request: Request,
+    @Body() dto: OwnPasswordDto,
+  ) {
+    if (this.sso.enabled) throw noSso("You sign in with your company account.");
+    await this.account.changePassword(actor, operatorToken(request), dto);
+    return { changed: true };
+  }
+
+  @AnyOperator()
+  @Post("authenticator")
+  @HttpCode(HttpStatus.OK)
+  newAuthenticator(@Me() me: Operator) {
+    if (this.sso.enabled) throw noSso("You sign in with your company account.");
+    return this.account.newAuthenticator(me.email);
+  }
+
+  @AnyOperator()
+  @Put("authenticator")
+  async changeAuthenticator(
+    @CurrentOperator() actor: Actor,
+    @Req() request: Request,
+    @Body() dto: OwnAuthenticatorDto,
+  ) {
+    if (this.sso.enabled) throw noSso("You sign in with your company account.");
+    await this.account.changeAuthenticator(actor, operatorToken(request), dto);
+    return { changed: true };
+  }
+
+  @AnyOperator()
+  @Delete("sessions")
+  async signOutOthers(@CurrentOperator() actor: Actor, @Req() request: Request) {
+    await this.account.signOutOthers(actor, operatorToken(request));
+    return { signedOut: true };
+  }
+}
+
+/** Owners only, all of it. Letting somebody in takes a code from the owner's own phone. */
 @PlatformController("team")
 export class PlatformTeamController {
-  constructor(private readonly team: TeamService) {}
+  constructor(
+    private readonly team: TeamService,
+    private readonly operators: OperatorsService,
+  ) {}
 
+  @OperatorMay()
   @Get()
   list() {
     return this.team.list();
   }
 
   @OperatorMay()
-  @Put(":id/role")
-  setRole(
+  @Get(":id")
+  read(@Param("id", ParseUUIDPipe) id: string) {
+    return this.team.read(id);
+  }
+
+  @OperatorMay()
+  @Post()
+  async add(@CurrentOperator() actor: Actor, @Req() request: Request, @Body() dto: NewOperatorDto) {
+    await this.confirm(request, dto.code);
+    return this.team.add(actor, dto);
+  }
+
+  @OperatorMay()
+  @Put(":id")
+  async change(
     @CurrentOperator() actor: Actor,
     @Param("id", ParseUUIDPipe) id: string,
-    @Body() dto: OperatorRoleDto,
+    @Req() request: Request,
+    @Body() dto: OperatorAccessDto,
   ) {
-    return this.team.setRole(actor, id, dto.role);
+    const promoted = dto.role === "OWNER" && (await this.team.read(id)).role !== "OWNER";
+    if (promoted) await this.confirm(request, dto.code);
+    return this.team.change(actor, id, dto, promoted);
+  }
+
+  @OperatorMay()
+  @Post(":id/link")
+  @HttpCode(HttpStatus.OK)
+  async newLink(
+    @CurrentOperator() actor: Actor,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Req() request: Request,
+    @Body() dto: ConfirmedDto,
+  ) {
+    await this.confirm(request, dto.code);
+    return this.team.newLink(actor, id);
   }
 
   @OperatorMay()
   @Post(":id/retire")
   @HttpCode(HttpStatus.OK)
   retire(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
-    return this.team.setActive(actor, id, false);
+    return this.team.retire(actor, id);
   }
 
   @OperatorMay()
   @Post(":id/restore")
   @HttpCode(HttpStatus.OK)
-  restore(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
-    return this.team.setActive(actor, id, true);
+  async restore(
+    @CurrentOperator() actor: Actor,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Req() request: Request,
+    @Body() dto: ConfirmedDto,
+  ) {
+    await this.confirm(request, dto.code);
+    return this.team.restore(actor, id);
+  }
+
+  private confirm(request: Request, code = ""): Promise<void> {
+    return this.operators.confirm(request.operator?.id ?? "", operatorToken(request), code);
   }
 }
 
@@ -216,12 +364,14 @@ export class PlatformLaboratoriesController {
     private readonly master: MasterListsService,
   ) {}
 
+  @OperatorMay("laboratories:view")
   @Get()
   async list(@Query() query: LaboratoryQueryDto) {
     const { rows, meta } = await this.laboratories.list(query);
     return withMeta(rows, meta);
   }
 
+  @OperatorMay("laboratories:view")
   @Get(":id")
   async read(@Param("id", ParseUUIDPipe) id: string) {
     const [laboratory, closure, agreements] = await Promise.all([
@@ -232,14 +382,14 @@ export class PlatformLaboratoriesController {
     return { ...laboratory, closure, agreements };
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/approve")
   @HttpCode(HttpStatus.OK)
   approve(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
     return this.laboratories.approve(actor, id);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/suspend")
   @HttpCode(HttpStatus.OK)
   suspend(
@@ -250,7 +400,7 @@ export class PlatformLaboratoriesController {
     return this.laboratories.suspend(actor, id, dto.reason);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/reopen")
   @HttpCode(HttpStatus.OK)
   reopen(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -258,7 +408,7 @@ export class PlatformLaboratoriesController {
   }
 
   /** A copy of the master test list, for one that has no tests. */
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/starter-tests")
   @HttpCode(HttpStatus.OK)
   giveTests(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -266,7 +416,7 @@ export class PlatformLaboratoriesController {
   }
 
   /** With thirty days' notice while anybody can sign in, and at once when nobody can. */
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/close")
   @HttpCode(HttpStatus.OK)
   close(
@@ -277,7 +427,7 @@ export class PlatformLaboratoriesController {
     return this.closing.ask(actor, id, dto.labId, dto.reason);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/stay")
   @HttpCode(HttpStatus.OK)
   async stay(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -297,7 +447,7 @@ export class PlatformLaboratoriesController {
     return this.closing.erase(actor, id, dto.labId);
   }
 
-  @OperatorMay("SUPPORT", "BILLING")
+  @OperatorMay("laboratories:manage", "billing:manage")
   @Put(":id/reports")
   setReports(
     @CurrentOperator() actor: Actor,
@@ -313,18 +463,19 @@ export class PlatformLaboratoriesController {
 export class PlatformInvitationsController {
   constructor(private readonly signups: SignupsService) {}
 
+  @OperatorMay("laboratories:view")
   @Get()
   list() {
     return this.signups.invitations();
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post()
   create(@CurrentOperator() actor: Actor, @Body() dto: NewLaboratoryDto) {
     return this.signups.invite(actor, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Post(":id/send-again")
   @HttpCode(HttpStatus.OK)
   async sendAgain(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -332,7 +483,7 @@ export class PlatformInvitationsController {
     return { sent: true };
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("laboratories:manage")
   @Delete(":id")
   async cancel(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
     await this.signups.cancel(actor, id);
@@ -345,13 +496,14 @@ export class PlatformInvitationsController {
 export class PlatformErrorsController {
   constructor(private readonly errors: ErrorsService) {}
 
+  @OperatorMay("errors:view")
   @Get()
   async list(@Query() query: ErrorQueryDto) {
     const { rows, meta } = await this.errors.list(query);
     return withMeta(rows, meta);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("errors:manage")
   @Post(":id/resolve")
   @HttpCode(HttpStatus.OK)
   async resolve(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -365,13 +517,14 @@ export class PlatformErrorsController {
 export class PlatformTicketsController {
   constructor(private readonly tickets: TicketsService) {}
 
+  @OperatorMay("tickets:view")
   @Get()
   async list(@Query() query: TicketQueryDto) {
     const { rows, meta } = await this.tickets.list(query);
     return withMeta(rows, meta);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("tickets:manage")
   @Post(":id/resolve")
   @HttpCode(HttpStatus.OK)
   async resolve(
@@ -389,19 +542,20 @@ export class PlatformTicketsController {
 export class PlatformAnnouncementsController {
   constructor(private readonly announcements: AnnouncementsService) {}
 
+  @OperatorMay("announcements:view")
   @Get()
   async list(@Query() query: PaginationQueryDto) {
     const { rows, meta } = await this.announcements.list(query);
     return withMeta(rows, meta);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("announcements:manage")
   @Post()
   create(@CurrentOperator() actor: Actor, @Body() dto: AnnouncementDto) {
     return this.announcements.create(actor, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("announcements:manage")
   @Post(":id/end")
   @HttpCode(HttpStatus.OK)
   async end(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
@@ -415,6 +569,7 @@ export class PlatformAnnouncementsController {
 export class PlatformAgreementsController {
   constructor(private readonly agreements: AgreementsService) {}
 
+  @OperatorMay("agreements:view")
   @Get()
   list() {
     return this.agreements.list();
@@ -433,9 +588,18 @@ export class PlatformAgreementsController {
 export class PlatformMetricsController {
   constructor(private readonly metrics: MetricsService) {}
 
+  /** The first page, so it is everybody's, less what they may not see. */
+  @AnyOperator()
   @Get()
-  read() {
-    return this.metrics.read();
+  async read(@Me() me: Operator) {
+    return forEyesOf(me, await this.metrics.read());
+  }
+
+  /** What is waiting, for the menu. One they may not see is left out, not zero. */
+  @AnyOperator()
+  @Get("waiting")
+  waiting(@Me() me: Operator) {
+    return this.metrics.waiting(me.permissions);
   }
 }
 
@@ -443,8 +607,9 @@ export class PlatformMetricsController {
 export class PlatformLogController {
   constructor(private readonly log: PlatformLogService) {}
 
+  @OperatorMay("log:view")
   @Get()
-  async list(@Query() query: PaginationQueryDto) {
+  async list(@Query() query: LogQueryDto) {
     const { rows, meta } = await this.log.list(query);
     return withMeta(rows, meta);
   }

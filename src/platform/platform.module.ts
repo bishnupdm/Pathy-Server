@@ -9,6 +9,7 @@ import { PdfModule } from "../pdf/pdf.module.js";
 import { ReportsModule } from "../reports/reports.module.js";
 import {
   AccountAgreementsController,
+  AccountCrashesController,
   AccountDataController,
   AccountNoticesController,
   AccountPlanController,
@@ -38,9 +39,11 @@ import { MasterDataService } from "./master-data/master-data.service.js";
 import { MasterListsService } from "./master-data/master-lists.service.js";
 import { MetricsService } from "./metrics.service.js";
 import { NoticesService } from "./notices.service.js";
+import { OperatorAccountService } from "./operator-account.service.js";
 import { OperatorGuard } from "./operator.guard.js";
 import { OperatorsService } from "./operators.service.js";
 import {
+  PlatformAccountController,
   PlatformAgreementsController,
   PlatformAnnouncementsController,
   PlatformErrorsController,
@@ -100,7 +103,9 @@ import { TicketsService } from "./tickets.service.js";
     AccountDataController,
     AccountNoticesController,
     AccountTicketsController,
+    AccountCrashesController,
     PlatformSessionController,
+    PlatformAccountController,
     PlatformTeamController,
     PlatformLaboratoriesController,
     MasterListsController,
@@ -121,6 +126,7 @@ import { TicketsService } from "./tickets.service.js";
   providers: [
     PlatformLogService,
     OperatorsService,
+    OperatorAccountService,
     OperatorGuard,
     SsoService,
     TeamService,

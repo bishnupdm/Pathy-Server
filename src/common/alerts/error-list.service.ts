@@ -3,12 +3,21 @@ import { createHash } from "node:crypto";
 import { Injectable, Logger } from "@nestjs/common";
 import { DataSource, QueryFailedError } from "typeorm";
 
-export interface Failure {
+interface Happened {
   /** The route, or the name of the job: never a real path, which carries ids. */
   readonly where: string;
-  readonly error: unknown;
   readonly labId?: string | null;
   readonly requestId?: string | null;
+}
+
+export interface Failure extends Happened {
+  readonly error: unknown;
+}
+
+/** One in somebody's browser, which has said the same two things about it. */
+export interface Crash extends Happened {
+  readonly kind: string;
+  readonly place: string;
 }
 
 /**
@@ -25,10 +34,12 @@ export class ErrorListService {
 
   constructor(private readonly dataSource: DataSource) {}
 
+  record({ error, ...happened }: Failure): void {
+    this.list({ ...happened, kind: kindOf(error), place: placeOf(error) });
+  }
+
   /** Never throws, and nothing waits for it. */
-  record({ where, error, labId, requestId }: Failure): void {
-    const kind = kindOf(error);
-    const place = placeOf(error);
+  list({ where, kind, place, labId, requestId }: Crash): void {
     const fingerprint = createHash("sha256").update(`${where}\n${kind}\n${place}`).digest("hex");
 
     void this.dataSource

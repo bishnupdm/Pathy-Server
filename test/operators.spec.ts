@@ -15,11 +15,12 @@ import { DataSource } from "typeorm";
 import { AppModule } from "../src/app.module.js";
 import { configureApp } from "../src/bootstrap.js";
 import { addressCheck } from "../src/platform/operator-addresses.js";
-import { OPERATOR_MAY } from "../src/platform/operator.guard.js";
+import { ANY_OPERATOR, OPERATOR_MAY } from "../src/platform/operator.guard.js";
 import { OperatorsService } from "../src/platform/operators.service.js";
-import type { OperatorRole } from "../src/platform/operators.service.js";
-import type { TeamMember } from "../src/platform/team.service.js";
+import type { TeamMember, Welcome } from "../src/platform/team.service.js";
 import { dataOf, errorOf, httpServer, truncateAll } from "./fixtures.js";
+import { addOperator, PEOPLE } from "./platform-fixtures.js";
+import type { Person } from "./platform-fixtures.js";
 
 const ADMIN = "https://admin.example";
 const OFFICE = "198.51.100.7";
@@ -45,13 +46,9 @@ describe("operators", () => {
   });
 
   const http = () => request(httpServer(app));
-  const add = async (name: string, role: OperatorRole) => {
-    const [row] = await dataSource.query<{ id: string }[]>(
-      `INSERT INTO "platform_operators" ("email", "name", "password_hash", "otp_secret", "role")
-       VALUES ($1, $2, 'x', 'x', $3) RETURNING "id"`,
-      [`${name.toLowerCase()}@platform.test`, name, role],
-    );
-    ids[name] = row?.id ?? "";
+  const add = async (name: string, person: Person) => {
+    const email = `${name.toLowerCase()}@platform.test`;
+    ids[name] = await addOperator(dataSource, email, name, PEOPLE[person]);
   };
   /** Signed in as somebody, by the same call single sign-on makes. */
   const as = async (name: string) => {
@@ -76,8 +73,8 @@ describe("operators", () => {
     await add("Vic", "VIEWER");
   });
 
-  describe("roles", () => {
-    it("names who may use every route that changes something", () => {
+  describe("access", () => {
+    it("says of every route, reads included, what it takes to use it", () => {
       const scanner = new MetadataScanner();
       const missing: string[] = [];
       let seen = 0;
@@ -87,21 +84,26 @@ describe("operators", () => {
         const prototype = Object.getPrototypeOf(instance) as Record<string, object>;
         for (const name of scanner.getAllMethodNames(prototype)) {
           const handler = prototype[name];
-          const method = handler && (Reflect.getMetadata("method", handler) as number | undefined);
-          // 0 is GET. Signing in and out is open to everybody.
-          if (!handler || !method || metatype.name === "PlatformSessionController") continue;
+          if (!handler || Reflect.getMetadata("method", handler) === undefined) continue;
+          // Signing in and out is before anybody is known.
+          if (metatype.name === "PlatformSessionController" && name !== "current") continue;
           seen += 1;
-          if (Reflect.getMetadata(OPERATOR_MAY, handler) === undefined) {
+          if (
+            Reflect.getMetadata(OPERATOR_MAY, handler) === undefined &&
+            Reflect.getMetadata(ANY_OPERATOR, handler) !== true
+          ) {
             missing.push(`${metatype.name}.${name}`);
           }
         }
       }
-      expect(seen).toBeGreaterThan(10);
+      expect(seen).toBeGreaterThan(40);
       expect(missing).toEqual([]);
     });
 
-    it("lets each role do its own work and read the rest", async () => {
+    it("lets each person do their own work and nothing else", async () => {
       const lab = randomUUID();
+      ids.Nia = await addOperator(dataSource, "nia@platform.test", "Nia", []);
+      ids.Tom = await addOperator(dataSource, "tom@platform.test", "Tom", ["tickets:manage"]);
       // 404 is past the door: there is no such laboratory.
       const table: [string, "get" | "post" | "put", string, number][] = [
         ["Olive", "post", `laboratories/${lab}/approve`, 404],
@@ -109,47 +111,113 @@ describe("operators", () => {
         ["Bina", "post", `laboratories/${lab}/approve`, 403],
         ["Vic", "post", `laboratories/${lab}/approve`, 403],
         ["Vic", "get", "laboratories", 200],
-        ["Vic", "get", "team", 200],
-        ["Sam", "put", `team/${ids.Vic ?? ""}/role`, 403],
+        ["Vic", "get", "invoices", 200],
+        ["Sam", "get", "team", 403],
+        ["Vic", "put", `team/${ids.Sam ?? ""}`, 403],
         ["Bina", "post", `team/${ids.Vic ?? ""}/retire`, 403],
+        ["Sam", "post", "settings/start-billing", 403],
+        // One section, and no other, not even to look at.
+        ["Tom", "get", "tickets", 200],
+        ["Tom", "post", `tickets/${lab}/resolve`, 404],
+        ["Tom", "get", "laboratories", 403],
+        ["Tom", "get", "invoices", 403],
+        ["Tom", "get", "log", 403],
+        // Nothing yet: their own account, and an overview with nothing on it.
+        ["Nia", "get", "session", 200],
+        ["Nia", "get", "account", 200],
+        ["Nia", "get", "metrics", 200],
+        ["Nia", "get", "tickets", 403],
       ];
       for (const [name, method, path, status] of table) {
-        const response = await (await as(name))(method, path, { role: "OWNER" });
+        const response = await (await as(name))(method, path, { answer: "" });
         expect(response.status, `${name} ${method} ${path}`).toBe(status);
       }
     });
 
-    it("changes somebody's role, retires them at once, and never the owner's own", async () => {
+    it("leaves out of the overview and the menu what somebody may not see", async () => {
+      await addOperator(dataSource, "tom@platform.test", "Tom", ["tickets:view"]);
+      await addOperator(dataSource, "bo@platform.test", "Bo", ["billing:view"]);
+      const [tom, bo, vic] = [await as("Tom"), await as("Bo"), await as("Vic")];
+      type Seen = { months: object[]; calls?: object[]; now?: object };
+      const seen = async (call: typeof tom) => {
+        const { months, calls, now } = dataOf<Seen>(await call("get", "metrics").expect(200));
+        return [Object.keys(months[0] ?? {}).length, calls !== undefined, now !== undefined];
+      };
+      expect(await seen(tom)).toEqual([1, false, false]);
+      expect(await seen(bo)).toEqual([8, false, false]);
+      expect(await seen(vic)).toEqual([9, true, true]);
+
+      expect(dataOf(await tom("get", "metrics/waiting").expect(200))).toEqual({ tickets: 0 });
+      expect(dataOf(await bo("get", "metrics/waiting").expect(200))).toEqual({});
+      expect(dataOf(await vic("get", "metrics/waiting").expect(200))).toEqual({
+        laboratories: 0,
+        tickets: 0,
+        errors: 0,
+      });
+    });
+
+    it("counts from the next click, retires somebody at once, and never the owner's own", async () => {
       const olive = await as("Olive");
       const sam = await as("Sam");
-      await olive("put", `team/${ids.Sam ?? ""}/role`, { role: "VIEWER" }).expect(200);
+      const to = (permissions: string[]) => ({ name: "Sam", role: "STAFF", permissions });
+      const changed = await olive("put", `team/${ids.Sam ?? ""}`, to(["errors:view"])).expect(200);
+      expect(dataOf<TeamMember>(changed).permissions).toEqual(["errors:view"]);
       expect(errorOf(await sam("post", `errors/${randomUUID()}/resolve`).expect(403)).code).toBe(
         "FORBIDDEN",
       );
-      await olive("put", `team/${ids.Sam ?? ""}/role`, { role: "ROOT" }).expect(400);
+      await sam("get", "errors").expect(200);
+      await sam("get", "laboratories").expect(403);
+
+      // Managing comes with seeing, and nothing that is not on the list is kept.
+      const more = await olive("put", `team/${ids.Sam ?? ""}`, to(["errors:manage"])).expect(200);
+      expect(dataOf<TeamMember>(more).permissions).toEqual(["errors:view", "errors:manage"]);
+      await olive("put", `team/${ids.Sam ?? ""}`, to(["team:manage"])).expect(400);
+
       await olive("post", `team/${ids.Sam ?? ""}/retire`).expect(200);
       await sam("get", "session").expect(401);
       const team = dataOf<TeamMember[]>(await olive("get", "team").expect(200));
-      expect(team.find((one) => one.name === "Sam")).toMatchObject({
-        role: "VIEWER",
-        status: "INACTIVE",
-      });
+      expect(team.find((one) => one.name === "Sam")).toMatchObject({ status: "INACTIVE" });
 
       await olive("post", `team/${ids.Olive ?? ""}/retire`).expect(403);
-      await olive("put", `team/${ids.Olive ?? ""}/role`, { role: "VIEWER" }).expect(403);
+      await olive("put", `team/${ids.Olive ?? ""}`, to([])).expect(403);
     });
 
     it("always leaves an owner, even when two demote each other together", async () => {
       await add("Omar", "OWNER");
       const [olive, omar] = [await as("Olive"), await as("Omar")];
+      const demoted = (name: string) => ({ name, role: "STAFF", permissions: [] });
       const answers = await Promise.all([
-        olive("put", `team/${ids.Omar ?? ""}/role`, { role: "VIEWER" }),
-        omar("put", `team/${ids.Olive ?? ""}/role`, { role: "VIEWER" }),
+        olive("put", `team/${ids.Omar ?? ""}`, demoted("Omar")),
+        omar("put", `team/${ids.Olive ?? ""}`, demoted("Olive")),
       ]);
       expect(answers.map((answer) => answer.status).sort()).toEqual([200, 403]);
       expect(
         await dataSource.query(`SELECT 1 FROM "platform_operators" WHERE "role" = 'OWNER'`),
       ).toHaveLength(1);
+    });
+
+    it("adds somebody with single sign-on only soon after signing in", async () => {
+      const olive = await as("Olive");
+      const ann = {
+        name: "Ann",
+        email: "ann@platform.test",
+        role: "STAFF",
+        permissions: ["log:view"],
+      };
+      await dataSource.query(
+        `UPDATE "platform_sessions" SET "created_at" = now() - interval '11 minutes'`,
+      );
+      expect(errorOf(await olive("post", "team", ann).expect(403)).message).toContain("Sign out");
+      const again = await as("Olive");
+      const added = dataOf<Welcome>(await again("post", "team", ann).expect(201));
+      // Nothing to set up: their company account is their way in.
+      expect(added).toMatchObject({ link: null, member: { ready: true, waitingUntil: null } });
+      await (await as("Ann"))("get", "log").expect(200);
+      await again("post", `team/${added.member.id}/link`).expect(409);
+      await again("put", "account/password", {
+        current: "x",
+        password: "a long enough one",
+      }).expect(404);
     });
   });
 
@@ -250,7 +318,7 @@ describe("operators", () => {
         .set("X-Forwarded-For", OFFICE)
         .set("Cookie", session ?? "")
         .expect(200);
-      expect(dataOf(me)).toMatchObject({ name: "Sam", role: "SUPPORT" });
+      expect(dataOf(me)).toMatchObject({ name: "Sam", role: "STAFF" });
     });
 
     it("refuses anybody not on the team, and a retired operator", async () => {

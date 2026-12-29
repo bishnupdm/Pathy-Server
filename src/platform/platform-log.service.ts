@@ -3,7 +3,8 @@ import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
-import type { Paginated, PaginationQueryDto } from "../common/http/pagination.dto.js";
+import type { Paginated } from "../common/http/pagination.dto.js";
+import type { LogQueryDto } from "./dto/platform.dto.js";
 
 /** Who is asking. Null fields when it was the laboratory's own owner. */
 export interface Actor {
@@ -26,9 +27,17 @@ export type PlatformAction =
   | "reports.off"
   | "error.resolved"
   | "ticket.resolved"
-  | "operator.role"
+  | "operator.added"
+  | "operator.access"
+  | "operator.link"
+  | "operator.ready"
+  | "operator.withdrawn"
   | "operator.retired"
   | "operator.restored"
+  | "account.name"
+  | "account.password"
+  | "account.authenticator"
+  | "account.signed-out"
   | "settings.saved"
   | "starter-tests.given"
   | "master.started"
@@ -66,7 +75,8 @@ export interface PlatformLogEntry {
 
 const MATCHING = `
   FROM "platform_audit_logs" l LEFT JOIN "tenants" t ON t."id" = l."tenant_id"
- WHERE ($1 = '' OR l."subject" ILIKE $1 OR t."code" ILIKE $1 OR l."actor_name" ILIKE $1)`;
+ WHERE ($1 = '' OR l."subject" ILIKE $1 OR t."code" ILIKE $1 OR l."actor_name" ILIKE $1)
+   AND ($2::uuid IS NULL OR l."operator_id" = $2)`;
 
 /** What an `ILIKE` is given: `%` and `_` typed by a person mean themselves. */
 export const likeTerm = (search: string | undefined): string =>
@@ -105,20 +115,21 @@ export class PlatformLogService {
   }
 
   /** Searched by laboratory: its name, or the Lab ID its members quote. */
-  async list(query: PaginationQueryDto): Promise<Paginated<PlatformLogEntry>> {
+  async list(query: LogQueryDto): Promise<Paginated<PlatformLogEntry>> {
     const { page, pageSize, skip, take } = paginationOf(query);
-    const term = likeTerm(query.search);
+    const asked = [likeTerm(query.search), query.operatorId ?? null];
     const [rows, count] = await Promise.all([
       this.dataSource.query<PlatformLogEntry[]>(
         `SELECT l."id", l."actor_name" AS "actorName", l."action", l."subject", l."detail",
                 l."created_at" AS "createdAt"
            ${MATCHING}
-          ORDER BY l."created_at" DESC, l."id" DESC LIMIT $2 OFFSET $3`,
-        [term, take, skip],
+          ORDER BY l."created_at" DESC, l."id" DESC LIMIT $3 OFFSET $4`,
+        [...asked, take, skip],
       ),
-      this.dataSource.query<{ total: number }[]>(`SELECT count(*)::int AS "total" ${MATCHING}`, [
-        term,
-      ]),
+      this.dataSource.query<{ total: number }[]>(
+        `SELECT count(*)::int AS "total" ${MATCHING}`,
+        asked,
+      ),
     ]);
     return { rows, meta: paginatedMeta(page, pageSize, count[0]?.total ?? 0) };
   }

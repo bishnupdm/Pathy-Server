@@ -1,4 +1,4 @@
-import { IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from "class-validator";
+import { IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from "class-validator";
 
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
 import { holds, Lines, Trimmed } from "./rules.js";
@@ -25,6 +25,9 @@ export class NewTicketDto {
 
   /** Asked for each time: whoever raises it may not be who the account names. */
   @Trimmed() @IsMobile() phone!: string;
+
+  /** The request id of what broke, when that is what the ticket is about. */
+  @IsOptional() @IsString() @Matches(/^[A-Za-z0-9_-]{8,128}$/) reference?: string;
 }
 
 export const TICKET_STATES = ["open", "resolved"] as const;

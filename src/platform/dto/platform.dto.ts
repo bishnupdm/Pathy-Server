@@ -19,11 +19,9 @@ import { TENANT_STATUSES } from "../../database/entities/status.js";
 import type { TenantStatus } from "../../database/entities/status.js";
 import { STAGES } from "../billing/plan-view.service.js";
 import type { Stage } from "../billing/plan-view.service.js";
-import { OPERATOR_ROLES } from "../operators.service.js";
-import type { OperatorRole } from "../operators.service.js";
 import { Trimmed } from "./rules.js";
 
-const Address = () =>
+export const Address = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === "string" ? value.trim().toLowerCase() : value,
   );
@@ -82,8 +80,9 @@ export class OperatorLoginDto {
   code!: string;
 }
 
-export class OperatorRoleDto {
-  @IsIn(OPERATOR_ROLES) role!: OperatorRole;
+export class LogQueryDto extends PaginationQueryDto {
+  /** What one of the team did. */
+  @IsOptional() @IsUUID() operatorId?: string;
 }
 
 export class LaboratoryQueryDto extends PaginationQueryDto {

@@ -3,10 +3,43 @@ import request from "supertest";
 import type { DataSource } from "typeorm";
 
 import { PasswordService } from "../src/auth/password.service.js";
+import { OPERATOR_PERMISSIONS } from "../src/platform/operator-access.js";
+import type { OperatorPermission } from "../src/platform/operator-access.js";
 import { OperatorsService } from "../src/platform/operators.service.js";
-import type { OperatorRole } from "../src/platform/operators.service.js";
 import { dataOf, httpServer, seedTenant } from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
+
+const views = OPERATOR_PERMISSIONS.filter((code) => code.endsWith(":view"));
+/** Four people a business would have. `null` is an owner, who has everything. */
+export const PEOPLE = {
+  OWNER: null,
+  SUPPORT: [
+    ...views,
+    "laboratories:manage",
+    "tickets:manage",
+    "announcements:manage",
+    "master-data:manage",
+    "errors:manage",
+  ],
+  BILLING: [...views, "billing:manage"],
+  VIEWER: views,
+} satisfies Record<string, OperatorPermission[] | null>;
+export type Person = keyof typeof PEOPLE;
+
+export async function addOperator(
+  dataSource: DataSource,
+  email: string,
+  name: string,
+  permissions: readonly OperatorPermission[] | null,
+): Promise<string> {
+  const [row] = await dataSource.query<{ id: string }[]>(
+    `INSERT INTO "platform_operators"
+       ("email", "name", "password_hash", "otp_secret", "role", "permissions")
+     VALUES ($1, $2, 'x', 'x', $3, $4) RETURNING "id"`,
+    [email, name, permissions === null ? "OWNER" : "STAFF", permissions ?? []],
+  );
+  return row?.id ?? "";
+}
 
 type Method = "get" | "post" | "put" | "patch" | "delete";
 export type Call = (method: Method, path: string, body?: object) => request.Test;
@@ -26,12 +59,9 @@ export class Platform {
   /** Call after the database is emptied. */
   async reset(): Promise<void> {
     this.tokens.clear();
-    for (const role of ["OWNER", "SUPPORT", "BILLING", "VIEWER"]) {
-      await this.dataSource.query(
-        `INSERT INTO "platform_operators" ("email", "name", "password_hash", "otp_secret", "role")
-         VALUES ($1, $2, 'x', 'x', $3)`,
-        [`${role.toLowerCase()}@platform.test`, `Pat ${role}`, role],
-      );
+    for (const [person, permissions] of Object.entries(PEOPLE)) {
+      const email = `${person.toLowerCase()}@platform.test`;
+      await addOperator(this.dataSource, email, `Pat ${person}`, permissions);
     }
   }
 
@@ -39,10 +69,10 @@ export class Platform {
     return request(httpServer(this.app));
   }
 
-  async operator(role: OperatorRole = "OWNER"): Promise<Call> {
+  async operator(person: Person = "OWNER"): Promise<Call> {
     const opened = await this.app
       .get(OperatorsService)
-      .signInAs(`${role.toLowerCase()}@platform.test`, null);
+      .signInAs(`${person.toLowerCase()}@platform.test`, null);
     return (method, path, body = {}) => {
       const agent = this.http();
       return agent[method](`/api/v1/platform/${path}`)

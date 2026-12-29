@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { Injectable, UnauthorizedException } from "@nestjs/common";
+import { ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { DataSource } from "typeorm";
 
@@ -10,19 +10,24 @@ import { SignInThrottleService, tooManyAttempts } from "../auth/sign-in-throttle
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
+import { permissionsOf } from "./operator-access.js";
+import type { OperatorPermission, OperatorRole } from "./operator-access.js";
 import { PlatformLogService } from "./platform-log.service.js";
+import { SsoService } from "./sso.service.js";
 
 /** A working day. There is no renewal: signing in again takes a code. */
 const SESSION_HOURS = 12;
 
-export const OPERATOR_ROLES = ["OWNER", "SUPPORT", "BILLING", "VIEWER"] as const;
-export type OperatorRole = (typeof OPERATOR_ROLES)[number];
+/** With single sign-on there is no code to ask for, so a recent sign-in stands in for it. */
+const RECENT_MINUTES = 10;
 
 export interface Operator {
   readonly id: string;
   readonly email: string;
   readonly name: string;
   readonly role: OperatorRole;
+  /** Everything there is, for an owner. */
+  readonly permissions: readonly OperatorPermission[];
 }
 
 export interface OpenedSession {
@@ -32,7 +37,8 @@ export interface OpenedSession {
 }
 
 interface OperatorRow extends Operator {
-  password_hash: string;
+  /** Null until they have used the link that asks them to choose one. */
+  password_hash: string | null;
   otp_secret: string;
 }
 
@@ -41,7 +47,8 @@ interface OperatorRow extends Operator {
  *
  * Nothing here is shared with laboratory sign-in: a different table, a
  * different cookie, and no permission code, because an account owner holds
- * every code there is. Operators are made by `operator:create` on the server.
+ * every code there is. The first owner is made by `operator:create` on the server,
+ * and owners add everybody else (`TeamService`).
  */
 @Injectable()
 export class OperatorsService {
@@ -52,6 +59,7 @@ export class OperatorsService {
     private readonly passwords: PasswordService,
     private readonly throttle: SignInThrottleService,
     private readonly log: PlatformLogService,
+    private readonly sso: SsoService,
     config: ConfigService,
   ) {
     this.serverSecret = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).auth.jwtSecret;
@@ -69,12 +77,12 @@ export class OperatorsService {
     if (!attempt.allowed) throw tooManyAttempts(attempt.minutesLeft);
 
     const rows = await this.dataSource.query<OperatorRow[]>(
-      `SELECT "id", "email", "name", "role", "password_hash", "otp_secret"
+      `SELECT "id", "email", "name", "role", "permissions", "password_hash", "otp_secret"
          FROM "platform_operators" WHERE "email" = $1 AND "status" = 'ACTIVE'`,
       [email],
     );
     const found = rows[0];
-    if (!found) {
+    if (!found?.password_hash) {
       await this.passwords.burnTime(password);
       throw refused();
     }
@@ -94,15 +102,15 @@ export class OperatorsService {
   /** Their provider said who they are. Null when they are not on the team. */
   async signInAs(email: string, ipAddress: string | null): Promise<OpenedSession | null> {
     const rows = await this.dataSource.query<Operator[]>(
-      `SELECT "id", "email", "name", "role" FROM "platform_operators"
+      `SELECT "id", "email", "name", "role", "permissions" FROM "platform_operators"
         WHERE "email" = $1 AND "status" = 'ACTIVE'`,
       [email],
     );
     return rows[0] ? this.open(rows[0], ipAddress, "Single sign-on") : null;
   }
 
-  private async open(
-    { id, email, name, role }: Operator,
+  async open(
+    { id, email, name, role, permissions }: Operator,
     ipAddress: string | null,
     how: string,
   ): Promise<OpenedSession> {
@@ -119,19 +127,50 @@ export class OperatorsService {
         detail: how,
       });
     });
-    return { operator: { id, email, name, role }, token, expiresAt };
+    const operator = { id, email, name, role, permissions: permissionsOf(role, permissions) };
+    return { operator, token, expiresAt };
   }
 
   /** Read on every request, so an operator who is retired is out at once. */
   async resolve(token: string): Promise<Operator | null> {
     const rows = await this.dataSource.query<Operator[]>(
-      `SELECT o."id", o."email", o."name", o."role"
+      `SELECT o."id", o."email", o."name", o."role", o."permissions"
          FROM "platform_sessions" s
          JOIN "platform_operators" o ON o."id" = s."operator_id"
         WHERE s."token_hash" = $1 AND s."expires_at" > now() AND o."status" = 'ACTIVE'`,
       [digest(token)],
     );
-    return rows[0] ?? null;
+    const found = rows[0];
+    return found ? { ...found, permissions: permissionsOf(found.role, found.permissions) } : null;
+  }
+
+  /**
+   * That it is really them, before anything that would let somebody else in. A
+   * session can be stolen from a browser; the phone with their codes cannot.
+   */
+  async confirm(operatorId: string, token: string | null, code: string): Promise<void> {
+    if (this.sso.enabled) {
+      const recent = await this.dataSource.query<unknown[]>(
+        `SELECT 1 FROM "platform_sessions" WHERE "operator_id" = $1 AND "token_hash" = $2
+            AND "created_at" > now() - make_interval(mins => $3)`,
+        [operatorId, digest(token ?? ""), RECENT_MINUTES],
+      );
+      if (recent.length === 0) {
+        throw notConfirmed("Sign out and in again first, then do this within 10 minutes.");
+      }
+      return;
+    }
+    const key = `operator-code:${operatorId}`;
+    const attempt = await this.throttle.attempt(key);
+    if (!attempt.allowed) throw tooManyAttempts(attempt.minutesLeft);
+    const rows = await this.dataSource.query<OperatorRow[]>(
+      `SELECT "id", "otp_secret" FROM "platform_operators" WHERE "id" = $1`,
+      [operatorId],
+    );
+    if (!rows[0] || !(await this.usesCode(rows[0], code))) {
+      throw notConfirmed("That code is not right, or was already used. Wait for the next one.");
+    }
+    await this.throttle.forget(key);
   }
 
   async signOut(token: string): Promise<void> {
@@ -140,9 +179,12 @@ export class OperatorsService {
     ]);
   }
 
-  async activeEmails(): Promise<string[]> {
+  /** Whom to write to about something: owners, and everybody who may deal with it. */
+  async emailsOf(permission: OperatorPermission): Promise<string[]> {
     const rows = await this.dataSource.query<{ email: string }[]>(
-      `SELECT "email" FROM "platform_operators" WHERE "status" = 'ACTIVE'`,
+      `SELECT "email" FROM "platform_operators"
+        WHERE "status" = 'ACTIVE' AND ("role" = 'OWNER' OR $1 = ANY("permissions"))`,
+      [permission],
     );
     return rows.map((row) => row.email);
   }
@@ -150,7 +192,9 @@ export class OperatorsService {
   /** Good once, as in `CredentialsService.usesAppCode`. */
   private async usesCode(operator: OperatorRow, code: string): Promise<boolean> {
     const secret = unseal(operator.otp_secret, this.serverSecret);
-    const step = secret === null ? null : matchingStep(secret, code.replace(/\s/g, ""));
+    const typed = code.replace(/\s/g, "");
+    // Left out altogether is as wrong as any other.
+    const step = secret === null || typed.length !== 6 ? null : matchingStep(secret, typed);
     if (step === null) return false;
 
     const [rows] = await this.dataSource.query<[unknown[], number]>(
@@ -163,7 +207,9 @@ export class OperatorsService {
   }
 }
 
-const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
+export const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
+const notConfirmed = (message: string) =>
+  new ForbiddenException({ code: ApiErrorCode.FORBIDDEN, message });
 const refused = () =>
   new UnauthorizedException({
     code: ApiErrorCode.UNAUTHENTICATED,

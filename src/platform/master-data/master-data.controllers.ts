@@ -47,6 +47,7 @@ export class StartMasterDto {
 export class MasterListsController {
   constructor(private readonly lists: MasterListsService) {}
 
+  @OperatorMay("master-data:view")
   @Get("sources")
   sources() {
     return this.lists.sources();
@@ -66,38 +67,40 @@ export class MasterListsController {
 export class MasterTestsController {
   constructor(private readonly master: MasterDataService) {}
 
+  @OperatorMay("master-data:view")
   @Get()
   async list(@Query() query: TestQueryDto) {
     const { rows, meta } = await this.master.listTests(query);
     return withMeta(rows, meta);
   }
 
+  @OperatorMay("master-data:view")
   @Get(":id")
   read(@Id("id") id: string) {
     return this.master.readTest(id);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post()
   add(@CurrentOperator() actor: Actor, @Body() dto: CreateTestDto) {
     return this.master.addTest(actor, dto);
   }
 
   /** 200 with a report, whether or not anything was written (docs/API.md §12.1). */
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post("import")
   @HttpCode(HttpStatus.OK)
   importTests(@CurrentOperator() actor: Actor, @Body() dto: ImportTestsDto) {
     return this.master.importTests(actor, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Patch(":id")
   change(@CurrentOperator() actor: Actor, @Id("id") id: string, @Body() dto: UpdateTestDto) {
     return this.master.changeTest(actor, id, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Put(":id/status")
   setStatus(@CurrentOperator() actor: Actor, @Id("id") id: string, @Body() dto: SetStatusDto) {
     return this.master.setTestStatus(actor, id, dto.status);
@@ -105,7 +108,7 @@ export class MasterTestsController {
 
   // -------------------------------------------------------------- parameters
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post(":id/parameters")
   addParameter(
     @CurrentOperator() actor: Actor,
@@ -115,7 +118,7 @@ export class MasterTestsController {
     return this.master.addParameter(actor, id, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Patch(":id/parameters/:parameterId")
   changeParameter(
     @CurrentOperator() actor: Actor,
@@ -126,7 +129,7 @@ export class MasterTestsController {
     return this.master.changeParameter(actor, id, parameterId, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Delete(":id/parameters/:parameterId")
   async removeParameter(
     @CurrentOperator() actor: Actor,
@@ -137,7 +140,7 @@ export class MasterTestsController {
     return { deleted: true };
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post(":id/parameters/:parameterId/options")
   addOption(
     @CurrentOperator() actor: Actor,
@@ -148,7 +151,7 @@ export class MasterTestsController {
     return this.master.addOption(actor, id, parameterId, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Delete(":id/parameters/:parameterId/options/:optionId")
   async removeOption(
     @CurrentOperator() actor: Actor,
@@ -160,7 +163,7 @@ export class MasterTestsController {
     return { deleted: true };
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post(":id/parameters/:parameterId/reference-ranges")
   setRange(
     @CurrentOperator() actor: Actor,
@@ -171,7 +174,7 @@ export class MasterTestsController {
     return this.master.setRange(actor, id, parameterId, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Delete(":id/parameters/:parameterId/reference-ranges/:rangeId")
   async removeRange(
     @CurrentOperator() actor: Actor,
@@ -191,12 +194,13 @@ const List = () => Param("list", new ParseEnumPipe(LIST_NAMES));
 export class MasterItemsController {
   constructor(private readonly master: MasterDataService) {}
 
+  @OperatorMay("master-data:view")
   @Get()
   read() {
     return this.master.lists();
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Post(":list")
   add(
     @CurrentOperator() actor: Actor,
@@ -206,7 +210,7 @@ export class MasterItemsController {
     return this.master.addItem(actor, list, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Patch(":list/:id")
   change(
     @CurrentOperator() actor: Actor,
@@ -217,7 +221,7 @@ export class MasterItemsController {
     return this.master.changeItem(actor, list, id, dto);
   }
 
-  @OperatorMay("SUPPORT")
+  @OperatorMay("master-data:manage")
   @Put(":list/:id/status")
   setStatus(
     @CurrentOperator() actor: Actor,
