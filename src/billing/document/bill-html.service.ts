@@ -221,13 +221,9 @@ function lineRow(line: BillLine): string {
     </tr>`;
   }
 
-  const classes = ["line", line.cancelled ? "cancelled" : ""].filter(Boolean).join(" ");
-
-  return `<tr class="${classes}">
+  return `<tr class="line">
     <td class="serial">${String(line.serial)}.</td>
-    <td>${escape(line.label)}${line.isPackage ? ` <span class="quiet">package</span>` : ""}${
-      line.cancelled ? ` <span class="quiet">cancelled</span>` : ""
-    }</td>
+    <td>${escape(line.label)}${line.isPackage ? ` <span class="quiet">package</span>` : ""}</td>
     <td class="amount">${escape(money(line.price))}</td>
   </tr>`;
 }
@@ -519,7 +515,6 @@ const STYLE = `
   .serial { width: 8mm; color: #666666; }
   .included td { padding-top: 0.3mm; padding-bottom: 0.3mm; border-bottom: none; }
   .included td:nth-child(2) { padding-left: 5mm; color: #555555; font-size: 7.5pt; }
-  .cancelled td:nth-child(2), .cancelled .amount { text-decoration: line-through; color: #777777; }
 
   .totals { margin-top: 2mm; }
   .totals th[scope="row"] {

@@ -16,6 +16,7 @@ import type { Paginated } from "../common/http/pagination.dto.js";
 import { NumberScope, NumberingService } from "../numbering/numbering.service.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
+import type { TenantScopedRepository } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { Invoice } from "./entities/invoice.entity.js";
 import { Payment } from "./entities/payment.entity.js";
@@ -49,6 +50,26 @@ export interface InvoiceSummary {
 
 /** The statuses an invoice holds while money is still owed. */
 const OUTSTANDING: readonly string[] = ["ISSUED", "PARTIALLY_PAID"];
+
+/** What the database refused about an invoice, in words. Anything else is returned as it came. */
+export function invoiceRefusal(error: unknown): unknown {
+  switch (sqlStateOf(error)) {
+    case SqlState.UNIQUE_VIOLATION:
+      return new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "This order has already been invoiced.",
+      });
+    // `ck_invoices_discount_within_subtotal` — the counter discount, added
+    // to the order's own, came to more than was charged.
+    case SqlState.CHECK_VIOLATION:
+      return new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: "The total discount cannot exceed the amount charged for this order.",
+      });
+    default:
+      return error;
+  }
+}
 
 /**
  * Invoicing and payment (docs/PHASES.md §15, docs/DATABASE.md §21, §22).
@@ -266,12 +287,12 @@ export class BillingService {
       });
     }
 
-    const created = await this.insertInvoice(context, dto, order.branchId);
+    const created = await this.raise(context, dto, order.branchId);
 
     return this.findInvoice(context, created);
   }
 
-  private async insertInvoice(
+  private async raise(
     context: TenantContext,
     dto: CreateInvoiceDto,
     branchId: string,
@@ -284,110 +305,109 @@ export class BillingService {
     const templateVersionId = await this.templates.currentVersionId(context, branchId, "INVOICE");
 
     try {
-      return await this.dataSource.transaction(async (manager) => {
-        const invoiceNumber = await this.numbering.next(
-          manager,
-          NumberScope.INVOICE,
-          context.tenantId,
-          // Invoice numbers are unique per branch (docs/DATABASE.md §21).
-          branchId,
-        );
-
-        /*
-         * The invoice's money is read out of the `orders` row by this
-         * statement rather than carried through JavaScript, so the one piece
-         * of arithmetic involved — adding the counter discount to the
-         * order's line discounts — is done by PostgreSQL in NUMERIC.
-         *
-         * It also makes the snapshot atomic: subtotal and discount come from
-         * the order as it stands at this instant, not as some earlier read
-         * reported it.
-         *
-         * `status` is computed by the same CASE the
-         * `ck_invoices_status_matches_paid` constraint enforces, because a
-         * zero-total invoice (a fully discounted order) is settled the
-         * moment it is raised and must not be stored as `ISSUED`.
-         *
-         * `FOR UPDATE` locks the order row for the life of this transaction.
-         * Without it, a request adding a test to the order could re-total it
-         * between this SELECT and the commit, leaving the invoice stating a
-         * figure the order no longer agrees with. `OrdersService` takes the
-         * same lock before it writes lines, so the two serialise: whichever
-         * goes second sees the other's work — either the invoice bills the
-         * amended order, or the amendment is refused because the order is
-         * now invoiced.
-         *
-         * The `WHERE` selects nothing if the order is not this tenant's, so
-         * even reached directly this cannot bill across laboratories.
-         */
-        const rows = await manager.query<{ id: string }[]>(
-          `INSERT INTO "invoices" (
-             "id", "tenant_id", "branch_id", "order_id", "invoice_number",
-             "subtotal", "discount", "tax", "paid_amount", "status", "version",
-             "template_version_id"
-           )
-           SELECT coalesce($1::uuid, gen_random_uuid()),
-                  o."tenant_id",
-                  o."branch_id",
-                  o."id",
-                  $2,
-                  o."total_amount",
-                  o."discount_amount" + $3::numeric,
-                  $4::numeric,
-                  0,
-                  CASE
-                    WHEN o."total_amount" - (o."discount_amount" + $3::numeric) + $4::numeric <= 0
-                      THEN 'PAID'
-                    ELSE 'ISSUED'
-                  END,
-                  1,
-                  $7::uuid
-             FROM "orders" o
-            WHERE o."id" = $5
-              AND o."tenant_id" = $6
-              FOR UPDATE
-           RETURNING "id"`,
-          [
-            dto.id ?? null,
-            invoiceNumber,
-            dto.additionalDiscount ?? "0",
-            dto.tax ?? "0",
-            dto.orderId,
-            context.tenantId,
-            templateVersionId,
-          ],
-        );
-
-        const id = rows[0]?.id;
-        if (!id) {
-          // The order vanished between the read above and this statement.
-          throw new NotFoundException({
-            code: ApiErrorCode.NOT_FOUND,
-            message: "Record not found.",
-          });
-        }
-
-        return id;
-      });
+      return await this.dataSource.transaction(async (manager) =>
+        this.insertInvoice(manager, context, {
+          ...dto,
+          invoiceNumber: await this.nextNumber(manager, context, branchId),
+          templateVersionId,
+        }),
+      );
     } catch (error) {
-      if (sqlStateOf(error) === SqlState.UNIQUE_VIOLATION) {
-        throw new ConflictException({
-          code: ApiErrorCode.CONFLICT,
-          message: "This order has already been invoiced.",
-        });
-      }
-
-      // `ck_invoices_discount_within_subtotal` — the counter discount, added
-      // to the order's own, came to more than was charged.
-      if (sqlStateOf(error) === SqlState.CHECK_VIOLATION) {
-        throw new BadRequestException({
-          code: ApiErrorCode.VALIDATION_FAILED,
-          message: "The total discount cannot exceed the amount charged for this order.",
-        });
-      }
-
-      throw error;
+      throw invoiceRefusal(error);
     }
+  }
+
+  /** Invoice numbers are unique per branch (docs/DATABASE.md §21). */
+  nextNumber(manager: EntityManager, context: TenantContext, branchId: string): Promise<string> {
+    return this.numbering.next(manager, NumberScope.INVOICE, context.tenantId, branchId);
+  }
+
+  /**
+   * Write the invoice, inside the caller's transaction.
+   *
+   * A refusal arrives as the database's own error; `invoiceRefusal` puts it in
+   * words.
+   */
+  async insertInvoice(
+    manager: EntityManager,
+    context: TenantContext,
+    invoice: CreateInvoiceDto & { invoiceNumber: string; templateVersionId: string },
+  ): Promise<string> {
+    /*
+     * The invoice's money is read out of the `orders` row by this
+     * statement rather than carried through JavaScript, so the one piece
+     * of arithmetic involved — adding the counter discount to the
+     * order's line discounts — is done by PostgreSQL in NUMERIC.
+     *
+     * It also makes the snapshot atomic: subtotal and discount come from
+     * the order as it stands at this instant, not as some earlier read
+     * reported it.
+     *
+     * `status` is computed by the same CASE the
+     * `ck_invoices_status_matches_paid` constraint enforces, because a
+     * zero-total invoice (a fully discounted order) is settled the
+     * moment it is raised and must not be stored as `ISSUED`.
+     *
+     * `FOR UPDATE` locks the order row for the life of this transaction.
+     * Without it, a request adding a test to the order could re-total it
+     * between this SELECT and the commit, leaving the invoice stating a
+     * figure the order no longer agrees with. `OrdersService` takes the
+     * same lock before it writes lines, so the two serialise: whichever
+     * goes second sees the other's work — either the invoice bills the
+     * amended order, or the amendment is refused because the order is
+     * now invoiced.
+     *
+     * The `WHERE` selects nothing if the order is not this tenant's, so
+     * even reached directly this cannot bill across laboratories.
+     */
+    const rows = await manager.query<{ id: string }[]>(
+      `INSERT INTO "invoices" (
+         "id", "tenant_id", "branch_id", "order_id", "invoice_number",
+         "subtotal", "discount", "tax", "paid_amount", "status", "version",
+         "template_version_id"
+       )
+       SELECT coalesce($1::uuid, gen_random_uuid()),
+              o."tenant_id",
+              o."branch_id",
+              o."id",
+              $2,
+              o."total_amount",
+              o."discount_amount" + $3::numeric,
+              $4::numeric,
+              0,
+              CASE
+                WHEN o."total_amount" - (o."discount_amount" + $3::numeric) + $4::numeric <= 0
+                  THEN 'PAID'
+                ELSE 'ISSUED'
+              END,
+              1,
+              $7::uuid
+         FROM "orders" o
+        WHERE o."id" = $5
+          AND o."tenant_id" = $6
+          FOR UPDATE
+       RETURNING "id"`,
+      [
+        invoice.id ?? null,
+        invoice.invoiceNumber,
+        invoice.additionalDiscount ?? "0",
+        invoice.tax ?? "0",
+        invoice.orderId,
+        context.tenantId,
+        invoice.templateVersionId,
+      ],
+    );
+
+    const id = rows[0]?.id;
+    if (!id) {
+      // The order vanished between the read above and this statement.
+      throw new NotFoundException({
+        code: ApiErrorCode.NOT_FOUND,
+        message: "Record not found.",
+      });
+    }
+
+    return id;
   }
 
   /**
@@ -407,20 +427,7 @@ export class BillingService {
 
     if (invoice.status === "CANCELLED") return invoice;
 
-    /*
-     * `paid_amount = 0` is part of the predicate rather than a prior check,
-     * so the refusal is decided by the database at the moment of the write.
-     * The comparison is PostgreSQL's, between NUMERICs — nothing parses the
-     * amount here to find out whether it is zero.
-     */
-    const result = await this.repositories
-      .for(Invoice, context)
-      .update(
-        { id, paidAmount: "0" },
-        { status: "CANCELLED" as const, version: invoice.version + 1 },
-      );
-
-    if (result.affected === 0) {
+    if (!(await this.withdraw(this.repositories.for(Invoice, context), invoice))) {
       throw new ConflictException({
         code: ApiErrorCode.CONFLICT,
         message:
@@ -430,6 +437,25 @@ export class BillingService {
     }
 
     return this.findInvoice(context, id);
+  }
+
+  /**
+   * Cancel an invoice nothing has been paid on. False means money stands on it.
+   *
+   * `paid_amount = 0` is part of the predicate rather than a prior check, so the
+   * refusal is decided by the database at the moment of the write. The
+   * comparison is PostgreSQL's, between NUMERICs — nothing parses the amount
+   * here to find out whether it is zero.
+   */
+  async withdraw(
+    invoices: TenantScopedRepository<Invoice>,
+    { id, version }: Pick<Invoice, "id" | "version">,
+  ): Promise<boolean> {
+    const result = await invoices.update(
+      { id, paidAmount: "0" },
+      { status: "CANCELLED" as const, version: version + 1 },
+    );
+    return result.affected !== 0;
   }
 
   // ---------------------------------------------------------------- payments

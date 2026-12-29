@@ -62,6 +62,19 @@ const AWAITING_RESULTS = `
   )
 `;
 
+/**
+ * `SamplesService`'s rule, kept here because this service imports no module: a
+ * planned tube whose tests were all taken off is not waiting to be drawn.
+ */
+const STILL_WANTED = `("sample"."status" <> 'PENDING' OR EXISTS (
+  SELECT 1
+    FROM "sample_items" si
+    JOIN "order_items" oi
+      ON oi."id" = si."order_item_id" AND oi."tenant_id" = si."tenant_id"
+   WHERE si."sample_id" = "sample"."id"
+     AND si."tenant_id" = "sample"."tenant_id"
+     AND oi."status" <> 'CANCELLED'))`;
+
 /** An ordered test somebody has stated a result for. A draft states nothing. */
 const HAS_RESULT = `
   EXISTS (
@@ -550,7 +563,8 @@ export class DashboardService {
         .innerJoin("sample.order", "order")
         .andWhere("sample.branchId IN (:...branchIds)", { branchIds })
         // A cancelled order's specimens are not work anybody should do.
-        .andWhere("order.status <> 'CANCELLED'");
+        .andWhere("order.status <> 'CANCELLED'")
+        .andWhere(STILL_WANTED);
 
     // A third figure only for a caller who could open the screen it links
     // to, and computed in the same statement rather than a second one.

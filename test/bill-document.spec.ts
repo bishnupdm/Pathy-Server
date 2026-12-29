@@ -35,7 +35,6 @@ interface BillDocumentRow {
     isPackage: boolean;
     included: boolean;
     netAmount: string;
-    cancelled: boolean;
   }[];
   departments: { departmentId: string | null; name: string; netAmount: string }[];
   totals: {

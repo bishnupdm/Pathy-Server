@@ -55,10 +55,9 @@ import { VisitsModule } from "./visits/visits.module.js";
  *
  * `PatientsModule` imports `VisitsModule` rather than the reverse, so the
  * patient history endpoint composes visits without the two forming a cycle.
- * `BillingModule` and `OrdersModule` import neither each other's module: each
- * reaches the other's entity through a tenant-scoped repository, so an
- * invoice can read the order it bills and an order can tell whether it has
- * been invoiced, without a cycle between them.
+ * `BillingModule` imports `OrdersModule` and not the reverse: changing a billed
+ * case changes its bill as well. An order tells whether it has been invoiced
+ * through a tenant-scoped repository, so there is no cycle between them.
  *
  * `OrdersModule` imports `SamplesModule` and not the reverse: placing an
  * order is what plans the specimens it needs, while samples reach orders

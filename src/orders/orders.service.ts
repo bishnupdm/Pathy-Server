@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { DataSource, Not } from "typeorm";
+import { DataSource, In, Not } from "typeorm";
 import type { EntityManager, SelectQueryBuilder } from "typeorm";
 
 import { Invoice } from "../billing/entities/invoice.entity.js";
@@ -488,23 +488,150 @@ export class OrdersService {
     const order = await this.findOne(context, id);
     this.assertOpenForChanges(order);
 
-    const alreadyOrdered = new Set(
-      order.items
-        .filter((item) => item.testId !== null && item.status !== "CANCELLED")
-        .map((item) => item.testId as string),
-    );
-
     await this.dataSource.transaction(async (manager) => {
       await this.lockUninvoiced(manager, context, order.id);
-      await this.writeLines(context, manager, order.id, dto.items, alreadyOrdered);
-      await this.recalculateTotals(manager, context, order.id);
-
-      // Only the lines with no live sample are planned, so this adds a
-      // specimen for a newly-ordered test and leaves the rest alone.
-      await this.samples.planForOrder(manager, context, order.id);
+      await this.changeTests(manager, context, order.id, { add: dto.items, remove: [] });
     });
 
     return this.findOne(context, id);
+  }
+
+  /**
+   * Take tests off a case and add others to it, as one change.
+   *
+   * It runs inside the caller's transaction, which already holds the case's row
+   * lock (`lock`), so what is read here is what is changed. Whether the case has
+   * a bill is the caller's to settle: `CaseTestsService` replaces the bill in the
+   * same transaction.
+   *
+   * What goes is taken off before anything is added, so a package can be swapped
+   * for one of its own tests in a single change.
+   */
+  async changeTests(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+    change: { add: readonly OrderLineDto[]; remove: readonly string[] },
+  ): Promise<void> {
+    const items = this.repositories.inTransaction(OrderItem, context, manager);
+    const lines = await items.find({ where: { orderId }, relations: { test: true } });
+    const live = lines.filter((line) => line.status !== "CANCELLED");
+
+    const going = new Set<string>();
+    for (const id of change.remove) {
+      const line = lines.find((candidate) => candidate.id === id);
+      if (!line) {
+        throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+      }
+      // Somebody else took it off first, which is what was asked for.
+      if (line.status === "CANCELLED") continue;
+
+      if (line.packageId !== null && line.testId !== null) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message: `"${line.test?.name ?? "This test"}" is part of a package. Remove the whole package instead.`,
+        });
+      }
+
+      // A package goes with every test it paid for.
+      for (const other of live) {
+        if (other.id === id || (line.testId === null && other.packageId === line.packageId)) {
+          going.add(other.id);
+        }
+      }
+    }
+
+    const staying = live.filter((line) => !going.has(line.id));
+    if (staying.length === 0 && change.add.length === 0) {
+      throw new BadRequestException({
+        code: ApiErrorCode.VALIDATION_FAILED,
+        message: "A case needs at least one test. To take them all off, cancel the case.",
+      });
+    }
+
+    if (going.size > 0) {
+      await this.assertRemovable(manager, context, [...going]);
+      await items.update({ id: In([...going]) }, { status: "CANCELLED" as const });
+    }
+
+    await this.writeLines(
+      context,
+      manager,
+      orderId,
+      change.add,
+      new Set(staying.flatMap((line) => (line.testId === null ? [] : [line.testId]))),
+    );
+    await this.recalculateTotals(manager, context, orderId);
+
+    // Only the lines with no live sample are planned, so this adds a tube for a
+    // new test and leaves the rest alone.
+    await this.samples.planForOrder(manager, context, orderId);
+    await this.closeIfReported(manager, context, orderId);
+  }
+
+  /**
+   * Refuse to take off a test that work has been done for: its sample was
+   * collected, it was sent to another laboratory, or somebody entered a result.
+   *
+   * A blank draft is not a result. Opening a sheet leaves one behind.
+   */
+  private async assertRemovable(
+    manager: EntityManager,
+    context: TenantContext,
+    itemIds: readonly string[],
+  ): Promise<void> {
+    await this.samples.assertItemsNotDrawn(manager, context, itemIds);
+
+    const [worked] = await manager.query<{ name: string; reported: boolean }[]>(
+      `SELECT * FROM (
+         SELECT t."name",
+                EXISTS (SELECT 1 FROM "order_item_results" r
+                         WHERE r."order_item_id" = i."id" AND r."tenant_id" = i."tenant_id"
+                           AND r."has_value") AS "reported",
+                EXISTS (SELECT 1 FROM "external_referrals" e
+                         WHERE e."order_item_id" = i."id" AND e."tenant_id" = i."tenant_id"
+                           AND e."status" NOT IN ('REJECTED', 'CANCELLED')) AS "sent"
+           FROM "order_items" i
+           JOIN "tests" t ON t."id" = i."test_id" AND t."tenant_id" = i."tenant_id"
+          WHERE i."id" = ANY($1::uuid[]) AND i."tenant_id" = $2
+       ) AS work
+       WHERE "reported" OR "sent"
+       ORDER BY "name"
+       LIMIT 1`,
+      [itemIds, context.tenantId],
+    );
+    if (!worked) return;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message: worked.reported
+        ? `A result has been entered for "${worked.name}", so it cannot be removed.`
+        : `"${worked.name}" has been sent to another laboratory, so it cannot be removed.`,
+    });
+  }
+
+  /**
+   * Close a case whose only unfinished tests have just been taken off.
+   *
+   * Signing the last result is what closes a case otherwise
+   * (`ResultLifecycleService.settleWork`), and here that signature came first.
+   */
+  private async closeIfReported(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE "orders" AS o
+          SET "status" = 'COMPLETED', "version" = "version" + 1, "updated_at" = now()
+        WHERE o."id" = $1 AND o."tenant_id" = $2
+          AND o."status" IN ('CONFIRMED', 'IN_PROGRESS')
+          AND (SELECT bool_and(i."status" = 'COMPLETED')
+                 FROM "order_items" i
+                WHERE i."order_id" = o."id" AND i."tenant_id" = o."tenant_id"
+                  AND i."test_id" IS NOT NULL AND i."status" <> 'CANCELLED')`,
+      [orderId, context.tenantId],
+    );
   }
 
   /**
@@ -650,8 +777,8 @@ export class OrdersService {
    * added on its own. Saying which package makes that fixable rather than
    * baffling.
    *
-   * A partial unique index on `(order_id, test_id)` enforces the same rule
-   * in the database; this check exists to make the refusal legible.
+   * `uq_order_items_live_test` enforces the same rule in the database; this
+   * check exists to make the refusal legible.
    */
   private claim(seen: Set<string>, testId: string, testName: string, viaPackage?: string): void {
     if (!seen.has(testId)) {
@@ -662,8 +789,8 @@ export class OrdersService {
     throw new ConflictException({
       code: ApiErrorCode.CONFLICT,
       message: viaPackage
-        ? `"${testName}" is already on this order, and the package "${viaPackage}" contains it too.`
-        : `"${testName}" is already on this order.`,
+        ? `"${testName}" is already on this case, and the package "${viaPackage}" contains it too.`
+        : `"${testName}" is already on this case.`,
     });
   }
 
@@ -817,7 +944,7 @@ export class OrdersService {
   }
 
   /**
-   * Withdraw or reinstate one line.
+   * Withdraw one line, or move it along.
    *
    * A test is cancelled rather than deleted, for the reason everything else
    * in this system is: the row is the record that it was ordered, and from
@@ -835,19 +962,15 @@ export class OrdersService {
     const order = await this.findOne(context, orderId);
     this.assertOpenForChanges(order);
 
-    const item = order.items.find((candidate) => candidate.id === itemId);
-    if (!item) {
-      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
-    }
+    const item = this.standingLine(order, itemId);
 
-    // A package charge takes its tests with it, so a withdrawal affects
-    // every line the bundle paid for, not just the one named.
-    const affected =
-      item.packageId !== null && item.testId === null
-        ? order.items
-            .filter((candidate) => candidate.packageId === item.packageId)
-            .map((candidate) => candidate.id)
-        : [itemId];
+    // A package takes its tests with it, so this can be about more lines than the
+    // one named.
+    const isPackage = item.packageId !== null && item.testId === null;
+    const affected = order.items
+      .filter((other) => other.status !== "CANCELLED")
+      .filter((other) => other.id === itemId || (isPackage && other.packageId === item.packageId))
+      .map((other) => other.id);
 
     await this.dataSource.transaction(async (manager) => {
       await this.lockUninvoiced(manager, context, orderId);
@@ -855,34 +978,37 @@ export class OrdersService {
       // Inside the order's row lock, so a sample cannot be collected in the
       // window between this check and the write it guards.
       if (status === "CANCELLED") {
-        await this.samples.assertItemsNotDrawn(manager, context, affected);
+        await this.assertRemovable(manager, context, affected);
       }
 
       await this.repositories
         .inTransaction(OrderItem, context, manager)
-        .update({ id: itemId }, { status });
-
-      // A cancelled package charge takes its tests with it: the bundle was
-      // withdrawn, so the tests it paid for are no longer ordered.
-      if (item.packageId !== null && item.testId === null) {
-        await manager
-          .createQueryBuilder()
-          .update(OrderItem)
-          .set({ status })
-          .where("order_id = :orderId", { orderId })
-          .andWhere("tenant_id = :tenantId", { tenantId: context.tenantId })
-          .andWhere("package_id = :packageId", { packageId: item.packageId })
-          .execute();
-      }
+        .update({ id: In(affected) }, { status });
 
       await this.recalculateTotals(manager, context, orderId);
-
-      // Reinstating a withdrawn line makes it need a specimen again.
-      // Planning is idempotent, so this is a no-op for every other status.
-      await this.samples.planForOrder(manager, context, orderId);
     });
 
     return this.findOne(context, orderId);
+  }
+
+  /**
+   * A line of this order that has not been withdrawn.
+   *
+   * A withdrawn one is never written to again: which tests an old bill was for is
+   * read from when each line went (`BillDocumentService`). A test that is wanted
+   * after all is added as a new line.
+   */
+  private standingLine(order: Order, itemId: string): OrderItem {
+    const item = order.items.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+    }
+    if (item.status !== "CANCELLED") return item;
+
+    throw new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message: "This test was taken off the case. Add it again instead.",
+    });
   }
 
   /** Change a line's discount, then re-total. */
@@ -894,11 +1020,7 @@ export class OrdersService {
   ): Promise<Order> {
     const order = await this.findOne(context, orderId);
     this.assertOpenForChanges(order);
-
-    const item = order.items.find((candidate) => candidate.id === itemId);
-    if (!item) {
-      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
-    }
+    this.standingLine(order, itemId);
 
     try {
       await this.dataSource.transaction(async (manager) => {
@@ -948,24 +1070,7 @@ export class OrdersService {
     context: TenantContext,
     orderId: string,
   ): Promise<void> {
-    /*
-     * Take the order's row lock first, and hold it to the end of this
-     * transaction. `BillingService` locks the same row while it reads the
-     * figures it bills, so the two serialise rather than interleave.
-     *
-     * Order matters: checking for an invoice *before* taking the lock would
-     * be advisory only — an invoice could be raised in the window between
-     * the check and the write, and would then state a total the order no
-     * longer agrees with.
-     *
-     * Raw SQL because `TenantScopedRepository` does not express `FOR
-     * UPDATE`. `tenant_id` is bound from the server-derived context, so this
-     * cannot lock another laboratory's row.
-     */
-    await manager.query(
-      `SELECT "id" FROM "orders" WHERE "id" = $1 AND "tenant_id" = $2 FOR UPDATE`,
-      [orderId, context.tenantId],
-    );
+    await this.lock(manager, context, orderId);
 
     const invoiced = await this.repositories
       .inTransaction(Invoice, context, manager)
@@ -981,6 +1086,44 @@ export class OrdersService {
     });
   }
 
+  /**
+   * Take the order's row lock, and hold it to the end of this transaction.
+   *
+   * `BillingService` locks the same row while it reads the figures it bills, so
+   * the two serialise rather than interleave. It has to come **before** looking
+   * for an invoice: checking first would be advisory only, because an invoice
+   * could be raised between the check and the write and would then state a total
+   * the order no longer agrees with.
+   *
+   * Raw SQL because `TenantScopedRepository` does not express `FOR UPDATE`.
+   * `tenant_id` is bound from the server-derived context, so this cannot lock
+   * another laboratory's row.
+   */
+  private async lock(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<Pick<Order, "status"> | undefined> {
+    const [row] = await manager.query<Pick<Order, "status">[]>(
+      `SELECT "status" FROM "orders" WHERE "id" = $1 AND "tenant_id" = $2 FOR UPDATE`,
+      [orderId, context.tenantId],
+    );
+    return row;
+  }
+
+  /** The same lock, for a change that settles the case's bill itself. */
+  async lockForChanges(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<void> {
+    const order = await this.lock(manager, context, orderId);
+    if (!order) {
+      throw new NotFoundException({ code: ApiErrorCode.NOT_FOUND, message: "Record not found." });
+    }
+    this.assertOpenForChanges(order);
+  }
+
   /** The lifecycle rule, shared by `transition` and `cancel`. */
   private assertTransitionAllowed(from: OrderStatus, to: OrderStatus): void {
     if (ALLOWED_TRANSITIONS[from].includes(to)) return;
@@ -994,12 +1137,12 @@ export class OrdersService {
   }
 
   /** Orders that are finished or withdrawn are a record, not a working document. */
-  private assertOpenForChanges(order: Order): void {
+  private assertOpenForChanges(order: Pick<Order, "status">): void {
     if (order.status === "CONFIRMED" || order.status === "IN_PROGRESS") return;
 
     throw new ConflictException({
       code: ApiErrorCode.CONFLICT,
-      message: `This order is ${order.status.toLowerCase()} and can no longer be changed.`,
+      message: `This case is ${order.status.toLowerCase()} and can no longer be changed.`,
     });
   }
 

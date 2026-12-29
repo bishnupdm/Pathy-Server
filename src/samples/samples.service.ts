@@ -45,6 +45,22 @@ const ALLOWED_TRANSITIONS: Record<SampleStatus, readonly SampleStatus[]> = {
 /** Still to be drawn or received — what the collection worklist opens on. */
 const OUTSTANDING: readonly SampleStatus[] = ["PENDING", "COLLECTED"];
 
+/**
+ * Whether anything still has to be drawn into a tube nobody has filled yet.
+ *
+ * A tube is planned with the case and stays when its tests are taken off, so
+ * that adding one back uses the same barcode. Until then nobody should be sent
+ * to draw it. `DashboardService` keeps a copy for its counts.
+ */
+const STILL_WANTED = `("sample"."status" <> 'PENDING' OR EXISTS (
+  SELECT 1
+    FROM "sample_items" si
+    JOIN "order_items" oi
+      ON oi."id" = si."order_item_id" AND oi."tenant_id" = si."tenant_id"
+   WHERE si."sample_id" = "sample"."id"
+     AND si."tenant_id" = "sample"."tenant_id"
+     AND oi."status" <> 'CANCELLED'))`;
+
 /** What a sample read carries, so a detail screen needs one request. */
 const SAMPLE_RELATIONS = {
   sampleType: true,
@@ -364,7 +380,7 @@ export class SamplesService {
       // outstanding work. They stay visible under the explicit statuses and
       // under `ALL`, because the row is still a record of what was asked
       // for — this only keeps them off the collection room's list.
-      builder.andWhere("order.status <> 'CANCELLED'");
+      builder.andWhere("order.status <> 'CANCELLED'").andWhere(STILL_WANTED);
     } else if (query.status && query.status !== "ALL") {
       builder.andWhere("sample.status = :status", { status: query.status });
     }
@@ -401,19 +417,27 @@ export class SamplesService {
     return sample;
   }
 
-  /** Every sample drawn for one order, oldest first. */
+  /** Every sample drawn or still to be drawn for one order, oldest first. */
   async listForOrder(context: TenantContext, orderId: string): Promise<Sample[]> {
     // Reading the order first turns another laboratory's id into a 404 here
     // rather than an empty list, which would read as "no samples yet".
     await this.repositories.for(Order, context).assertOwns(orderId);
 
-    return this.repositories.for(Sample, context).find({
+    const samples = await this.repositories.for(Sample, context).find({
       where: { orderId },
       relations: ORDER_SAMPLE_RELATIONS,
       // Barcode breaks the tie — samples planned together share a
       // `created_at` exactly (see `list`).
       order: { createdAt: "ASC", barcode: "ASC" },
     });
+
+    // `STILL_WANTED`, over rows already in hand: this list is what the labels
+    // are printed from.
+    return samples.filter(
+      (sample) =>
+        sample.status !== "PENDING" ||
+        sample.items.some((link) => link.orderItem.status !== "CANCELLED"),
+    );
   }
 
   /**
@@ -661,8 +685,8 @@ export class SamplesService {
    *
    * Cancelling a line whose sample is still `PENDING` is fine — nothing has
    * been taken from the patient yet — and the sample is left in place rather
-   * than deleted, because `unplannedLines` already ignores lines that are
-   * cancelled.
+   * than deleted, off the collection list until a test needs it again
+   * (`STILL_WANTED`).
    */
   async assertItemsNotDrawn(
     manager: EntityManager,

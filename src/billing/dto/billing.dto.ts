@@ -1,5 +1,7 @@
-import { Transform } from "class-transformer";
+import { Transform, Type } from "class-transformer";
 import {
+  ArrayMaxSize,
+  IsArray,
   IsDateString,
   IsIn,
   IsNotEmpty,
@@ -8,6 +10,7 @@ import {
   IsUUID,
   Matches,
   MaxLength,
+  ValidateNested,
 } from "class-validator";
 
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
@@ -21,6 +24,7 @@ import type {
   PaymentMethod,
   PaymentStatus,
 } from "../../database/entities/status.js";
+import { MAX_LINES, OrderLineDto } from "../../orders/dto/order.dto.js";
 
 /**
  * A decimal amount, as a string.
@@ -83,6 +87,43 @@ export class CreateInvoiceDto {
   @IsOptional()
   @Matches(AMOUNT_PATTERN, { message: `tax ${AMOUNT_MESSAGE}` })
   tax?: string;
+}
+
+/** The tests to add to a case and take off it, and which bill that replaces. */
+export class ChangeCaseTestsDto {
+  /**
+   * An id for the bill that takes the old one's place. Sending the same one again
+   * after an answer that never came changes nothing twice.
+   */
+  @IsOptional() @IsUUID("4") id?: string;
+
+  /**
+   * The bill the caller was looking at. Leave it out only when the case has none:
+   * a bill raised or replaced since is refused rather than guessed at.
+   */
+  @IsOptional() @IsUUID("4") replaces?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_LINES)
+  @ValidateNested({ each: true })
+  @Type(() => OrderLineDto)
+  add?: OrderLineDto[];
+
+  /** Lines of the case, by id. A package goes with every test in it. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_LINES)
+  @IsUUID("4", { each: true })
+  remove?: string[];
+
+  /**
+   * The discount on the new bill, on top of the lines' own. Left out, it stays
+   * what it was on the bill being replaced.
+   */
+  @IsOptional()
+  @Matches(AMOUNT_PATTERN, { message: `additionalDiscount ${AMOUNT_MESSAGE}` })
+  additionalDiscount?: string;
 }
 
 export class CreatePaymentDto {

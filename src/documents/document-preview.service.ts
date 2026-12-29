@@ -317,7 +317,6 @@ function sampleBill(): BillDocument {
         price: "350.00",
         discount: "0.00",
         netAmount: "350.00",
-        cancelled: false,
         departmentName: "Haematology",
       },
       {
@@ -328,7 +327,6 @@ function sampleBill(): BillDocument {
         price: "650.00",
         discount: "50.00",
         netAmount: "600.00",
-        cancelled: false,
         departmentName: "Microbiology",
       },
       {
@@ -339,7 +337,6 @@ function sampleBill(): BillDocument {
         price: "550.00",
         discount: "0.00",
         netAmount: "550.00",
-        cancelled: false,
         departmentName: "Biochemistry",
       },
     ],

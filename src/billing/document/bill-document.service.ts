@@ -70,7 +70,7 @@ export class BillDocumentService {
       .for(Invoice, context)
       .findByIdOrFail(invoiceId, { relations: { branch: true } });
 
-    const order = await this.orderFor(context, invoice.orderId);
+    const order = await this.orderFor(context, invoice);
 
     // `findByIdOrFail` loaded it as a relation; reading it again would be a
     // second query for a row already in hand.
@@ -79,7 +79,7 @@ export class BillDocumentService {
     const [visit, payments, departments, letterhead] = await Promise.all([
       this.visitFor(context, order.visitId),
       this.paymentsFor(context, invoice.id),
-      this.departmentTotals(context, order.id),
+      this.departmentTotals(context, invoice),
       branch.letterheadFileId === null
         ? Promise.resolve(null)
         : this.files.dataUri(context, branch.letterheadFileId),
@@ -151,12 +151,15 @@ export class BillDocumentService {
    * is this rule stated for the whole screen; this is the one query that has
    * to carry it.
    */
-  private async orderFor(context: TenantContext, orderId: string): Promise<Order> {
+  private async orderFor(
+    context: TenantContext,
+    { id: invoiceId, orderId }: Pick<Invoice, "id" | "orderId">,
+  ): Promise<Order> {
     const order = await this.repositories
       .for(Order, context)
       .createQueryBuilder("order")
       .leftJoinAndSelect("order.patient", "patient")
-      .leftJoinAndSelect("order.items", "item")
+      .leftJoinAndSelect("order.items", "item", ON_THIS_BILL, { invoiceId })
       .leftJoinAndSelect("item.test", "test")
       .leftJoinAndSelect("item.package", "package")
       .andWhere("order.id = :orderId", { orderId })
@@ -251,7 +254,7 @@ export class BillDocumentService {
    */
   private async departmentTotals(
     context: TenantContext,
-    orderId: string,
+    { id: invoiceId, orderId }: Pick<Invoice, "id" | "orderId">,
   ): Promise<BillDepartmentTotal[]> {
     // A package charge carries the money for the tests beneath it, and
     // those tests carry none. Grouping on this keeps the two apart so a
@@ -280,7 +283,7 @@ export class BillDocumentService {
       .addSelect(`CAST(SUM("item"."discount") AS numeric(12,2))`, "discount")
       .addSelect(`CAST(SUM("item"."net_amount") AS numeric(12,2))`, "netAmount")
       .andWhere(`"item"."order_id" = :orderId`, { orderId })
-      .andWhere(`"item"."status" <> 'CANCELLED'`)
+      .andWhere(ON_THIS_BILL, { invoiceId })
       // A test contained in a package is printed on the bill but carries no
       // money of its own, so it contributes nothing to any sum.
       .andWhere(`NOT ("item"."package_id" IS NOT NULL AND "item"."test_id" IS NOT NULL)`)
@@ -302,6 +305,21 @@ export class BillDocumentService {
     }));
   }
 }
+
+/**
+ * The lines this bill was raised for, whatever has happened to the case since.
+ *
+ * A case holds still while a bill stands on it, so those are the lines that
+ * existed when the bill was raised and had not been taken off by then. Reading
+ * the case as it is now would print tests on a cancelled bill that were only
+ * added for the bill that replaced it.
+ */
+const ON_THIS_BILL = `EXISTS (
+  SELECT 1 FROM "invoices" raised
+   WHERE raised."id" = :invoiceId
+     AND raised."tenant_id" = "item"."tenant_id"
+     AND "item"."created_at" <= raised."created_at"
+     AND ("item"."status" <> 'CANCELLED' OR "item"."updated_at" > raised."created_at"))`;
 
 interface DepartmentRow {
   departmentId: string | null;
@@ -355,7 +373,6 @@ function lineOf(item: OrderItem, serial: number, included: boolean): BillLine {
     price: item.price,
     discount: item.discount,
     netAmount: item.netAmount,
-    cancelled: item.status === "CANCELLED",
     departmentName: null,
   };
 }

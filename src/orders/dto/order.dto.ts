@@ -37,7 +37,7 @@ const AMOUNT_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
 const AMOUNT_MESSAGE = "must be a non-negative amount with at most two decimal places";
 
 /** How many lines one request may add. Generous for an order, bounded for a server. */
-const MAX_LINES = 100;
+export const MAX_LINES = 100;
 
 /**
  * One thing being ordered: a test, or a package.

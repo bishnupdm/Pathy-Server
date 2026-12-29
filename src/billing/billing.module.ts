@@ -3,9 +3,12 @@ import { Module } from "@nestjs/common";
 import { DocumentsModule } from "../documents/documents.module.js";
 import { FilesModule } from "../files/files.module.js";
 import { NumberingModule } from "../numbering/numbering.module.js";
+import { OrdersModule } from "../orders/orders.module.js";
 import { PdfModule } from "../pdf/pdf.module.js";
 import { InvoicesController, PaymentsController } from "./billing.controller.js";
 import { BillingService } from "./billing.service.js";
+import { CaseTestsController } from "./case-tests.controller.js";
+import { CaseTestsService } from "./case-tests.service.js";
 import { BillDocumentService } from "./document/bill-document.service.js";
 import { BillHtmlService } from "./document/bill-html.service.js";
 import { BillService } from "./document/bill.service.js";
@@ -16,10 +19,10 @@ import { ReceiptService } from "./document/receipt.service.js";
 /**
  * Invoicing and payment (docs/PHASES.md §15).
  *
- * Reaches the order entity through a tenant-scoped repository rather than
- * through `OrdersModule`, so the two do not form a cycle — `OrdersService`
- * needs to know whether an order has been invoiced before it lets anyone
- * change its money.
+ * `OrdersService` needs to know whether an order has been invoiced before it lets
+ * anyone change its money, and reads the invoice through a tenant-scoped
+ * repository, so orders do not depend on this module. This one depends on orders
+ * for `CaseTestsService`, which changes a case and its bill together.
  *
  * §T.5 added the bill document, and with it the module's only two imports
  * beyond numbering: `FilesModule` for the branch letterhead it inlines, and
@@ -35,10 +38,11 @@ import { ReceiptService } from "./document/receipt.service.js";
  * template knows nothing about money.
  */
 @Module({
-  imports: [NumberingModule, FilesModule, PdfModule, DocumentsModule],
-  controllers: [InvoicesController, PaymentsController],
+  imports: [NumberingModule, FilesModule, PdfModule, DocumentsModule, OrdersModule],
+  controllers: [InvoicesController, PaymentsController, CaseTestsController],
   providers: [
     BillingService,
+    CaseTestsService,
     BillDocumentService,
     BillHtmlService,
     BillService,

@@ -426,7 +426,7 @@ describe("orders", () => {
         .send({ visitId, items: [{ testId: cbc.id }, { testId: cbc.id }] })
         .expect(409);
 
-      expect(errorOf(response).message).toContain("already on this order");
+      expect(errorOf(response).message).toContain("already on this case");
     });
 
     it("refuses a test already added by an earlier request", async () => {

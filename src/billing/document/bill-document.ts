@@ -68,11 +68,9 @@ export interface BillOrder {
 }
 
 /**
- * One charged line.
+ * One charged line, of the tests the bill was raised for.
  *
- * `serial` is a position in the printed list, not an identifier — a
- * cancelled line keeps its place so the paper and the screen agree about
- * what was struck through.
+ * `serial` is a position in the printed list, not an identifier.
  */
 export interface BillLine {
   serial: number;
@@ -84,7 +82,6 @@ export interface BillLine {
   price: string;
   discount: string;
   netAmount: string;
-  cancelled: boolean;
   departmentName: string | null;
 }
 
