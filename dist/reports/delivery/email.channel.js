@@ -8,6 +8,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 import { Injectable } from "@nestjs/common";
+import { writeLetter } from "../../common/mail/letter.js";
 import { MailService } from "../../common/mail/mail.service.js";
 let EmailChannel = class EmailChannel {
     mail;
@@ -27,16 +28,16 @@ let EmailChannel = class EmailChannel {
         await this.mail.send({
             to: deliverable.destination,
             subject: `${deliverable.laboratoryName} — report ${deliverable.reportNumber}`,
-            text: [
-                `Dear ${deliverable.patientName},`,
-                "",
-                `Your laboratory report ${deliverable.reportNumber} is attached.`,
-                "",
-                "If you have questions about these results, please discuss them with",
-                "the doctor who requested them.",
-                "",
-                deliverable.laboratoryName,
-            ].join("\n"),
+            ...writeLetter({
+                brand: deliverable.laboratoryName,
+                heading: "Your laboratory report",
+                name: deliverable.patientName,
+                lines: [`Your report ${deliverable.reportNumber} is attached to this email.`],
+                after: [
+                    "If you have questions about these results, please discuss them with the doctor who requested them.",
+                    deliverable.laboratoryName,
+                ],
+            }),
             attachments: [
                 {
                     filename: deliverable.filename,

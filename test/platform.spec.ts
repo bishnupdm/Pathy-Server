@@ -301,6 +301,223 @@ describe("the platform", () => {
       expect((await me(renewed.accessToken)).activeTenant).not.toBeNull();
     });
 
+    it("starts with its own copy of a laboratory's tests, and neither sees the other's changes", async () => {
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const from = alpha.tenant.id;
+      const add = async (sql: string, ...values: unknown[]): Promise<string> =>
+        (await dataSource.query<{ id: string }[]>(`${sql} RETURNING "id"`, [from, ...values]))[0]
+          ?.id ?? "";
+      const blood = await add(
+        `INSERT INTO "sample_types" ("tenant_id", "name", "code") VALUES ($1, 'Blood', 'BLD')`,
+      );
+      const tube = await add(
+        `INSERT INTO "containers" ("tenant_id", "name", "code") VALUES ($1, 'EDTA', 'EDTA')`,
+      );
+      const cbc = await add(
+        `INSERT INTO "tests" ("tenant_id", "name", "code", "method", "price", "turnaround_time",
+                              "department_id", "sample_type_id", "container_id")
+         VALUES ($1, 'Blood count', 'CBC', 'Counter', 250.50, 4, $2, $3, $4)`,
+        alpha.department.id,
+        blood,
+        tube,
+      );
+      await add(
+        `INSERT INTO "tests" ("tenant_id", "name", "code", "status") VALUES ($1, 'Old', 'OLD', 'INACTIVE')`,
+      );
+      const hb = await add(
+        `INSERT INTO "test_parameters" ("tenant_id", "test_id", "name", "code", "unit", "display_order")
+         VALUES ($1, $2, 'Haemoglobin', 'HB', 'g/dL', 3)`,
+        cbc,
+      );
+      await add(
+        `INSERT INTO "test_parameter_options" ("tenant_id", "test_parameter_id", "value", "label")
+         VALUES ($1, $2, 'LOW', 'Low')`,
+        hb,
+      );
+      await add(
+        `INSERT INTO "reference_ranges" ("tenant_id", "test_parameter_id", "gender", "age_min",
+                                         "low_value", "high_value", "effective_from")
+         VALUES ($1, $2, 'MALE', 18, 13, 17, now() - interval '1 day')`,
+        hb,
+      );
+      const replaced = await add(
+        `INSERT INTO "reference_ranges" ("tenant_id", "test_parameter_id", "gender", "low_value",
+                                         "high_value", "effective_from", "effective_to")
+         VALUES ($1, $2, 'MALE', 12, 16, now() - interval '9 days', now() - interval '1 day')`,
+        hb,
+      );
+      await add(
+        `INSERT INTO "test_templates" ("tenant_id", "test_id", "title", "body") VALUES ($1, $2, 'Note', 'Words')`,
+        cbc,
+      );
+      await add(
+        `INSERT INTO "narrative_templates" ("tenant_id", "name", "code", "sample_type_id", "microscopy")
+         VALUES ($1, 'Smear', 'SMEAR', $2, 'Cells')`,
+        blood,
+      );
+      await add(
+        `INSERT INTO "organisms" ("tenant_id", "name", "code") VALUES ($1, 'E. coli', 'ECO')`,
+      );
+      await add(
+        `INSERT INTO "antibiotics" ("tenant_id", "name", "code") VALUES ($1, 'Amikacin', 'AK')`,
+      );
+      const pack = await add(
+        `INSERT INTO "packages" ("tenant_id", "name", "code", "price") VALUES ($1, 'Basic', 'BASIC', 400)`,
+      );
+      await add(
+        `INSERT INTO "package_tests" ("tenant_id", "package_id", "test_id") VALUES ($1, $2, $3)`,
+        pack,
+        cbc,
+      );
+
+      // Chosen on the admin site.
+      const { call } = await asOperator();
+      expect(dataOf(await call("get", "starter-tests").expect(200))).toEqual({
+        tenantId: null,
+        laboratories: [{ id: from, code: alpha.tenant.code, name: alpha.tenant.name, tests: 2 }],
+      });
+      expect(
+        dataOf(await call("put", "starter-tests", { tenantId: from }).expect(200)),
+      ).toMatchObject({ tenantId: from });
+
+      const platform = Reflect.get(app.get(SignupsService), "platform") as {
+        signupNeedsApproval: boolean;
+      };
+      platform.signupNeedsApproval = false;
+      try {
+        await signUp();
+      } finally {
+        platform.signupNeedsApproval = true;
+      }
+      const token = await tokenOf(FORM.email, "asha's password");
+      const to = (await me(token)).activeTenant?.tenantId ?? "";
+
+      // Whole rows, so a column added later and not copied fails here.
+      const TABLES = [
+        "departments",
+        "sample_types",
+        "containers",
+        "organisms",
+        "antibiotics",
+        "narrative_templates",
+        "tests",
+        "test_parameters",
+        "test_parameter_options",
+        "reference_ranges",
+        "test_templates",
+        "packages",
+        "package_tests",
+      ];
+      const OWN = "id tenant_id created_at updated_at department_id sample_type_id container_id";
+      const LINKS = "test_id package_id test_parameter_id";
+      const rowsOf = async (table: string, tenantId: string): Promise<string[]> =>
+        (
+          await dataSource.query<{ row: string }[]>(
+            `SELECT (to_jsonb(x) - $2::text[])::text AS "row" FROM "${table}" x
+              WHERE "tenant_id" = $1 AND "id" <> $3 ORDER BY 1`,
+            [tenantId, `${OWN} ${LINKS}`.split(" "), replaced],
+          )
+        ).map(({ row }) => row);
+      for (const table of TABLES) {
+        const original = await rowsOf(table, from);
+        expect(original.length, table).toBeGreaterThan(0);
+        expect(await rowsOf(table, to), table).toEqual(original);
+      }
+
+      // Every link leads to the new laboratory's own record.
+      const [joined] = await dataSource.query<Record<string, string>[]>(
+        `SELECT t."id" AS "test", d."code" AS "department", s."code" AS "sample", c."code" AS "container",
+                p."code" AS "parameter", r."high_value"::text AS "high", o."value" AS "option",
+                w."title" AS "template", k."code" AS "package", n."code" AS "narrative"
+           FROM "tests" t
+           JOIN "departments" d ON d."id" = t."department_id" AND d."tenant_id" = $1
+           JOIN "sample_types" s ON s."id" = t."sample_type_id" AND s."tenant_id" = $1
+           JOIN "containers" c ON c."id" = t."container_id" AND c."tenant_id" = $1
+           JOIN "test_parameters" p ON p."test_id" = t."id"
+           JOIN "reference_ranges" r ON r."test_parameter_id" = p."id"
+           JOIN "test_parameter_options" o ON o."test_parameter_id" = p."id"
+           JOIN "test_templates" w ON w."test_id" = t."id"
+           JOIN "package_tests" l ON l."test_id" = t."id"
+           JOIN "packages" k ON k."id" = l."package_id" AND k."tenant_id" = $1
+           JOIN "narrative_templates" n ON n."sample_type_id" = s."id"
+          WHERE t."tenant_id" = $1`,
+        [to],
+      );
+      expect(joined).toMatchObject({
+        department: "BIO",
+        sample: "BLD",
+        container: "EDTA",
+        parameter: "HB",
+        option: "LOW",
+        template: "Note",
+        package: "BASIC",
+        narrative: "SMEAR",
+      });
+
+      // Each changes its own, through the ordinary screens' own route.
+      const patch = async (as: string, id: string, price: string) =>
+        http().patch(`/api/v1/tests/${id}`).set("Authorization", `Bearer ${as}`).send({ price });
+      const theirs = await tokenOf(alpha.user.email, alpha.password);
+      const copy = joined?.test ?? "";
+      expect((await patch(token, copy, "999.00")).status).toBe(200);
+      expect((await patch(theirs, cbc, "111.00")).status).toBe(200);
+      expect((await patch(token, cbc, "1.00")).status).toBe(404);
+      expect(
+        await dataSource.query(
+          `SELECT "tenant_id", "price" FROM "tests" WHERE "code" = 'CBC' ORDER BY "price"`,
+        ),
+      ).toEqual([
+        { tenant_id: from, price: "111.00" },
+        { tenant_id: to, price: "999.00" },
+      ]);
+    });
+
+    it("gives the starter tests to one opened without them, once", async () => {
+      await signUp();
+      const alpha = await seedTenant(dataSource, passwords, "ALPHA");
+      const [made] = await dataSource.query<{ id: string }[]>(
+        `SELECT "id" FROM "tenants" WHERE "id" <> $1`,
+        [alpha.tenant.id],
+      );
+      const { call } = await asOperator();
+      const lab = `laboratories/${made?.id ?? ""}`;
+      const give = (status: number) => call("post", `${lab}/starter-tests`).expect(status);
+
+      // Nobody chosen, then one with nothing to copy.
+      expect(errorOf(await give(409)).message).toContain("choose in Settings");
+      await call("put", "starter-tests", { tenantId: alpha.tenant.id }).expect(404);
+      await call("put", "starter-tests", { tenantId: "mine" }).expect(400);
+
+      await dataSource.query(
+        `INSERT INTO "tests" ("tenant_id", "name", "code", "department_id") VALUES ($1, 'Urea', 'UREA', $2)`,
+        [alpha.tenant.id, alpha.department.id],
+      );
+      await call("put", "starter-tests", { tenantId: alpha.tenant.id }).expect(200);
+      // It has made a department of that code itself. The test goes under it.
+      await dataSource.query(
+        `INSERT INTO "departments" ("tenant_id", "name", "code") VALUES ($1, 'My chemistry', 'BIO')`,
+        [made?.id],
+      );
+      expect(dataOf(await call("get", lab).expect(200))).toMatchObject({ tests: 0 });
+      expect(dataOf(await give(200))).toEqual({ tests: 1 });
+      expect(dataOf(await call("get", lab).expect(200))).toMatchObject({ tests: 1 });
+      expect(
+        await dataSource.query(
+          `SELECT t."code", d."name" FROM "tests" t JOIN "departments" d ON d."id" = t."department_id"
+            WHERE t."tenant_id" = $1`,
+          [made?.id],
+        ),
+      ).toEqual([{ code: "UREA", name: "My chemistry" }]);
+
+      // It has its own now, and nothing is written over.
+      expect(errorOf(await give(409)).message).toContain("already has tests");
+      await call("put", "starter-tests", { tenantId: null }).expect(200);
+      const log = dataOf<{ action: string }[]>(await call("get", "log").expect(200));
+      expect(log.map(({ action }) => action)).toEqual(
+        expect.arrayContaining(["starter-tests.chosen", "starter-tests.given"]),
+      );
+    });
+
     it("uses a link once, even when it is opened twice together", async () => {
       await post("signup", FORM).expect(200);
       const body = { token: linkIn(), password: "asha's password" };

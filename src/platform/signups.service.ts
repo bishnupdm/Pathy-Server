@@ -14,6 +14,7 @@ import { DataSource } from "typeorm";
 import { PasswordService } from "../auth/password.service.js";
 import { SignInThrottleService, tooManyAttempts } from "../auth/sign-in-throttle.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { writeLetter } from "../common/mail/letter.js";
 import { MailService } from "../common/mail/mail.service.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
@@ -112,7 +113,7 @@ export class SignupsService {
 
     const token = newToken();
     const id = await this.insert(dto, token, SIGNUP_HOURS, null);
-    await this.sendLink(id, dto, token);
+    await this.sendLink(id, dto, token, SIGNUP_HOURS);
   }
 
   private async limit(key: string, most: number): Promise<void> {
@@ -236,7 +237,7 @@ export class SignupsService {
     this.assertCanEmail();
     const token = newToken();
     const id = await this.insert(dto, token, INVITATION_HOURS, actor);
-    await this.sendLink(id, dto, token);
+    await this.sendLink(id, dto, token, INVITATION_HOURS);
     const created = (await this.invitations()).find((row) => row.id === id);
     if (!created) throw noInvitation();
     return created;
@@ -274,6 +275,7 @@ export class SignupsService {
     await this.email(
       { labName: signup.lab_name, ownerName: signup.owner_name, email: signup.email },
       token,
+      INVITATION_HOURS,
     );
   }
 
@@ -326,9 +328,14 @@ export class SignupsService {
   }
 
   /** A link nobody received is of no use to anybody, so its row goes too. */
-  private async sendLink(id: string, to: NewLaboratoryDto, token: string): Promise<void> {
+  private async sendLink(
+    id: string,
+    to: NewLaboratoryDto,
+    token: string,
+    hours: number,
+  ): Promise<void> {
     try {
-      await this.email(to, token);
+      await this.email(to, token, hours);
     } catch (error) {
       await this.dataSource.query(`DELETE FROM "lab_signups" WHERE "id" = $1`, [id]);
       throw error;
@@ -338,20 +345,26 @@ export class SignupsService {
   private async email(
     to: { labName: string; ownerName: string; email: string },
     token: string,
+    hours: number,
   ): Promise<void> {
     try {
       await this.mail.send({
         to: to.email,
-        subject: `Open your laboratory: ${to.labName}`,
-        text: [
-          `Hello ${to.ownerName},`,
-          "",
-          `Open this link to finish setting up ${to.labName}:`,
-          // After the `#`, so no server or proxy ever logs it.
-          `${this.webBaseUrl}/signup/finish#${token}`,
-          "",
-          "It works once. If you did not ask for this, ignore this email and nothing is created.",
-        ].join("\n"),
+        subject: `Finish setting up ${to.labName}`,
+        ...writeLetter({
+          heading: `Finish setting up ${to.labName}`,
+          name: to.ownerName,
+          lines: ["One step is left: confirm this email address and choose a password."],
+          action: {
+            label: "Finish setting up",
+            // After the `#`, so no server or proxy ever logs it.
+            url: `${this.webBaseUrl}/signup/finish#${token}`,
+          },
+          after: [
+            `The link works once, for ${hours > 48 ? `${String(hours / 24)} days` : `${String(hours)} hours`}.`,
+            "If you did not expect this, ignore this email and nothing is created.",
+          ],
+        }),
       });
     } catch (error) {
       this.logger.error(
@@ -371,15 +384,22 @@ export class SignupsService {
       .activeEmails()
       .then(async (to) => {
         if (to.length === 0 || !this.mail.available()) return;
+        const adminSite = this.platform.adminOrigins[0];
         await this.mail.send({
           to,
           subject: `Waiting for approval: ${signup.lab_name}`,
-          text: [
-            `${signup.lab_name} has signed up and is waiting for approval.`,
-            `Owner: ${signup.owner_name}, ${signup.email}, ${signup.phone ?? "no telephone"}`,
-            "",
-            ...this.platform.adminOrigins.slice(0, 1),
-          ].join("\n"),
+          ...writeLetter({
+            heading: `${signup.lab_name} is waiting for approval`,
+            lines: [
+              "A laboratory has signed up. Its owner cannot work in it until you approve it.",
+            ],
+            facts: [
+              { label: "Owner", value: signup.owner_name },
+              { label: "Email", value: signup.email },
+              { label: "Telephone", value: signup.phone ?? "Not given" },
+            ],
+            action: adminSite ? { label: "Open the admin site", url: adminSite } : undefined,
+          }),
         });
       })
       .catch((error: unknown) => {

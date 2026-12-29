@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 
+import { writeLetter } from "../../common/mail/letter.js";
 import { MailService } from "../../common/mail/mail.service.js";
 import type { DeliveryChannel } from "../../database/entities/status.js";
 import type { Deliverable, DeliveryChannelSender } from "./delivery-channel.js";
@@ -45,18 +46,17 @@ export class EmailChannel implements DeliveryChannelSender {
     await this.mail.send({
       to: deliverable.destination,
       subject: `${deliverable.laboratoryName} — report ${deliverable.reportNumber}`,
-      // Plain text, not HTML. A clinical notification has nothing to gain
-      // from markup, and a text part renders in every client there is.
-      text: [
-        `Dear ${deliverable.patientName},`,
-        "",
-        `Your laboratory report ${deliverable.reportNumber} is attached.`,
-        "",
-        "If you have questions about these results, please discuss them with",
-        "the doctor who requested them.",
-        "",
-        deliverable.laboratoryName,
-      ].join("\n"),
+      // In the laboratory's name throughout: the patient has not heard of us.
+      ...writeLetter({
+        brand: deliverable.laboratoryName,
+        heading: "Your laboratory report",
+        name: deliverable.patientName,
+        lines: [`Your report ${deliverable.reportNumber} is attached to this email.`],
+        after: [
+          "If you have questions about these results, please discuss them with the doctor who requested them.",
+          deliverable.laboratoryName,
+        ],
+      }),
       attachments: [
         {
           filename: deliverable.filename,

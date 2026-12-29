@@ -11,6 +11,8 @@ import { DEFAULT_ROLES } from "../roles/permission-catalogue.js";
 import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js";
 import { Tenant } from "../tenant/entities/tenant.entity.js";
 import { generateLabId } from "../tenant/lab-id-format.js";
+import { copyCatalogue } from "./copy-catalogue.js";
+import { starterTenantId } from "./starter-tests.service.js";
 
 const OWNER_ROLE = "Account owner";
 
@@ -86,6 +88,9 @@ export async function provisionLaboratory(
     membershipId: membership.id,
     branchId: branch.id,
   });
+
+  const starter = await starterTenantId(manager);
+  if (starter !== null) await copyCatalogue(manager, starter, tenant.id);
 
   return { tenant, branch };
 }

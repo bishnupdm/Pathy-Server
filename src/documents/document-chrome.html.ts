@@ -1,3 +1,4 @@
+import { escapeHtml } from "../common/escape-html.js";
 import type { PdfRenderOptions } from "../pdf/pdf-renderer.js";
 import {
   BADGE_PATHS,
@@ -22,6 +23,8 @@ import { footerDesign, headerDesign, isDesign } from "./designs.js";
 import type { Css, Design } from "./designs.js";
 import type { Alignment, ImageFit } from "./document-types.js";
 import type { ChromeFooter, ChromeHeader, DocumentChrome } from "./document-chrome.js";
+
+export { escapeHtml };
 
 /**
  * The furniture, as HTML and CSS
@@ -60,22 +63,6 @@ export const PAGE_NUMBER_STRIP_MM = 7;
 
 /** Between a repeated head and the first line of a page that carries on. */
 const CONTINUATION_GAP_MM = 3;
-
-/**
- * Every interpolation goes through this, without exception.
- *
- * A laboratory's tagline, a disclaimer and an address all reach here as
- * text somebody typed, and the output is fed to a real browser. The same
- * rule, and the same five replacements, as `ReportHtmlService`.
- */
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 /** Text with its line breaks kept, as paragraphs. */
 export function paragraphsOf(value: string): string {

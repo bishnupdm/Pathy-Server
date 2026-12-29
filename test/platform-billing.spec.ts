@@ -602,7 +602,7 @@ describe("plans and payments", () => {
       "Payment received for ALPHA Laboratories",
       expect.stringMatching(/^The plan for ALPHA Laboratories renews on /),
     ]);
-    expect(sent[1]?.text).toContain("Pay ₹1,180.00 here:");
+    expect(sent[1]?.text).toContain("Pay ₹1,180.00:\nhttps://lab.example/settings/plan");
   });
 
   it("tries an email again, and gives up in the end", async () => {

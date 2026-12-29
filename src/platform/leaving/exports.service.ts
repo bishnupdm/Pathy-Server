@@ -196,12 +196,13 @@ export class ExportsService {
         tenantId,
         to: to.email,
         subject: `${made.lab}: data was downloaded`,
-        lines: [
-          `Hello ${to.name},`,
-          "",
-          `Somebody signed in as you downloaded ${what} of ${made.lab}.`,
-          "If that was not you, change your password now and tell us.",
-        ],
+        letter: {
+          name: to.name,
+          lines: [
+            `Somebody signed in as you downloaded ${what} of ${made.lab}.`,
+            "If that was not you, change your password now and tell us.",
+          ],
+        },
       });
     });
     return { ticket };

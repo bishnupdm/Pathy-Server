@@ -2,6 +2,8 @@ import { Injectable, Logger } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
+import { readLetter, writeLetter } from "../../common/mail/letter.js";
+import type { Letter } from "../../common/mail/letter.js";
 import { MailService } from "../../common/mail/mail.service.js";
 
 const TRIES = 5;
@@ -17,7 +19,8 @@ export interface PlatformEmail {
   readonly tenantId: string | null;
   readonly to: string;
   readonly subject: string;
-  readonly lines: readonly string[];
+  /** The subject is its heading. */
+  readonly letter: Omit<Letter, "heading" | "brand">;
 }
 
 /**
@@ -39,7 +42,13 @@ export class PlatformEmailsService {
     await manager.query(
       `INSERT INTO "platform_emails" ("about", "tenant_id", "to_address", "subject", "body")
        VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("about") DO NOTHING`,
-      [email.about, email.tenantId, email.to, email.subject.slice(0, 200), email.lines.join("\n")],
+      [
+        email.about,
+        email.tenantId,
+        email.to,
+        email.subject.slice(0, 200),
+        writeLetter({ heading: email.subject, ...email.letter }).text,
+      ],
     );
   }
 
@@ -79,7 +88,12 @@ export class PlatformEmailsService {
     let sent = 0;
     for (const email of claimed) {
       try {
-        await this.mail.send({ to: email.to_address, subject: email.subject, text: email.body });
+        await this.mail.send({
+          to: email.to_address,
+          subject: email.subject,
+          text: email.body,
+          html: writeLetter(readLetter(email.subject, email.body)).html,
+        });
         await this.dataSource.query(
           `UPDATE "platform_emails" SET "sent_at" = now(), "failure" = NULL WHERE "id" = $1`,
           [email.id],

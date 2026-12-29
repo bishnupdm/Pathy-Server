@@ -69,7 +69,14 @@ export class RemindersService {
         tenantId: lab.id,
         to: lab.email,
         subject,
-        lines: [`Hello ${lab.ownerName},`, "", ...lines, "", this.settings.page("plan")],
+        letter: {
+          name: lab.ownerName,
+          lines,
+          action: {
+            label: lab.due === null ? "Choose a plan" : `Pay ${rupees(lab.due)}`,
+            url: this.settings.page("plan"),
+          },
+        },
       });
     }
   }
@@ -77,21 +84,19 @@ export class RemindersService {
   private words(lab: Lapsing, step: number | "stopped"): { subject: string; lines: string[] } {
     const what = lab.trial ? "trial" : "plan";
     const last = day(lab.coveredUntil);
-    const pay = lab.due === null ? "Choose a plan here:" : `Pay ${rupees(lab.due)} here:`;
     if (step === "stopped") {
       return {
         subject: `New cases are paused at ${lab.name}`,
         lines: [
           `The ${what} for ${lab.name} ended on ${last}, so new cases cannot be added.`,
           "Everything already there still works: results, reports, bills and your records.",
-          pay,
         ],
       };
     }
     if (step < 0) {
       return {
         subject: `The ${what} for ${lab.name} ${lab.due === null ? "ends" : "renews"} on ${last}`,
-        lines: [`The ${what} for ${lab.name} runs to ${last}.`, pay],
+        lines: [`The ${what} for ${lab.name} runs to ${last}.`],
       };
     }
     return {
@@ -99,7 +104,6 @@ export class RemindersService {
       lines: [
         `The ${what} for ${lab.name} ran to ${last}. Everything still works for now.`,
         `From ${day(lab.restrictedFrom)}, new cases cannot be added until it is paid.`,
-        pay,
       ],
     };
   }

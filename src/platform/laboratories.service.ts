@@ -1,4 +1,5 @@
 import { ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
@@ -6,7 +7,10 @@ import { THIS_MONTH } from "../common/features/plan-limits.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { paginatedMeta, paginationOf } from "../common/http/pagination.dto.js";
 import type { Paginated } from "../common/http/pagination.dto.js";
+import { writeLetter } from "../common/mail/letter.js";
 import { MailService } from "../common/mail/mail.service.js";
+import { APP_CONFIG_KEY } from "../config/configuration.js";
+import type { AppEnvironment } from "../config/configuration.js";
 import type { TenantStatus } from "../database/entities/status.js";
 import type { Stage } from "./billing/plan-view.service.js";
 import type { LaboratoryQueryDto } from "./dto/platform.dto.js";
@@ -41,6 +45,8 @@ export interface LaboratoryUse {
   /** The last time anybody signed in or saved something. */
   lastUsedAt: Date | null;
   storageBytes: string;
+  /** In its test list. None, and it can be given the starter list. */
+  tests: number;
 }
 
 /**
@@ -81,13 +87,17 @@ const MONTH_NOW = `date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata')`;
 @Injectable()
 export class LaboratoriesService {
   private readonly logger = new Logger(LaboratoriesService.name);
+  private readonly webBaseUrl: string;
 
   constructor(
     private readonly dataSource: DataSource,
     private readonly signups: SignupsService,
     private readonly mail: MailService,
     private readonly log: PlatformLogService,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.webBaseUrl = config.getOrThrow<AppEnvironment>(APP_CONFIG_KEY).safety.webBaseUrl;
+  }
 
   async list(query: LaboratoryQueryDto): Promise<Paginated<LaboratoryRow>> {
     const { page, pageSize, skip, take } = paginationOf(query);
@@ -131,7 +141,8 @@ export class LaboratoriesService {
                 (SELECT max("created_at") FROM "audit_logs"
                   WHERE "tenant_id" = $1 AND "action" NOT LIKE 'sign-in.%') AS "lastUsedAt",
                 (SELECT coalesce(sum("size"), 0)::text FROM "files" WHERE "tenant_id" = $1)
-                  AS "storageBytes"`,
+                  AS "storageBytes",
+                (SELECT count(*)::int FROM "tests" WHERE "tenant_id" = $1) AS "tests"`,
         [id],
       ),
     ]);
@@ -259,12 +270,15 @@ export class LaboratoriesService {
       .send({
         to: row.ownerEmail,
         subject: `${row.name} is ready`,
-        text: [
-          `Hello ${row.ownerName ?? ""},`,
-          "",
-          `${row.name} has been approved. You can sign in now.`,
-          `Your Lab ID is ${row.code}. Quote it when you ask us for help.`,
-        ].join("\n"),
+        ...writeLetter({
+          heading: `${row.name} is ready`,
+          name: row.ownerName,
+          lines: ["Your laboratory has been approved. You can sign in now."],
+          facts: [{ label: "Lab ID, to quote when you ask us for help", value: row.code }],
+          action: this.webBaseUrl
+            ? { label: "Sign in", url: `${this.webBaseUrl}/login` }
+            : undefined,
+        }),
       })
       .catch((error: unknown) => {
         this.logger.warn(`An owner was not emailed about their approval: ${String(error)}`);

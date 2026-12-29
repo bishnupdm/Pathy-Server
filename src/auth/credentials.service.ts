@@ -14,6 +14,7 @@ import { DataSource, IsNull, Not, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service.js";
 import type { AuditOrigin } from "../audit/audit.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
+import { writeLetter } from "../common/mail/letter.js";
 import { MailService } from "../common/mail/mail.service.js";
 import { APP_CONFIG_KEY } from "../config/configuration.js";
 import type { AppEnvironment } from "../config/configuration.js";
@@ -134,16 +135,20 @@ export class CredentialsService {
     await this.mail.send({
       to: user.email,
       subject: "Reset your password",
-      text: [
-        `Hello ${user.name},`,
-        "",
-        "Open this link to choose a new password:",
-        // After the `#`, so no server or proxy ever logs it.
-        `${this.webBaseUrl}/reset-password#${token}`,
-        "",
-        `It works once, for ${String(RESET_MINUTES)} minutes.`,
-        "If you did not ask for this, ignore this email. Your password has not changed.",
-      ].join("\n"),
+      ...writeLetter({
+        heading: "Choose a new password",
+        name: user.name,
+        lines: ["Somebody asked for a new password for this email address."],
+        action: {
+          label: "Choose a new password",
+          // After the `#`, so no server or proxy ever logs it.
+          url: `${this.webBaseUrl}/reset-password#${token}`,
+        },
+        after: [
+          `The link works once, for ${String(RESET_MINUTES)} minutes.`,
+          "If this was not you, ignore this email. Your password has not changed.",
+        ],
+      }),
     });
   }
 

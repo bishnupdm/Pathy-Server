@@ -32,6 +32,7 @@ import {
   OperatorLoginDto,
   OperatorRoleDto,
   ReportsIncludedDto,
+  StarterTestsDto,
   SuspendDto,
 } from "./dto/platform.dto.js";
 import { CloseDto, LabIdDto } from "./dto/leaving.dto.js";
@@ -54,6 +55,7 @@ import { PlatformLogService } from "./platform-log.service.js";
 import type { Actor } from "./platform-log.service.js";
 import { SignupsService } from "./signups.service.js";
 import { SsoService } from "./sso.service.js";
+import { StarterTestsService } from "./starter-tests.service.js";
 import { TeamService } from "./team.service.js";
 import { TicketsService } from "./tickets.service.js";
 
@@ -212,6 +214,7 @@ export class PlatformLaboratoriesController {
     private readonly laboratories: LaboratoriesService,
     private readonly agreements: AgreementsService,
     private readonly closing: ClosingService,
+    private readonly starter: StarterTestsService,
   ) {}
 
   @Get()
@@ -255,6 +258,14 @@ export class PlatformLaboratoriesController {
     return this.laboratories.reopen(actor, id);
   }
 
+  /** A copy of the starter list, for one that has no tests. */
+  @OperatorMay("SUPPORT")
+  @Post(":id/starter-tests")
+  @HttpCode(HttpStatus.OK)
+  giveTests(@CurrentOperator() actor: Actor, @Param("id", ParseUUIDPipe) id: string) {
+    return this.starter.give(actor, id);
+  }
+
   /** With thirty days' notice while anybody can sign in, and at once when nobody can. */
   @OperatorMay("SUPPORT")
   @Post(":id/close")
@@ -295,6 +306,24 @@ export class PlatformLaboratoriesController {
     @Body() dto: ReportsIncludedDto,
   ) {
     return this.laboratories.setReports(actor, id, dto.included);
+  }
+}
+
+/** Whose test list a new laboratory gets its own copy of. */
+@PlatformController("starter-tests")
+export class PlatformStarterTestsController {
+  constructor(private readonly starter: StarterTestsService) {}
+
+  @Get()
+  read() {
+    return this.starter.read();
+  }
+
+  /** Owners only: that laboratory's prices go to every new one. */
+  @OperatorMay()
+  @Put()
+  choose(@CurrentOperator() actor: Actor, @Body() dto: StarterTestsDto) {
+    return this.starter.choose(actor, dto.tenantId);
   }
 }
 

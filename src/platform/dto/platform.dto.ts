@@ -12,6 +12,7 @@ import {
   Matches,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from "class-validator";
 
 import { PaginationQueryDto } from "../../common/http/pagination.dto.js";
@@ -103,6 +104,13 @@ export class SuspendDto {
   @IsNotEmpty({ message: "Say why." })
   @MaxLength(300)
   reason!: string;
+}
+
+export class StarterTestsDto {
+  /** Null: a new laboratory starts with no tests. */
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID(undefined, { message: "Choose a laboratory." })
+  tenantId!: string | null;
 }
 
 export class ReportsIncludedDto {

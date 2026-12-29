@@ -30,6 +30,8 @@ export type PlatformAction =
   | "operator.retired"
   | "operator.restored"
   | "settings.saved"
+  | "starter-tests.chosen"
+  | "starter-tests.given"
   | "billing.started"
   | "plan.saved"
   | "plan.chosen"

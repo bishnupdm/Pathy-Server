@@ -41,6 +41,7 @@ import {
   PlatformLogController,
   PlatformMetricsController,
   PlatformSessionController,
+  PlatformStarterTestsController,
   PlatformTeamController,
   PlatformTicketsController,
 } from "./platform.controllers.js";
@@ -62,6 +63,7 @@ import {
 import { SignupsController } from "./signups.controller.js";
 import { SignupsService } from "./signups.service.js";
 import { SsoService } from "./sso.service.js";
+import { StarterTestsService } from "./starter-tests.service.js";
 import { TeamService } from "./team.service.js";
 import { TicketsService } from "./tickets.service.js";
 
@@ -88,6 +90,7 @@ import { TicketsService } from "./tickets.service.js";
     PlatformSessionController,
     PlatformTeamController,
     PlatformLaboratoriesController,
+    PlatformStarterTestsController,
     PlatformInvitationsController,
     PlatformErrorsController,
     PlatformTicketsController,
@@ -111,6 +114,7 @@ import { TicketsService } from "./tickets.service.js";
     NoticesService,
     SignupsService,
     LaboratoriesService,
+    StarterTestsService,
     MetricsService,
     ErrorsService,
     TicketsService,

@@ -3,6 +3,7 @@ import { DataSource } from "typeorm";
 import type { EntityManager } from "typeorm";
 
 import { ApiErrorCode } from "../../common/http/api-error-code.js";
+import type { Letter } from "../../common/mail/letter.js";
 import type { TenantStatus } from "../../database/entities/status.js";
 import { FilesService } from "../../files/files.service.js";
 import { ChargesService, day } from "../billing/charges.service.js";
@@ -89,15 +90,15 @@ export class ClosingService {
         ...(reason === "" ? {} : { detail: reason }),
       });
       if (days > 0 && made) {
-        await this.tellOwner(manager, tenantId, `closing:${made.closes.toISOString()}`, (page) => [
-          `${lab.name} closes on ${day(made.closes)}`,
-          [
+        await this.tellOwner(manager, tenantId, `closing:${made.closes.toISOString()}`, {
+          subject: `${lab.name} closes on ${day(made.closes)}`,
+          lines: [
             `${actor.name} asked for ${lab.name} to be closed.`,
             `It works as usual until ${day(made.closes)}. After that nobody can sign in.`,
-            "",
-            `Download your records before then, or change your mind, here: ${page}`,
+            "You can download your records before then, or change your mind.",
           ],
-        ]);
+          action: { label: "Open your data", url: this.settings.page("your-data") },
+        });
       }
     });
     await this.closeDue();
@@ -146,15 +147,15 @@ export class ClosingService {
           { tenantId, subject: lab.name },
         );
         const until = (await this.read(tenantId, manager))?.erasableFrom ?? null;
-        await this.tellOwner(manager, tenantId, "closed", () => [
-          `${lab.name} is closed`,
-          [
+        await this.tellOwner(manager, tenantId, "closed", {
+          subject: `${lab.name} is closed`,
+          lines: [
             `${lab.name} is closed, and nobody can sign in to it.`,
             until === null
               ? "Its records are kept. Ask us if you want them erased."
               : `Its records are kept until ${day(until)}, and then they may be erased.`,
           ],
-        ]);
+        });
         return this.charges.stopFor(manager, tenantId);
       });
       await this.charges.cancelLinks(links);
@@ -241,17 +242,16 @@ export class ClosingService {
     manager: EntityManager,
     tenantId: string,
     about: string,
-    write: (page: string) => [string, string[]],
+    { subject, ...letter }: { subject: string } & Pick<Letter, "lines" | "action">,
   ): Promise<void> {
     const owner = await this.charges.owner(manager, tenantId);
     if (!owner) return;
-    const [subject, lines] = write(this.settings.page("your-data"));
     await this.emails.queue(manager, {
       about: `${about}:${tenantId}`,
       tenantId,
       to: owner.email,
       subject,
-      lines: [`Hello ${owner.name},`, "", ...lines],
+      letter: { name: owner.name, ...letter },
     });
   }
 }

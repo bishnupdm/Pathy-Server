@@ -488,14 +488,15 @@ export class ChargesService {
           tenantId,
           to: owner.email,
           subject: `Payment received for ${about.subject}`,
-          lines: [
-            `Hello ${owner.name},`,
-            "",
-            `Thank you. We have received ${rupees(paid.total)} for ${about.subject}.`,
-            `The ${paid.plan_name} plan now runs to ${day(paid.period_ends_at)}.`,
-            "",
-            `Your invoice ${paid.number} is here: ${this.settings.page("plan")}`,
-          ],
+          letter: {
+            name: owner.name,
+            lines: [
+              `Thank you. We have received ${rupees(paid.total)} for ${about.subject}.`,
+              `The ${paid.plan_name} plan now runs to ${day(paid.period_ends_at)}.`,
+              `Your invoice is ${paid.number}.`,
+            ],
+            action: { label: "See your invoice", url: this.settings.page("plan") },
+          },
         });
       }
       // The first payment for a charge, whatever state it had been left in.
