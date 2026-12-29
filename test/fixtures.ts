@@ -161,7 +161,7 @@ export async function truncateAll(dataSource: DataSource): Promise<void> {
 /**
  * Grant permissions straight to a membership, the way the application does.
  *
- * `PermissionService.permissionsFor` resolves `membership_permissions` only,
+ * `grantedCodes` resolves `membership_permissions` only,
  * so this is what makes a fixture's session able to do anything. Writing
  * role grants here instead would leave every spec authenticated and
  * authorised for nothing — which is exactly what happened to the suite the
@@ -254,7 +254,7 @@ export async function seedTenant(
   /**
    * A role is still created, and it grants nothing.
    *
-   * Access is configured per member as of 2026-12-25 — `permissionsFor`
+   * Access is configured per member as of 2026-12-25 — `grantedCodes`
    * reads `membership_permissions` and never a role (migration
    * `PerMemberPermissions`). The role row stays because `roles-api.spec.ts`
    * exercises role *definition*, which is untouched, and because a fixture

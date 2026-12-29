@@ -148,7 +148,7 @@ export function isKnownPermission(code: string): boolean {
  * employee's permissions are configured individually
  * (`PUT /members/:membershipId/permissions`, migration
  * `PerMemberPermissions`). Seeding seven definitions of jobs a laboratory
- * may not even have — and which conferred nothing once `permissionsFor`
+ * may not even have — and which conferred nothing once `grantedCodes`
  * stopped reading roles — would have been seven screens' worth of lies.
  *
  * `Account owner` stays, and is **a label rather than an authority**. The

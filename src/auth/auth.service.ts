@@ -5,6 +5,7 @@ import { IsNull, LessThan, Repository } from "typeorm";
 import { AuditService } from "../audit/audit.service.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import { TenantContextService } from "../tenant/tenant-context.service.js";
+import type { TenancyRow } from "../tenant/tenant-context.service.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import { User } from "../users/entities/user.entity.js";
 import { CredentialsService } from "./credentials.service.js";
@@ -261,11 +262,21 @@ export class AuthService {
     userId: string,
     sessionId: string,
   ): Promise<ResolvedRequestContext | null> {
-    const session = await this.sessions.findOne({ where: { id: sessionId, userId } });
-    if (!session?.isUsable()) return null;
+    const found = await this.tenantContexts
+      .addTo(
+        this.sessions.createQueryBuilder("session").innerJoinAndSelect("session.user", "user"),
+        "session.membershipId",
+        "session.userId",
+      )
+      .where("session.id = :sessionId AND session.userId = :userId", { sessionId, userId })
+      .getRawAndEntities<TenancyRow>();
 
-    const user = await this.users.findOne({ where: { id: userId } });
-    if (!user || user.status !== "ACTIVE") return null;
+    const session = found.entities[0];
+    const row = found.raw[0];
+    if (!session?.isUsable() || !row) return null;
+
+    const { user } = session;
+    if (user.status !== "ACTIVE") return null;
 
     // Once per session, and before anything is answered: this is the proof
     // the browser received it (see `refresh`).
@@ -277,16 +288,6 @@ export class AuthService {
       if (affected === 0) return null;
     }
 
-    // Resolved here, where the session row is already loaded: one round trip,
-    // and no dependence on the order Nest happens to run two global guards.
-    //
-    // Re-read every request rather than trusted from login, because a
-    // membership can be revoked and a tenant suspended while a session is
-    // open (docs/MULTI_TENANCY.md §19, §28).
-    const tenantContext = session.membershipId
-      ? await this.tenantContexts.resolve(session.membershipId, user.id)
-      : null;
-
     return {
       user: {
         userId: user.id,
@@ -295,7 +296,7 @@ export class AuthService {
         phone: user.phone,
         sessionId,
       },
-      tenantContext,
+      tenantContext: this.tenantContexts.from(row),
     };
   }
 

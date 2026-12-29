@@ -7,7 +7,7 @@ import { BaseEntity } from "../../database/entities/columns.js";
  * (docs/DATABASE.md §6.1).
  *
  * This replaced role grants as the authority a request resolves
- * (`PermissionService.permissionsFor`). A laboratory configures each
+ * (`grantedCodes`). A laboratory configures each
  * employee individually: there is no "Technician" whose definition somebody
  * has to agree with, and no second person silently re-permissioned when a
  * role is edited.

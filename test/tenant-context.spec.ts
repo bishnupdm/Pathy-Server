@@ -1,11 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DataSource } from "typeorm";
+import type { QueryRunner } from "typeorm";
 import request from "supertest";
 import type { INestApplication } from "@nestjs/common";
 import { VersioningType } from "@nestjs/common";
 import cookieParser from "cookie-parser";
 
+import { AuthService } from "../src/auth/auth.service.js";
 import { PasswordService } from "../src/auth/password.service.js";
+import { Branch } from "../src/branch/entities/branch.entity.js";
 import { generateLabId, isLabId } from "../src/tenant/lab-id-format.js";
 import { MembershipRole } from "../src/roles/entities/membership-role.entity.js";
 import { Role } from "../src/roles/entities/role.entity.js";
@@ -81,7 +84,7 @@ describe("tenant context over HTTP", () => {
   });
 
   it("names a membership's roles, which grant nothing, beside the permissions that do", async () => {
-    // A role is a **label** as of 2026-12-25: `permissionsFor` reads
+    // A role is a **label** as of 2026-12-25: `grantedCodes` reads
     // `membership_permissions` and never a role, so this field answers
     // "what am I called here" and the one beside it answers "what may I
     // do". The fixture assigns no role, so one is assigned here to prove
@@ -235,6 +238,63 @@ describe("tenant context over HTTP", () => {
     // docs/MULTI_TENANCY.md §28 — a suspended laboratory keeps its data and
     // loses its access.
     expect(me.activeTenant).toBeNull();
+  });
+
+  it("withdraws a branch the moment it is retired", async () => {
+    const token = await login(alpha);
+    const branches = async () =>
+      dataOf<MeResponse>(
+        await request(httpServer(app))
+          .get("/api/v1/auth/me")
+          .set("Authorization", `Bearer ${token}`)
+          .expect(200),
+      ).activeTenant?.authorizedBranchIds;
+    expect(await branches()).toEqual([alpha.branch.id]);
+
+    await dataSource.getRepository(Branch).update({ id: alpha.branch.id }, { status: "INACTIVE" });
+
+    expect(await branches()).toEqual([]);
+  });
+
+  it.each([
+    ["the session ran out", `UPDATE "sessions" SET "expires_at" = now() - interval '1 second'`],
+    ["the session was ended", `UPDATE "sessions" SET "revoked_at" = now()`],
+    ["the account was closed", `UPDATE "users" SET "status" = 'INACTIVE'`],
+  ])("refuses the next request once %s, though the token is still good", async (_, change) => {
+    const token = await login(alpha);
+    const ask = () =>
+      request(httpServer(app)).get("/api/v1/auth/me").set("Authorization", `Bearer ${token}`);
+    await ask().expect(200);
+
+    await dataSource.query(change);
+
+    await ask().expect(401);
+  });
+
+  /**
+   * Every request waits for this before anything else happens, and each query
+   * is a trip to a hosted database. It was seven of them, five one after another.
+   */
+  it("learns who is asking, and what they may do, from one query", async () => {
+    const token = await login(alpha);
+    const { sub, sid } = JSON.parse(
+      Buffer.from(token.split(".")[1] ?? "", "base64url").toString(),
+    ) as { sub: string; sid: string };
+    const auth = app.get(AuthService);
+    // The first request of a session also writes that it was used.
+    await auth.resolveAuthenticatedUser(sub, sid);
+
+    const runner = dataSource.createQueryRunner();
+    const asked = vi.spyOn(Object.getPrototypeOf(runner) as QueryRunner, "query");
+    try {
+      const resolved = await auth.resolveAuthenticatedUser(sub, sid);
+
+      expect(asked).toHaveBeenCalledTimes(1);
+      expect(resolved?.tenantContext).toEqual(alpha.context);
+    } finally {
+      asked.mockRestore();
+      await runner.release();
+    }
   });
 
   it("the database refuses a session bound to another user's membership", async () => {

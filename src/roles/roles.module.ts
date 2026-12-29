@@ -1,7 +1,6 @@
 import { Global, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 
-import { MembershipPermission } from "./entities/membership-permission.entity.js";
 import { MembershipRole } from "./entities/membership-role.entity.js";
 import { Permission } from "./entities/permission.entity.js";
 import { Role } from "./entities/role.entity.js";
@@ -29,14 +28,7 @@ import { TenantMembership } from "../tenant/entities/tenant-membership.entity.js
   // writes (`assertNotOwner`). `forFeature` is per-module by design, and the
   // repository it yields is the same one.
   imports: [
-    TypeOrmModule.forFeature([
-      Role,
-      Permission,
-      RolePermission,
-      MembershipRole,
-      MembershipPermission,
-      TenantMembership,
-    ]),
+    TypeOrmModule.forFeature([Role, Permission, RolePermission, MembershipRole, TenantMembership]),
   ],
   controllers: [RolesController, PermissionsController],
   providers: [PermissionService, RolesService, PermissionGuard],

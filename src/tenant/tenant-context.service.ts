@@ -1,12 +1,12 @@
 import { ForbiddenException, Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
+import type { ObjectLiteral, SelectQueryBuilder } from "typeorm";
 
-import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
 import { Branch } from "../branch/entities/branch.entity.js";
 import { ApiErrorCode } from "../common/http/api-error-code.js";
-import type { TenantStatus } from "../database/entities/status.js";
-import { PermissionService } from "../roles/permission.service.js";
+import type { AccountStatus, TenantStatus } from "../database/entities/status.js";
+import { PermissionService, grantedCodes } from "../roles/permission.service.js";
 import { TenantMembership } from "./entities/tenant-membership.entity.js";
 import type { TenantContext } from "./types/tenant-context.js";
 
@@ -25,20 +25,91 @@ export interface SelectableTenant {
   readonly tenantCode: string;
 }
 
+/** What `addTo` adds to a row. Without a membership, the rest of it says nothing. */
+export type TenancyRow =
+  | { readonly tenancy_membership_id: null }
+  | {
+      readonly tenancy_membership_id: string;
+      readonly tenancy_user_id: string;
+      readonly tenancy_membership_status: AccountStatus;
+      readonly tenancy_is_owner: boolean;
+      readonly tenancy_tenant_id: string;
+      readonly tenancy_tenant_code: string;
+      readonly tenancy_tenant_status: TenantStatus;
+      readonly tenancy_reports_included: boolean;
+      readonly tenancy_branch_ids: string[];
+      readonly tenancy_permissions: string[];
+    };
+
+/**
+ * The branch ids a membership may act in, retired branches excluded.
+ *
+ * The grant and the branch's own status are both conditions. A branch that
+ * has been retired stops accepting work rather than merely disappearing
+ * from an administrator's list: visits, orders and samples are all
+ * branch-scoped, so a grant that outlived its branch would keep letting
+ * staff register work against a location the laboratory has closed.
+ *
+ * Checked here rather than at each write for the same reason membership
+ * and tenant status are checked here — the context is rebuilt on every
+ * request, so one query makes it true everywhere at once
+ * (docs/MULTI_TENANCY.md §19, §28).
+ */
+const OPEN_BRANCHES = `ARRAY(SELECT "branchGrant"."branch_id"
+           FROM "branch_memberships" AS "branchGrant"
+           JOIN "branches" AS "branch" ON "branch"."id" = "branchGrant"."branch_id"
+                                      AND "branch"."tenant_id" = "branchGrant"."tenant_id"
+          WHERE "branchGrant"."membership_id" = "membership"."id"
+            AND "branchGrant"."tenant_id" = "membership"."tenant_id"
+            AND "branch"."status" = 'ACTIVE')`;
+
 @Injectable()
 export class TenantContextService {
   constructor(
     @InjectRepository(TenantMembership)
     private readonly memberships: Repository<TenantMembership>,
-    @InjectRepository(BranchMembership)
-    private readonly branchMemberships: Repository<BranchMembership>,
     @InjectRepository(Branch)
     private readonly branches: Repository<Branch>,
     private readonly permissions: PermissionService,
   ) {}
 
   /**
-   * Build the context for a session's membership.
+   * Have a query about a session bring its laboratory back with it.
+   *
+   * Every request needs both, and each separate question is a trip to the
+   * database that the caller waits for. `from` reads the answer.
+   *
+   * `membershipId` and `userId` are columns of that query, never values.
+   */
+  addTo<T extends ObjectLiteral>(
+    query: SelectQueryBuilder<T>,
+    membershipId: string,
+    userId: string,
+  ): SelectQueryBuilder<T> {
+    return query
+      .leftJoin(
+        TenantMembership,
+        "membership",
+        `membership.id = ${membershipId} AND membership.userId = ${userId}`,
+      )
+      .leftJoin("membership.tenant", "tenant")
+      .addSelect("membership.id", "tenancy_membership_id")
+      .addSelect("membership.userId", "tenancy_user_id")
+      .addSelect("membership.status", "tenancy_membership_status")
+      .addSelect("membership.isOwner", "tenancy_is_owner")
+      .addSelect("tenant.id", "tenancy_tenant_id")
+      .addSelect("tenant.code", "tenancy_tenant_code")
+      .addSelect("tenant.status", "tenancy_tenant_status")
+      .addSelect("tenant.reportsIncluded", "tenancy_reports_included")
+      .addSelect(OPEN_BRANCHES, "tenancy_branch_ids")
+      .addSelect(
+        grantedCodes(`"membership"."id"`, `"membership"."tenant_id"`),
+        "tenancy_permissions",
+      );
+  }
+
+  /**
+   * The context a row describes.
    *
    * Returns null — never a partial context — whenever the tenancy is not
    * currently usable: membership revoked, tenant suspended, membership gone.
@@ -46,70 +117,27 @@ export class TenantContextService {
    * every request rather than trusted from login, because all three can
    * change while a session is open (docs/MULTI_TENANCY.md §19, §28).
    */
-  async resolve(membershipId: string, userId: string): Promise<TenantContext | null> {
-    const membership = await this.memberships.findOne({
-      where: { id: membershipId, userId },
-      relations: { tenant: true },
-    });
-
-    if (!membership) return null;
-    if (membership.status !== "ACTIVE") return null;
+  from(row: TenancyRow): TenantContext | null {
+    if (row.tenancy_membership_id === null) return null;
+    if (row.tenancy_membership_status !== "ACTIVE") return null;
     // A suspended tenant keeps its data and loses its access
     // (docs/MULTI_TENANCY.md §28).
-    if (membership.tenant.status !== "ACTIVE") return null;
-
-    // The account owner holds everything, from the membership row rather
-    // than from role grants — see `PermissionService.ownerPermissions`. It
-    // is resolved here, beside the two status checks above, because this is
-    // the one place a request's authority is assembled.
-    const [branches, permissions] = await Promise.all([
-      this.activeBranchGrants(membership.id, membership.tenantId),
-      membership.isOwner
-        ? Promise.resolve(this.permissions.ownerPermissions())
-        : this.permissions.permissionsFor(membership.id, membership.tenantId),
-    ]);
+    if (row.tenancy_tenant_status !== "ACTIVE") return null;
 
     return {
-      tenantId: membership.tenantId,
-      tenantCode: membership.tenant.code,
-      userId: membership.userId,
-      membershipId: membership.id,
-      authorizedBranchIds: branches,
-      permissions,
-      isOwner: membership.isOwner,
-      reportsIncluded: membership.tenant.reportsIncluded,
+      tenantId: row.tenancy_tenant_id,
+      tenantCode: row.tenancy_tenant_code,
+      userId: row.tenancy_user_id,
+      membershipId: row.tenancy_membership_id,
+      authorizedBranchIds: row.tenancy_branch_ids,
+      // The account owner holds everything, from the membership row rather
+      // than from grants — see `PermissionService.ownerPermissions`.
+      permissions: row.tenancy_is_owner
+        ? this.permissions.ownerPermissions()
+        : new Set(row.tenancy_permissions),
+      isOwner: row.tenancy_is_owner,
+      reportsIncluded: row.tenancy_reports_included,
     };
-  }
-
-  /**
-   * The branch ids a membership may act in, retired branches excluded.
-   *
-   * The grant and the branch's own status are both conditions. A branch that
-   * has been retired stops accepting work rather than merely disappearing
-   * from an administrator's list: visits, orders and samples are all
-   * branch-scoped, so a grant that outlived its branch would keep letting
-   * staff register work against a location the laboratory has closed.
-   *
-   * Checked here rather than at each write for the same reason membership
-   * and tenant status are checked here — the context is rebuilt on every
-   * request, so one query makes it true everywhere at once
-   * (docs/MULTI_TENANCY.md §19, §28).
-   */
-  private async activeBranchGrants(membershipId: string, tenantId: string): Promise<string[]> {
-    const rows: { branch_id: string }[] = await this.branchMemberships
-      .createQueryBuilder("branchGrant")
-      .innerJoin(
-        "branches",
-        "branch",
-        "branch.id = branchGrant.branch_id AND branch.tenant_id = branchGrant.tenant_id",
-      )
-      .where("branchGrant.membership_id = :membershipId", { membershipId })
-      .andWhere("branchGrant.tenant_id = :tenantId", { tenantId })
-      .andWhere("branch.status = :active", { active: "ACTIVE" })
-      .select("branchGrant.branch_id", "branch_id")
-      .getRawMany();
-
-    return rows.map((row) => row.branch_id);
   }
 
   /**

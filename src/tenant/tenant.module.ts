@@ -1,7 +1,6 @@
 import { Global, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 
-import { BranchMembership } from "../branch/entities/branch-membership.entity.js";
 import { Branch } from "../branch/entities/branch.entity.js";
 import { TenantMembership } from "./entities/tenant-membership.entity.js";
 import { Tenant } from "./entities/tenant.entity.js";
@@ -18,7 +17,7 @@ import { TenantRepositoryFactory } from "./tenant-scoped.repository.js";
  */
 @Global()
 @Module({
-  imports: [TypeOrmModule.forFeature([Tenant, TenantMembership, BranchMembership, Branch])],
+  imports: [TypeOrmModule.forFeature([Tenant, TenantMembership, Branch])],
   providers: [TenantContextService, TenantRepositoryFactory, TenantContextGuard],
   // TenantContextGuard is exported, not registered globally here: it runs as
   // part of AuthModule's composed RequestContextGuard, so that authentication

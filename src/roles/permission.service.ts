@@ -1,52 +1,41 @@
 import { ForbiddenException, Injectable } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
 
 import { ApiErrorCode } from "../common/http/api-error-code.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
-import { MembershipPermission } from "./entities/membership-permission.entity.js";
 import { PERMISSION_CODES } from "./permission-catalogue.js";
+
+/**
+ * SQL for the permission codes a membership currently holds, as one array.
+ *
+ * **Granted directly to the membership**, not through a role. Roles were
+ * the authority until 2026-12-25, when access became something a
+ * laboratory configures per employee (`membership_permissions`,
+ * migration `PerMemberPermissions`). The role tables still exist and
+ * nothing resolves authority from them — do not re-join them here "as
+ * well", or a laboratory would have two places to look when asking why
+ * somebody can do something.
+ *
+ * Read from the database on every request, never cached across requests and
+ * never carried in a token. An administrator removing a permission must
+ * take effect on the caller's next action, not when their token happens to
+ * expire (docs/MULTI_TENANCY.md §19, docs/PRD.md §12).
+ *
+ * It is SQL rather than a query because a request reads it inside the one that
+ * checks its session (`TenantContextService.addTo`). Both arguments are
+ * therefore SQL too — a column or a placeholder, never a value.
+ *
+ * Tenant-scoped at both ends: the grant is matched on
+ * `(membership_id, tenant_id)`, so a row from another tenant cannot
+ * contribute permissions even if one were somehow referenced.
+ */
+export const grantedCodes = (membershipId: string, tenantId: string): string =>
+  `ARRAY(SELECT "permission"."code"
+           FROM "membership_permissions" AS "grant"
+           JOIN "permissions" AS "permission" ON "permission"."id" = "grant"."permission_id"
+          WHERE "grant"."membership_id" = ${membershipId} AND "grant"."tenant_id" = ${tenantId})`;
 
 @Injectable()
 export class PermissionService {
-  constructor(
-    @InjectRepository(MembershipPermission)
-    private readonly membershipPermissions: Repository<MembershipPermission>,
-  ) {}
-
-  /**
-   * The permission codes a membership currently holds.
-   *
-   * **Granted directly to the membership**, not through a role. Roles were
-   * the authority until 2026-12-25, when access became something a
-   * laboratory configures per employee (`membership_permissions`,
-   * migration `PerMemberPermissions`). The role tables still exist and
-   * nothing resolves authority from them — do not re-join them here "as
-   * well", or a laboratory would have two places to look when asking why
-   * somebody can do something.
-   *
-   * Read from the database on every request, never cached across requests and
-   * never carried in a token. An administrator removing a permission must
-   * take effect on the caller's next action, not when their token happens to
-   * expire (docs/MULTI_TENANCY.md §19, docs/PRD.md §12).
-   *
-   * The query is tenant-scoped at both ends: the grant is matched on
-   * `(membership_id, tenant_id)`, so a row from another tenant cannot
-   * contribute permissions even if one were somehow referenced.
-   */
-  async permissionsFor(membershipId: string, tenantId: string): Promise<Set<string>> {
-    const rows: { code: string }[] = await this.membershipPermissions
-      .createQueryBuilder("grant")
-      .innerJoin("permissions", "permission", "permission.id = grant.permission_id")
-      .where("grant.membership_id = :membershipId", { membershipId })
-      .andWhere("grant.tenant_id = :tenantId", { tenantId })
-      .select("permission.code", "code")
-      .distinct(true)
-      .getRawMany();
-
-    return new Set(rows.map((row) => row.code));
-  }
-
   /**
    * What the account owner holds: the whole catalogue.
    *

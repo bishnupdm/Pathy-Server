@@ -183,7 +183,7 @@ export class RolesService {
    * `replaceMembershipRoles` were removed on 2026-12-25: a laboratory
    * configures each employee's permissions directly
    * (`PUT /members/:membershipId/permissions`, migration
-   * `PerMemberPermissions`), and `PermissionService.permissionsFor` no
+   * `PerMemberPermissions`), and `grantedCodes` no
    * longer reads a role at all. Keeping them would have left three callable
    * methods that write rows nothing resolves — the kind of success that
    * grants nothing.

@@ -11,7 +11,7 @@ import { PasswordService } from "../src/auth/password.service.js";
 import { RequirePermissions } from "../src/roles/decorators/require-permissions.decorator.js";
 import { Permission } from "../src/roles/entities/permission.entity.js";
 import { PERMISSION_CATALOGUE } from "../src/roles/permission-catalogue.js";
-import { PermissionService } from "../src/roles/permission.service.js";
+import { PermissionService, grantedCodes } from "../src/roles/permission.service.js";
 import { CurrentTenant } from "../src/tenant/decorators/tenant.decorators.js";
 import type { TenantContext } from "../src/tenant/types/tenant-context.js";
 import { dataOf, errorOf, httpServer, seedTenant, truncateAll } from "./fixtures.js";
@@ -212,6 +212,14 @@ describe("RBAC", () => {
   });
 
   describe("permissions are tenant-scoped", () => {
+    const held = async (membershipId: string, tenantId: string) => {
+      const [row] = await dataSource.query<{ codes: string[] }[]>(
+        `SELECT ${grantedCodes("$1", "$2")} AS "codes"`,
+        [membershipId, tenantId],
+      );
+      return row?.codes;
+    };
+
     it("a grant in one laboratory does not apply in another", async () => {
       // The completion criterion: Tenant Membership + Branch Access +
       // Permission. The same person may verify results at one laboratory and
@@ -219,23 +227,15 @@ describe("RBAC", () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA", ["result:verify"]);
       const beta = await seedTenant(dataSource, passwords, "BETA", ["patient:read"]);
 
-      const alphaPermissions = await permissions.permissionsFor(
-        alpha.membership.id,
-        alpha.tenant.id,
-      );
-      const betaPermissions = await permissions.permissionsFor(beta.membership.id, beta.tenant.id);
-
-      expect(alphaPermissions.has("result:verify")).toBe(true);
-      expect(betaPermissions.has("result:verify")).toBe(false);
+      expect(await held(alpha.membership.id, alpha.tenant.id)).toEqual(["result:verify"]);
+      expect(await held(beta.membership.id, beta.tenant.id)).toEqual(["patient:read"]);
     });
 
     it("a membership resolves no permissions under the wrong tenant id", async () => {
       const alpha = await seedTenant(dataSource, passwords, "ALPHA", ["result:verify"]);
       const beta = await seedTenant(dataSource, passwords, "BETA", ["patient:read"]);
 
-      const resolved = await permissions.permissionsFor(alpha.membership.id, beta.tenant.id);
-
-      expect(resolved.size).toBe(0);
+      expect(await held(alpha.membership.id, beta.tenant.id)).toEqual([]);
     });
   });
 
