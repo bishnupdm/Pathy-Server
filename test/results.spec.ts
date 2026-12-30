@@ -18,6 +18,7 @@ import {
   httpServer,
   seedTenant,
   truncateAll,
+  withOneConnection,
 } from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
 
@@ -621,32 +622,15 @@ describe("results", () => {
       expect(errorOf(refused).code).toBe("VALIDATION_FAILED");
     });
 
-    /**
-     * A small host allows one connection. A submission that holds it and asks
-     * for another waits for itself, until the host ends the request.
-     */
     it("submits with only one database connection to be had", async () => {
       const order = await orderAndReceive([liver.id]);
-      const held = Array.from({ length: (dataSource.options.poolSize ?? 10) - 1 }, () =>
-        dataSource.createQueryRunner(),
+
+      const sheet = dataOf<Sheet>(
+        await withOneConnection(dataSource, () =>
+          submit(lineFor(order, liver), [{ testParameterId: totalProtein.id, value: "7.0" }]),
+        ),
       );
-      let timer: NodeJS.Timeout | undefined;
-
-      try {
-        for (const runner of held) await runner.connect();
-        const sent = submit(lineFor(order, liver), [
-          { testParameterId: totalProtein.id, value: "7.0" },
-        ]);
-        const tooLong = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("It waited for a second connection.")), 15_000);
-        });
-
-        const sheet = dataOf<Sheet>(await Promise.race([sent, tooLong]));
-        expect(rowFor(sheet, totalProtein).result?.referenceRangeId).not.toBeNull();
-      } finally {
-        clearTimeout(timer);
-        for (const runner of held) await runner.release();
-      }
+      expect(rowFor(sheet, totalProtein).result?.referenceRangeId).not.toBeNull();
     });
 
     it("refuses a submission with nothing entered", async () => {

@@ -576,6 +576,7 @@ export class DocumentTemplatesService {
     context: TenantContext,
     template: DocumentTemplate,
     printedAt?: string,
+    manager?: EntityManager,
   ): Promise<TemplateSnapshot> {
     // A branch override resolves against its own branch. The tenant default
     // has none, so it takes the branch the document is for, or it would print
@@ -590,7 +591,7 @@ export class DocumentTemplatesService {
       });
     }
 
-    const identity = await this.branding.resolve(context, branchId, template.theme);
+    const identity = await this.branding.resolve(context, branchId, template.theme, {}, manager);
 
     const reachable: { kind: ContactGlyph; value: string | null }[] = [
       { kind: "PHONE", value: identity.phone },
@@ -978,7 +979,7 @@ export class DocumentTemplatesService {
     return versions.save({
       templateId: template.id,
       versionNumber: (latest?.versionNumber ?? 0) + 1,
-      snapshot: snapshot ?? (await this.snapshotOf(context, template)),
+      snapshot: snapshot ?? (await this.snapshotOf(context, template, undefined, manager)),
       createdBy: userId,
     });
   }

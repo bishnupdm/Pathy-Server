@@ -23,7 +23,14 @@ import {
   pdfOptionsFor,
 } from "../src/documents/document-chrome.html.js";
 import { probeImage } from "../src/files/image-probe.js";
-import { createTestingApp, dataOf, httpServer, seedTenant, truncateAll } from "./fixtures.js";
+import {
+  createTestingApp,
+  dataOf,
+  httpServer,
+  seedTenant,
+  truncateAll,
+  withOneConnection,
+} from "./fixtures.js";
 import type { TenantFixture, TokenResponse } from "./fixtures.js";
 
 /** As `GET /document-templates/:type` returns it. */
@@ -329,6 +336,20 @@ describe("document templates", () => {
       // Every write freezes a version, because an issued document is
       // pinned to one.
       expect(updated.currentVersionNumber).toBe((before.currentVersionNumber ?? 0) + 1);
+    });
+
+    it("saves with only one database connection to be had", async () => {
+      const save = () =>
+        withOneConnection(dataSource, () =>
+          request(httpServer(app))
+            .put("/api/v1/document-templates/REPORT")
+            .set(auth(token))
+            .send({ headerHeightMm: 41 }),
+        );
+
+      // The first save also writes the laboratory's empty branding row.
+      expect((await save()).status).toBe(200);
+      expect((await save()).status).toBe(200);
     });
 
     it("refuses an out-of-range measurement rather than storing it", async () => {

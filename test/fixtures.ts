@@ -424,3 +424,29 @@ export function httpServer(app: INestApplication): Server {
   if (server.address() === null) server.listen(0);
   return server;
 }
+
+/**
+ * Does something with one database connection to be had, as on a small host.
+ * Work that holds it and asks for another would wait for itself for ever, so
+ * after a while that is a failure.
+ */
+export async function withOneConnection<T>(
+  dataSource: DataSource,
+  work: () => PromiseLike<T>,
+): Promise<T> {
+  const held = Array.from({ length: (dataSource.options.poolSize ?? 10) - 1 }, () =>
+    dataSource.createQueryRunner(),
+  );
+  let timer: NodeJS.Timeout | undefined;
+
+  try {
+    for (const runner of held) await runner.connect();
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("It waited for a second connection.")), 15_000);
+    });
+    return await Promise.race([work(), tooLong]);
+  } finally {
+    clearTimeout(timer);
+    for (const runner of held) await runner.release();
+  }
+}

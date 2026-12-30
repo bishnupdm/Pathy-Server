@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import type { EntityManager } from "typeorm";
 
 import { SqlState, sqlStateOf } from "../common/db/sql-state.js";
 import { Branch } from "../branch/entities/branch.entity.js";
@@ -239,11 +240,18 @@ export class BrandingService {
     branchId: string,
     theme: DocumentTheme = "CLASSIC",
     overrides: Partial<LabBranding> = {},
+    manager?: EntityManager,
   ): Promise<ResolvedIdentity> {
-    const [stored, branch] = await Promise.all([
-      this.row(context),
-      this.repositories.for(Branch, context).findByIdOrFail(branchId),
-    ]);
+    // A transaction is one connection, which answers one question at a time.
+    const [stored, branch] = manager
+      ? [
+          await this.row(context, manager),
+          await this.repositories.inTransaction(Branch, context, manager).findByIdOrFail(branchId),
+        ]
+      : await Promise.all([
+          this.row(context),
+          this.repositories.for(Branch, context).findByIdOrFail(branchId),
+        ]);
 
     const branding = { ...stored, ...overrides };
 
@@ -296,9 +304,14 @@ export class BrandingService {
    * the loser re-reads and uses the row the winner created, which is the
    * same empty default it was about to write. The same arrangement
    * `DocumentTemplatesService.ensureDefault` makes, for the same reason.
+   *
+   * Inside a transaction the insert has a savepoint of its own, or losing the
+   * race would end the caller's transaction as well.
    */
-  private async row(context: TenantContext): Promise<LabBranding> {
-    const branding = this.repositories.for(LabBranding, context);
+  private async row(context: TenantContext, manager?: EntityManager): Promise<LabBranding> {
+    const branding = manager
+      ? this.repositories.inTransaction(LabBranding, context, manager)
+      : this.repositories.for(LabBranding, context);
     const existing = await branding.findOne({ where: {} });
     if (existing !== null) return existing;
 
@@ -307,7 +320,11 @@ export class BrandingService {
       // involved, so the hazard `TenantScopedRepository.insert` exists for
       // does not apply, and the default-everything row needs no explicit
       // columns.
-      return await branding.save({ fontFamily: DEFAULT_FONT });
+      const empty = { fontFamily: DEFAULT_FONT };
+      if (!manager) return await branding.save(empty);
+      return await manager.transaction((nested) =>
+        this.repositories.inTransaction(LabBranding, context, nested).save(empty),
+      );
     } catch (error) {
       if (sqlStateOf(error) !== SqlState.UNIQUE_VIOLATION) throw error;
 
