@@ -214,9 +214,13 @@ export class ReferenceRangesService {
 
     // Hydrated through the scoped repository rather than from the raw rows:
     // the tenant predicate is forced on there and cannot be forgotten here.
-    const ranges = await this.repositories
-      .for(ReferenceRange, context)
-      .find({ where: { id: In(rows.map((row) => row.range_id)) } });
+    // On the caller's own connection: a second one, asked for while the first
+    // is held, is never given where the pool is that small.
+    const ranges = await (
+      manager
+        ? this.repositories.inTransaction(ReferenceRange, context, manager)
+        : this.repositories.for(ReferenceRange, context)
+    ).find({ where: { id: In(rows.map((row) => row.range_id)) } });
 
     const byId = new Map(ranges.map((range) => [range.id, range]));
     const resolved = new Map<string, ReferenceRange>();
