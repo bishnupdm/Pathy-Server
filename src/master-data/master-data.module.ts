@@ -18,6 +18,7 @@ import { ReferenceRangesService } from "./reference-ranges.service.js";
 import { TestImportService } from "./test-import.service.js";
 import { TestParametersService } from "./test-parameters.service.js";
 import { TestsService } from "./tests.service.js";
+import { UnitsService } from "./units.service.js";
 
 /**
  * Laboratory configuration (docs/PHASES.md §12, Phase 11.1).
@@ -55,12 +56,14 @@ import { TestsService } from "./tests.service.js";
     ReferenceRangesService,
     PackagesService,
     FormulaService,
+    UnitsService,
   ],
   // Two services are exported for Phase 11.2, both because a result is
   // interpreted by master data rather than by the results module deciding
   // for itself. `FormulaService` stays the only thing that evaluates a
   // formula, and `ReferenceRangesService` the only thing that decides which
-  // range applied to a patient on a date.
+  // range applied to a patient on a date. `UnitsService` joined them for the
+  // unit chosen on the result sheet (docs/UI_IMPLEMENTATION_PLAN.md §BM).
   //
   // The other three are for the admin site, which edits the list new
   // laboratories are given through the same services (`platform/master-data/`).
@@ -68,6 +71,7 @@ import { TestsService } from "./tests.service.js";
     CatalogueService,
     FormulaService,
     ReferenceRangesService,
+    UnitsService,
     TestsService,
     TestParametersService,
     TestImportService,

@@ -170,7 +170,8 @@ export class ReferenceRangesService {
    *
    * Where several rows still match, the most specific wins: exact sex
    * before `ANY`, an age band before an unbounded row, then the most
-   * recently effective. A patient with no date of birth matches only rows
+   * recently effective, then the latest version, which is the one in the unit
+   * the test is entered in now (`convert`). A patient with no date of birth matches only rows
    * with no age bounds — an unknown age is not an excuse to apply an adult
    * range to an infant.
    *
@@ -205,7 +206,8 @@ export class ReferenceRangesService {
         ORDER BY rr."test_parameter_id",
                  CASE WHEN rr."gender" = 'ANY' THEN 1 ELSE 0 END,
                  CASE WHEN rr."age_min" IS NULL AND rr."age_max" IS NULL THEN 1 ELSE 0 END,
-                 rr."effective_from" DESC
+                 rr."effective_from" DESC,
+                 rr."version" DESC
       `,
       [context.tenantId, [...parameterIds], at, subject.gender, subject.dateOfBirth],
     );
@@ -231,6 +233,59 @@ export class ReferenceRangesService {
     }
 
     return resolved;
+  }
+
+  /**
+   * Restate every range of a parameter whose unit moved by `factor`.
+   *
+   * A new version of each, over the **same period** as the one it restates,
+   * because the normal range did not change: only how it is written did. A
+   * specimen drawn last week and entered today has to be read against it as
+   * well, and a version dated from now would not be found for it. The rows it
+   * replaces stay, for the results that name them.
+   */
+  async convert(
+    manager: EntityManager,
+    context: TenantContext,
+    parameterId: string,
+    factor: string,
+  ): Promise<void> {
+    await manager.query(
+      `
+        WITH latest AS (
+          SELECT DISTINCT ON (rr."gender", rr."age_min", rr."age_max", rr."age_unit",
+                              rr."effective_from")
+                 rr.*
+          FROM "reference_ranges" rr
+          WHERE rr."tenant_id" = $1 AND rr."test_parameter_id" = $2
+          ORDER BY rr."gender", rr."age_min", rr."age_max", rr."age_unit",
+                   rr."effective_from", rr."version" DESC
+        ),
+        restated AS (
+          INSERT INTO "reference_ranges" (
+            "tenant_id", "test_parameter_id", "gender", "age_min", "age_max", "age_unit",
+            "low_value", "high_value", "critical_low", "critical_high",
+            "effective_from", "effective_to", "version"
+          )
+          SELECT l."tenant_id", l."test_parameter_id",
+                 l."gender", l."age_min", l."age_max", l."age_unit",
+                 ROUND(l."low_value" * CAST($3 AS numeric), 4),
+                 ROUND(l."high_value" * CAST($3 AS numeric), 4),
+                 ROUND(l."critical_low" * CAST($3 AS numeric), 4),
+                 ROUND(l."critical_high" * CAST($3 AS numeric), 4),
+                 l."effective_from", l."effective_to",
+                 (SELECT max("version") + 1 FROM latest)
+          FROM latest l
+        )
+        UPDATE "reference_ranges" rr
+           SET "effective_to" = GREATEST(now(), rr."effective_from" + interval '1 millisecond'),
+               "updated_at" = now()
+         WHERE rr."tenant_id" = $1
+           AND rr."test_parameter_id" = $2
+           AND rr."effective_to" IS NULL
+      `,
+      [context.tenantId, parameterId, factor],
+    );
   }
 
   /**

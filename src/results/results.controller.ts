@@ -19,6 +19,7 @@ import { WorklistService } from "./worklist.service.js";
 import {
   AcknowledgeCriticalValueDto,
   AmendResultsDto,
+  ChangeUnitDto,
   RejectResultsDto,
   SaveResultsDto,
   SubmitResultsDto,
@@ -75,6 +76,24 @@ export class ResultEntryController {
     @Body() dto: SaveResultsDto,
   ) {
     return this.results.saveDraft(tenant, id, dto);
+  }
+
+  /**
+   * Enter one parameter in another unit, for every patient from now on.
+   *
+   * It changes the test and not this sheet, and `result:enter` is enough for it
+   * all the same: a laboratory reports in one unit, and the person who sees
+   * that it is the wrong one is the person typing.
+   */
+  @RequirePermissions("result:enter")
+  @Post(":id/results/unit")
+  @HttpCode(HttpStatus.OK)
+  changeUnit(
+    @CurrentTenant() tenant: TenantContext,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: ChangeUnitDto,
+  ) {
+    return this.results.changeUnit(tenant, id, dto);
   }
 
   @RequirePermissions("result:enter", "result:submit")

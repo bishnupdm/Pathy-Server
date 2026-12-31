@@ -9,6 +9,8 @@ import { TestParameterOption } from "../master-data/entities/test-parameter-opti
 import { TestParameter } from "../master-data/entities/test-parameter.entity.js";
 import { FormulaService } from "../master-data/formula.service.js";
 import { ReferenceRangesService } from "../master-data/reference-ranges.service.js";
+import { powerBetween, powerOfTen, unitChoices } from "../master-data/unit-choices.js";
+import { UnitsService } from "../master-data/units.service.js";
 import { OrderItem } from "../orders/entities/order-item.entity.js";
 import { Order } from "../orders/entities/order.entity.js";
 import { Sample } from "../samples/entities/sample.entity.js";
@@ -25,6 +27,7 @@ import type { ResultDetailView, ResultView } from "./result.view.js";
 import type {
   AcknowledgeCriticalValueDto,
   AmendResultsDto,
+  ChangeUnitDto,
   RejectResultsDto,
   ResultValueDto,
   SaveResultsDto,
@@ -61,13 +64,28 @@ const FLAG_FROM_RANGE = `
   END
 `;
 
+/**
+ * How far a stored number is from the unit its parameter is entered in now:
+ * nothing for text, and nothing between two units nobody can convert.
+ */
+const powerFrom = (
+  parameter: TestParameter | undefined,
+  value: string | null,
+  unit: string | null,
+): number =>
+  parameter === undefined || value === null
+    ? 0
+    : (powerBetween(parameter, unit, parameter.unit) ?? 0);
+
 /** One line of the entry screen: a parameter and everything known about it. */
 export interface EntrySheetRow {
   parameter: TestParameter;
+  /** The units it can be switched between, its own included. Empty for most. */
+  unitChoices: string[];
   options: TestParameterOption[];
   result: ResultView | null;
   referenceRange: ReferenceRange | null;
-  /** This patient's last reported value for the same parameter. */
+  /** This patient's last reported value, in the unit the parameter has now. */
   previous: { value: string; unit: string | null; at: Date } | null;
   /** True when a critical value's telephone call has been recorded. */
   criticalAcknowledged: boolean;
@@ -159,6 +177,7 @@ export class ResultsService {
     private readonly repositories: TenantRepositoryFactory,
     private readonly formulas: FormulaService,
     private readonly ranges: ReferenceRangesService,
+    private readonly units: UnitsService,
     private readonly lifecycle: ResultLifecycleService,
     private readonly dataSource: DataSource,
   ) {}
@@ -186,12 +205,13 @@ export class ResultsService {
             order: { displayOrder: "ASC", value: "ASC" },
           }),
       this.ranges.resolveForParameters(context, parameterIds, entry.order.patient, entry.drawnAt),
-      this.previousValues(context, orderItemId, entry.order.patientId, parameterIds),
+      this.previousValues(context, orderItemId, entry.order.patientId, entry.parameters),
       this.acknowledgedResultIds(context, orderItemId),
       this.returnedReasons(context, orderItemId),
     ]);
 
     const byParameter = new Map(results.map((result) => [result.testParameterId, result]));
+    const drafts = await this.draftsInPresentUnits(entry, results);
     const blocked = this.lifecycle.blockedReason(entry);
 
     return {
@@ -206,8 +226,9 @@ export class ResultsService {
 
         return {
           parameter,
+          unitChoices: unitChoices(parameter),
           options: options.filter((option) => option.testParameterId === parameter.id),
-          result: result === null ? null : resultView(result),
+          result: result === null ? null : { ...resultView(result), ...drafts.get(result.id) },
           referenceRange: ranges.get(parameter.id) ?? null,
           previous: previous.get(parameter.id) ?? null,
           criticalAcknowledged: result !== null && acknowledged.has(result.id),
@@ -244,6 +265,36 @@ export class ResultsService {
   }
 
   /**
+   * Enter one parameter in another unit from now on
+   * (docs/UI_IMPLEMENTATION_PLAN.md §BM).
+   *
+   * It changes the test and not this sheet, so it writes no value: a draft in
+   * the old unit is shown in the new one, and rewritten when it is next saved.
+   */
+  async changeUnit(
+    context: TenantContext,
+    orderItemId: string,
+    dto: ChangeUnitDto,
+  ): Promise<EntrySheet> {
+    await this.dataSource.transaction(async (manager) => {
+      const entry = await this.loadContext(context, orderItemId, manager);
+      this.lifecycle.assertEnterable(entry);
+
+      const parameter = entry.parameters.find(({ code }) => code === dto.parameter);
+      if (!parameter) {
+        throw new BadRequestException({
+          code: ApiErrorCode.VALIDATION_FAILED,
+          message: `This test has no parameter with the code "${dto.parameter}".`,
+        });
+      }
+
+      await this.units.change(manager, context, parameter, dto.unit);
+    });
+
+    return this.entrySheet(context, orderItemId);
+  }
+
+  /**
    * Submit the test's results for verification.
    *
    * Four things happen here and they happen in one transaction, because a
@@ -267,7 +318,8 @@ export class ResultsService {
    * A parameter left blank is left as a draft rather than submitted empty:
    * laboratories do report partial panels, and a blank line that had
    * travelled through verification would be indistinguishable from a
-   * measured zero.
+   * measured zero. It can be submitted later, and what was submitted before
+   * it stays as it was.
    */
   async submit(
     context: TenantContext,
@@ -276,17 +328,17 @@ export class ResultsService {
   ): Promise<EntrySheet> {
     await this.dataSource.transaction(async (manager) => {
       await this.lifecycle.lockSheet(manager, orderItemId);
-      const entry = await this.loadContext(context, orderItemId, manager);
+      const entry = await this.loadContext(context, orderItemId, manager, true);
       this.lifecycle.assertEnterable(entry);
 
       if (dto.values && dto.values.length > 0) {
         await this.applyValues(manager, context, entry, dto.values, true);
       }
 
-      await this.evaluateCalculated(manager, context, entry);
+      const restated = await this.evaluateCalculated(manager, context, entry);
 
       const results = this.repositories.inTransaction(Result, context, manager);
-      const rows = await results.find({ where: { orderItemId } });
+      const rows = await this.sheetRows(manager, context, entry);
       const stated = rows.filter(
         (row) => row.status === "DRAFT" && (row.valueNumeric !== null || row.valueText !== null),
       );
@@ -332,9 +384,10 @@ export class ResultsService {
         }
       }
 
-      const submittedIds = stated.map((row) => row.id);
+      await this.pinRanges(manager, context, entry, restated);
+      const submittedIds = [...stated.map((row) => row.id), ...restated];
       await this.assignFlags(manager, context, submittedIds);
-      await this.checkDelta(manager, context, submittedIds);
+      await this.checkDelta(manager, context, entry, submittedIds);
       await this.lifecycle.recordStatement(manager, context, entry, submittedIds);
     });
 
@@ -405,7 +458,7 @@ export class ResultsService {
     dto: AmendResultsDto,
   ): Promise<EntrySheet> {
     await this.dataSource.transaction(async (manager) => {
-      const entry = await this.loadContext(context, orderItemId, manager);
+      const entry = await this.loadContext(context, orderItemId, manager, true);
       this.lifecycle.assertAmendable(entry);
 
       const results = this.repositories.inTransaction(Result, context, manager);
@@ -458,6 +511,8 @@ export class ResultsService {
           });
         }
 
+        this.assertTypedInPresentUnit(parameter, entered);
+
         await results.update(
           { id: row.id, status: row.status },
           {
@@ -482,7 +537,7 @@ export class ResultsService {
 
       await this.pinRanges(manager, context, entry, affected);
       await this.assignFlags(manager, context, affected);
-      await this.checkDelta(manager, context, affected);
+      await this.checkDelta(manager, context, entry, affected);
       await this.lifecycle.recordStatement(manager, context, entry, affected, dto.reason);
     });
 
@@ -600,11 +655,17 @@ export class ResultsService {
    * which resolves the specimen through `sample_items` and refuses a test
    * that reports in another discipline — the same load every result screen
    * does, written once.
+   *
+   * `stating` holds the parameters as they are until the transaction ends.
+   * What is stated is flagged against a range, and a unit changed between
+   * reading one and reading the other would flag a value in one unit against a
+   * range in the other (`UnitsService.change`).
    */
   private async loadContext(
     context: TenantContext,
     orderItemId: string,
     manager?: EntityManager,
+    stating = false,
   ): Promise<EntryContext> {
     const sheet = await this.lifecycle.loadSheet(context, orderItemId, "QUANTITATIVE", manager);
 
@@ -614,10 +675,83 @@ export class ResultsService {
         : this.repositories.for(TestParameter, context)
     ).find({
       where: { testId: sheet.orderItem.test?.id },
-      order: { displayOrder: "ASC", name: "ASC" },
+      order: { displayOrder: "ASC", name: "ASC", id: "ASC" },
+      ...(stating ? { lock: { mode: "pessimistic_read" as const } } : {}),
     });
 
     return { ...sheet, parameters };
+  }
+
+  /**
+   * The drafts whose unit has changed since they were saved, in the unit they
+   * are entered in now. A stated value is never among them: it stays as it was
+   * stated.
+   */
+  private async draftsInPresentUnits(
+    entry: EntryContext,
+    rows: readonly Result[],
+    manager?: EntityManager,
+  ): Promise<Map<string, { value: string | null; unit: string | null }>> {
+    const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
+    const drafts = rows.filter(
+      (row) =>
+        row.status === "DRAFT" &&
+        powerFrom(byId.get(row.testParameterId), row.valueNumeric, row.unit) !== 0,
+    );
+    const values = await this.units.convert(
+      drafts.map((row) => ({
+        value: row.valueNumeric,
+        power: powerFrom(byId.get(row.testParameterId), row.valueNumeric, row.unit),
+      })),
+      { manager },
+    );
+
+    return new Map(
+      drafts.map((row, index) => [
+        row.id,
+        { value: values[index] ?? null, unit: byId.get(row.testParameterId)?.unit ?? null },
+      ]),
+    );
+  }
+
+  /** What is stored against this test, its drafts rewritten in the present units. */
+  private async sheetRows(
+    manager: EntityManager,
+    context: TenantContext,
+    entry: EntryContext,
+  ): Promise<Result[]> {
+    const results = this.repositories.inTransaction(Result, context, manager);
+    const rows = await results.find({ where: { orderItemId: entry.orderItem.id } });
+    const drafts = await this.draftsInPresentUnits(entry, rows, manager);
+
+    for (const row of rows) {
+      const draft = drafts.get(row.id);
+      if (!draft) continue;
+      await results.update(
+        { id: row.id, status: "DRAFT" },
+        { valueNumeric: draft.value, unit: draft.unit },
+      );
+      row.valueNumeric = draft.value;
+      row.unit = draft.unit;
+    }
+
+    return rows;
+  }
+
+  /**
+   * Refuse a number typed beside another unit than the one it would be saved in.
+   *
+   * The unit is the laboratory's, not the sheet's, so it can change under a
+   * sheet somebody else has open: 45 typed for % would be stored as 45 L/L.
+   */
+  private assertTypedInPresentUnit(parameter: TestParameter, entered: ResultValueDto): void {
+    if (entered.unit === undefined || entered.unit === parameter.unit) return;
+    if (powerBetween(parameter, entered.unit, parameter.unit) === 0) return;
+
+    throw staleSheet(
+      `${parameter.name} is now entered in ${parameter.unit ?? "no unit"}` +
+        `${entered.unit === null ? "" : `, not ${entered.unit}`}. Nothing was saved.`,
+    );
   }
 
   /**
@@ -678,7 +812,7 @@ export class ResultsService {
   ): Promise<void> {
     const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
     const results = this.repositories.inTransaction(Result, context, manager);
-    const existing = await results.find({ where: { orderItemId: entry.orderItem.id } });
+    const existing = await this.sheetRows(manager, context, entry);
     const rows = new Map(existing.map((row) => [row.testParameterId, row]));
 
     const options = await this.repositories
@@ -716,6 +850,7 @@ export class ResultsService {
           sameValue(left, right, parameter.dataType);
 
         if (!stating && same(sent, entered.was)) continue;
+        if (sent !== null) this.assertTypedInPresentUnit(parameter, entered);
         if (!same(stored, entered.was) && !same(stored, sent)) {
           throw staleSheet(
             `Somebody else has ${stored === null ? "cleared" : "changed"} ${parameter.name}` +
@@ -723,6 +858,8 @@ export class ResultsService {
               "Nothing was saved.",
           );
         }
+      } else if (columns.valueNumeric !== null) {
+        this.assertTypedInPresentUnit(parameter, entered);
       }
 
       await this.writeValue(results, entry, row, parameter, columns);
@@ -743,6 +880,15 @@ export class ResultsService {
    * is left blank rather than submitted as something computed from
    * nothing.
    *
+   * ## A value already stated
+   *
+   * A panel can be submitted in two parts, and what was worked out from the
+   * first has been stated by the second. It stands: nothing it was worked out
+   * from can be typed over, so there is nothing new to say, and a formula edited
+   * in between must not change a signed figure. The exception is one whose
+   * inputs were sent back to the bench without it and are being stated again.
+   * That one is restated, as an amendment would.
+   *
    * ## `restate`
    *
    * Set by an amendment, whose inputs are already verified. A calculated
@@ -753,7 +899,7 @@ export class ResultsService {
    * one measurement and two strings, and `FormulaService` answers in full
    * precision while the column holds four decimal places.
    *
-   * Returns the ids it restated, which is empty in the ordinary path.
+   * Returns the ids it restated, which is empty for a first submission.
    */
   private async evaluateCalculated(
     manager: EntityManager,
@@ -768,16 +914,24 @@ export class ResultsService {
 
     const results = this.repositories.inTransaction(Result, context, manager);
     const rows = new Map(
-      (await results.find({ where: { orderItemId: entry.orderItem.id } })).map((row) => [
-        row.testParameterId,
-        row,
-      ]),
+      (await this.sheetRows(manager, context, entry)).map((row) => [row.testParameterId, row]),
     );
 
+    // A formula reads every value in the unit its parameter has now. A value
+    // stated before the unit changed keeps the one it was stated in, so it is
+    // converted for the sum and nowhere else.
+    const inputs = await this.units.convert(
+      entry.parameters.map((parameter) => {
+        const row = rows.get(parameter.id);
+        const value = row?.valueNumeric ?? null;
+        return { value, power: powerFrom(parameter, value, row?.unit ?? null) };
+      }),
+      { whole: true, manager },
+    );
     const measured: Record<string, string | null> = {};
-    for (const parameter of entry.parameters) {
-      measured[parameter.code] = rows.get(parameter.id)?.valueNumeric ?? null;
-    }
+    entry.parameters.forEach((parameter, index) => {
+      measured[parameter.code] = inputs[index] ?? null;
+    });
 
     for (let pass = 0; pass < calculated.length; pass += 1) {
       let changed = false;
@@ -798,13 +952,27 @@ export class ResultsService {
       if (!changed) break;
     }
 
+    const byCode = new Map(entry.parameters.map((parameter) => [parameter.code, parameter]));
+    /** Whether anything it is worked out from was stated once and has been sent back. */
+    const cameBack = (parameter: TestParameter): boolean =>
+      this.formulas.parse(parameter.formula as string).references.some((code) => {
+        const input = byCode.get(code);
+        if (input === undefined) return false;
+        if (input.isCalculated && input.formula !== null) return cameBack(input);
+        const row = rows.get(input.id);
+        // Sending a value back writes a version of its own.
+        return row?.status === "DRAFT" && row.version > 1;
+      });
+
     const restated: string[] = [];
 
     for (const parameter of calculated) {
       const computed = measured[parameter.code] ?? null;
       const existing = rows.get(parameter.id);
 
-      if (!restate) {
+      if (!restate && existing !== undefined && existing.status !== "DRAFT") {
+        if (!cameBack(parameter)) continue;
+      } else if (!restate) {
         await this.writeValue(results, entry, existing, parameter, {
           valueNumeric: computed,
           valueText: null,
@@ -817,7 +985,7 @@ export class ResultsService {
       // refuses a submitted row with no value, and silently withdrawing a
       // reported figure is not something an amendment should do on its own.
       if (existing === undefined || computed === null) continue;
-      if (await this.restateCalculated(manager, context, existing.id, computed)) {
+      if (await this.restateCalculated(manager, context, existing, parameter, computed)) {
         restated.push(existing.id);
       }
     }
@@ -830,32 +998,47 @@ export class ResultsService {
    * it actually changed.
    *
    * The comparison is `IS DISTINCT FROM` against the column's own type, so
-   * PostgreSQL decides whether the measurement moved. Raw SQL because the
-   * predicate has no query-builder form; the tenant is still named
-   * explicitly, as it is in every other statement this service issues by
-   * hand.
+   * PostgreSQL decides whether the measurement moved, and in the unit the
+   * stored value was stated in: 33 g/dL and 330 g/L are one measurement. Raw
+   * SQL because the predicate has no query-builder form; the tenant is still
+   * named explicitly, as it is in every other statement this service issues by
+   * hand. Read back through `WITH`, because TypeORM answers a bare
+   * `UPDATE … RETURNING` with the rows *and* a count, which is never empty.
    */
   private async restateCalculated(
     manager: EntityManager,
     context: TenantContext,
-    resultId: string,
+    result: Result,
+    parameter: TestParameter,
     value: string,
   ): Promise<boolean> {
     const rows = await manager.query<{ id: string }[]>(
       `
-        UPDATE "results"
-           SET "value_numeric" = CAST($1 AS numeric(14,4)),
-               "status"        = 'SUBMITTED',
-               "entered_by"    = $2,
-               "verified_by"   = NULL,
-               "verified_at"   = NULL,
-               "updated_at"    = now()
-         WHERE "id" = $3
-           AND "tenant_id" = $4
-           AND "value_numeric" IS DISTINCT FROM CAST($1 AS numeric(14,4))
-        RETURNING "id"
+        WITH restated AS (
+          UPDATE "results"
+             SET "value_numeric" = CAST($1 AS numeric(14,4)),
+                 "unit"          = $5,
+                 "status"        = 'SUBMITTED',
+                 "entered_by"    = $2,
+                 "verified_by"   = NULL,
+                 "verified_at"   = NULL,
+                 "updated_at"    = now()
+           WHERE "id" = $3
+             AND "tenant_id" = $4
+             AND "value_numeric" IS DISTINCT FROM
+                 ROUND(CAST($1 AS numeric) / CAST($6 AS numeric), 4)
+          RETURNING "id"
+        )
+        SELECT "id" FROM restated
       `,
-      [value, context.userId, resultId, context.tenantId],
+      [
+        value,
+        context.userId,
+        result.id,
+        context.tenantId,
+        parameter.unit,
+        powerOfTen(powerFrom(parameter, result.valueNumeric, result.unit)),
+      ],
     );
 
     return rows.length > 0;
@@ -877,9 +1060,13 @@ export class ResultsService {
     }
 
     if (existing) {
-      await results.update({ id: existing.id, status: "DRAFT" }, { ...columns });
+      await results.update(
+        { id: existing.id, status: "DRAFT" },
+        { ...columns, unit: parameter.unit },
+      );
       existing.valueNumeric = columns.valueNumeric;
       existing.valueText = columns.valueText;
+      existing.unit = parameter.unit;
       return;
     }
 
@@ -994,15 +1181,22 @@ export class ResultsService {
    *
    * It is **a flag for a human to look at, never a refusal**. A doubled
    * creatinine is exactly the result a laboratory must report.
+   *
+   * An earlier value in another unit is brought to this one's first, which
+   * almost never happens and so is a second statement rather than part of the
+   * first: 45 % and 0.45 L/L have not moved at all.
    */
   private async checkDelta(
     manager: EntityManager,
     context: TenantContext,
+    entry: EntryContext,
     resultIds: readonly string[],
   ): Promise<void> {
     if (resultIds.length === 0) return;
 
-    await manager.query(
+    const [compared] = await manager.query<
+      [{ id: string; parameter_id: string; previous_unit: string | null }[], number]
+    >(
       `
         WITH target AS (
           SELECT t."id",
@@ -1025,10 +1219,11 @@ export class ResultsService {
           SELECT tg."id"            AS target_id,
                  tg."value_numeric" AS current_value,
                  p."id"             AS previous_id,
-                 p."value_numeric"  AS previous_value
+                 p."value_numeric"  AS previous_value,
+                 p."unit"           AS previous_unit
           FROM target tg
           LEFT JOIN LATERAL (
-            SELECT pr."id", pr."value_numeric"
+            SELECT pr."id", pr."value_numeric", pr."unit"
             FROM "results" pr
             JOIN "order_items" poi
               ON poi."id" = pr."order_item_id" AND poi."tenant_id" = pr."tenant_id"
@@ -1057,8 +1252,31 @@ export class ResultsService {
             END
         FROM matched m
         WHERE r."id" = m."target_id" AND r."tenant_id" = $1
+        RETURNING r."id", r."test_parameter_id" AS parameter_id, m."previous_unit" AS previous_unit
       `,
       [context.tenantId, [...resultIds]],
+    );
+
+    const byId = new Map(entry.parameters.map((parameter) => [parameter.id, parameter]));
+    const apart = compared.flatMap((row) => {
+      const parameter = byId.get(row.parameter_id);
+      const power = parameter ? powerBetween(parameter, row.previous_unit, parameter.unit) : null;
+      return power === null || power === 0 ? [] : [{ id: row.id, factor: powerOfTen(power) }];
+    });
+    if (apart.length === 0) return;
+
+    await manager.query(
+      `
+        UPDATE "results" r
+        SET "delta_percent" = ROUND(
+              ((r."value_numeric" - p."value_numeric" * CAST(x."factor" AS numeric))
+                / NULLIF(abs(p."value_numeric" * CAST(x."factor" AS numeric)), 0)) * 100, 2
+            )
+        FROM unnest(CAST($2 AS uuid[]), CAST($3 AS text[])) AS x("id", "factor"), "results" p
+        WHERE r."id" = x."id" AND r."tenant_id" = $1
+          AND p."id" = r."previous_result_id" AND p."tenant_id" = $1
+      `,
+      [context.tenantId, apart.map(({ id }) => id), apart.map(({ factor }) => factor)],
     );
   }
 
@@ -1067,9 +1285,9 @@ export class ResultsService {
     context: TenantContext,
     orderItemId: string,
     patientId: string,
-    parameterIds: readonly string[],
+    parameters: readonly TestParameter[],
   ): Promise<Map<string, { value: string; unit: string | null; at: Date }>> {
-    if (parameterIds.length === 0) return new Map();
+    if (parameters.length === 0) return new Map();
 
     const rows = await this.dataSource.manager.query<
       {
@@ -1101,17 +1319,25 @@ export class ResultsService {
           AND r."status" <> 'DRAFT'
         ORDER BY r."test_parameter_id", COALESCE(s."collected_at", r."created_at") DESC
       `,
-      [context.tenantId, [...parameterIds], patientId, orderItemId],
+      [context.tenantId, parameters.map((parameter) => parameter.id), patientId, orderItemId],
     );
 
+    const byId = new Map(parameters.map((parameter) => [parameter.id, parameter]));
+    const powers = rows.map((row) =>
+      powerFrom(byId.get(row.parameter_id), row.value_numeric, row.unit),
+    );
+    const numbers = await this.units.convert(
+      rows.map((row, index) => ({ value: row.value_numeric, power: powers[index] ?? 0 })),
+    );
     const previous = new Map<string, { value: string; unit: string | null; at: Date }>();
 
-    for (const row of rows) {
-      const value = row.value_numeric ?? row.value_text;
-      if (value === null) continue;
+    rows.forEach((row, index) => {
+      const value = numbers[index] ?? row.value_text;
+      if (value === null) return;
 
-      previous.set(row.parameter_id, { value, unit: row.unit, at: row.drawn_at });
-    }
+      const unit = powers[index] ? (byId.get(row.parameter_id)?.unit ?? null) : row.unit;
+      previous.set(row.parameter_id, { value, unit, at: row.drawn_at });
+    });
 
     return previous;
   }

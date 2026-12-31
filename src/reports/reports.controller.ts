@@ -143,12 +143,12 @@ export class ReportLifecycleController {
   }
 
   /**
-   * The stored PDF of one version — including every superseded one, which
-   * is what "every prior version retrievable" means.
+   * The PDF of one version — including every superseded one, which is what
+   * "every prior version retrievable" means.
    *
-   * Served from the file it was generated with, never re-rendered. That is
-   * the completion criterion: a released report renders identically on every
-   * later retrieval because it is not rendered again.
+   * Drawn from what the version holds, never from current results, so a released
+   * report says the same on every later retrieval. It is in the template as it is
+   * now, and so is what a patient opens.
    */
   //
   // The headers are set on the response rather than declared on the route:

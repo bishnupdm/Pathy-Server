@@ -53,6 +53,27 @@ export class ResultValueDto {
   @MaxLength(2000)
   @Transform(trimToNull)
   was?: string | null;
+
+  /**
+   * The unit written beside the box. A number typed for one unit is refused
+   * once the test is entered in another, instead of being read as that one.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  @Transform(trimToNull)
+  unit?: string | null;
+}
+
+/**
+ * The unit to enter one parameter in from now on, for every patient.
+ *
+ * Named by its code, which is one parameter's own within its test, so the
+ * activity log says which one it was.
+ */
+export class ChangeUnitDto {
+  @IsString() @MinLength(1) @MaxLength(50) @Transform(trim) parameter!: string;
+  @IsString() @MinLength(1) @MaxLength(50) @Transform(trim) unit!: string;
 }
 
 /** Values keyed in against one ordered test. Saved as drafts. */

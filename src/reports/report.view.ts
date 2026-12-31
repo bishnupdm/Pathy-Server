@@ -24,6 +24,11 @@ export interface ReportView {
 export interface ReportDetailView {
   report: ReportView;
   versions: ReportVersion[];
+  /**
+   * A result has been signed since the unreleased version was made, so what it
+   * shows is not all of it. Releasing makes it again. Never true once released.
+   */
+  outOfDate: boolean;
 }
 
 export function reportView(report: Report): ReportView {

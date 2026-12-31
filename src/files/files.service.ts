@@ -173,16 +173,12 @@ export class FilesService {
   /**
    * Forget a file, bytes and row together.
    *
-   * `manager` matters more than it looks. A caller that has just repointed
-   * something at a *new* file and wants the old one gone must pass its
-   * transaction: outside it, this read sees the committed snapshot in which
-   * the old file is still referenced, and `ON DELETE RESTRICT` refuses the
-   * delete.
+   * Never inside a transaction. Until what pointed at the file is saved without
+   * it, `ON DELETE RESTRICT` refuses; and the bytes go over a connection of
+   * their own, which a server with one would wait for for ever.
    */
-  async remove(context: TenantContext, fileId: string, manager?: EntityManager): Promise<void> {
-    const files = manager
-      ? this.repositories.inTransaction(StoredFile, context, manager)
-      : this.repositories.for(StoredFile, context);
+  async remove(context: TenantContext, fileId: string): Promise<void> {
+    const files = this.repositories.for(StoredFile, context);
     const file = await files.findByIdOrFail(fileId);
 
     // The row goes first here, the opposite of `store`, and for the same

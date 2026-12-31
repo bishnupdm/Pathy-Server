@@ -838,6 +838,138 @@ describe("verification", () => {
     });
   });
 
+  // ------------------------------------------------------- in two parts
+
+  /**
+   * A laboratory submits what is ready and the rest when it is. What was
+   * worked out from the first part has been stated by then, and used to refuse
+   * the second: a CBC sent with its white cells could never be finished.
+   */
+  describe("a panel submitted in two parts", () => {
+    let alt: TestParameter;
+    /** From the enzyme of the second part and the albumin of the first. */
+    let perAlbumin: TestParameter;
+    /** From the ratio, which is itself worked out. */
+    let doubled: TestParameter;
+
+    beforeEach(async () => {
+      alt = await seedParameter(liver, "ALT", "ALT", 4, { unit: "U/L" });
+      perAlbumin = await seedParameter(liver, "ALT per albumin", "APA", 5, {
+        unit: null,
+        isCalculated: true,
+        formula: "([ALT] / [ALB])",
+      });
+      doubled = await seedParameter(liver, "Ratio doubled", "AGD", 0, {
+        unit: null,
+        isCalculated: true,
+        formula: "([AGR] * 2)",
+      });
+      await dataSource.getRepository(ReferenceRange).save({
+        tenantId: alpha.tenant.id,
+        testParameterId: ratio.id,
+        gender: "ANY" as const,
+        ageUnit: "YEAR" as const,
+        lowValue: "1.1000",
+        highValue: "2.5000",
+        effectiveFrom: new Date("2020-01-01T00:00:00.000Z"),
+        version: 1,
+      });
+    });
+
+    const proteins = (tp: string, alb: string) => [
+      { testParameterId: totalProtein.id, value: tp },
+      { testParameterId: albumin.id, value: alb },
+    ];
+    const enzyme = () => [{ testParameterId: alt.id, value: "42.0" }];
+
+    it("states the second part, and leaves the first as it was signed", async () => {
+      const line = lineFor(await orderAndReceive([liver.id]), liver);
+      const first = await submit(line, proteins("7.0", "3.5"));
+      await act(line, "verify");
+
+      const second = await submit(line, enzyme());
+      expect(rowFor(second, alt).result?.status).toBe("SUBMITTED");
+      expect(rowFor(second, perAlbumin).result).toMatchObject({
+        value: "12.0000",
+        status: "SUBMITTED",
+      });
+      for (const [parameter, value] of [
+        [ratio, "1.0000"],
+        [doubled, "2.0000"],
+      ] as const) {
+        expect(rowFor(second, parameter).result).toMatchObject({
+          value,
+          status: "VERIFIED",
+          version: 1,
+          verifiedBy: verifier.user.id,
+        });
+      }
+      const detail = await detailOf(rowFor(first, ratio).result?.id ?? "");
+      expect(detail.versions).toHaveLength(1);
+
+      const done = dataOf<Sheet>(await act(line, "verify"));
+      expect(done.rows.every((row) => row.result?.status === "VERIFIED")).toBe(true);
+    });
+
+    it("takes the second part before anybody has verified the first", async () => {
+      const line = lineFor(await orderAndReceive([liver.id]), liver);
+      await submit(line, proteins("7.0", "3.5"));
+
+      const second = await submit(line, enzyme());
+      expect(second.rows.every((row) => row.result?.status === "SUBMITTED")).toBe(true);
+      expect(second.rows.every((row) => row.result?.version === 1)).toBe(true);
+    });
+
+    it.each(["([TP] / [ALB])", "([ALT] / [ALB])"])(
+      "does not work a stated value out again because its formula is now %s",
+      async (formula) => {
+        const line = lineFor(await orderAndReceive([liver.id]), liver);
+        await submit(line, proteins("7.0", "3.5"));
+        await act(line, "verify");
+        await dataSource.getRepository(TestParameter).update({ id: ratio.id }, { formula });
+
+        const second = await submit(line, enzyme());
+        expect(rowFor(second, ratio).result).toMatchObject({ value: "1.0000", version: 1 });
+      },
+    );
+
+    /**
+     * Both proteins corrected in step leave the ratio at 1, so it stays signed
+     * while they go back to the bench. Typed differently there, they have to
+     * take it with them.
+     */
+    it("restates one whose values were sent back and came out differently", async () => {
+      const line = lineFor(await orderAndReceive([liver.id]), liver);
+      const first = await submit(line, proteins("7.0", "3.5"));
+      expect(rowFor(first, ratio).result?.flag).toBe("LOW");
+      await act(line, "verify");
+      const amended = dataOf<Sheet>(
+        await act(line, "amend", { reason: "Re-run.", values: proteins("8.0", "4.0") }, token),
+      );
+      expect(rowFor(amended, ratio).result?.status).toBe("VERIFIED");
+      await act(line, "reject", { reason: "Check the dilution." });
+
+      const again = await submit(line, [...proteins("7.0", "4.2"), ...enzyme()]);
+      expect(rowFor(again, ratio).result).toMatchObject({
+        value: "1.5000",
+        flag: "NORMAL",
+        status: "SUBMITTED",
+        version: 2,
+        verifiedBy: null,
+      });
+      expect(rowFor(again, doubled).result).toMatchObject({ value: "3.0000", version: 2 });
+      expect(rowFor(again, perAlbumin).result).toMatchObject({ value: "10.0000", version: 1 });
+    });
+
+    it("says there is nothing to submit when nothing is left", async () => {
+      const line = lineFor(await orderAndReceive([liver.id]), liver);
+      await submit(line, proteins("7.0", "3.5"));
+
+      const refused = await act(line, "submit", {}, token, 400);
+      expect(errorOf(refused).message).toMatch(/nothing has been entered/i);
+    });
+  });
+
   // -------------------------------------------------------- critical values
 
   describe("critical values across the lifecycle", () => {

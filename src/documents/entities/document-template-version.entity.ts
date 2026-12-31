@@ -34,10 +34,9 @@ import { DocumentTemplate } from "./document-template.entity.js";
  * which is what that argument was protecting, and the appearance stays
  * fixed, which is what it did not cover.
  *
- * A report needs none of this — `report_versions.content` holds the whole
- * design it was made with — and stamping one would be a second, weaker
- * answer to a question already settled. The stamp is on the two
- * financial documents only.
+ * A report needs none of this: it is printed and sent in the template as it is
+ * now, by the owner's decision (docs/UI_IMPLEMENTATION_PLAN.md §BO). The stamp
+ * is on the two financial documents only.
  *
  * ## Why the snapshot is `jsonb`
  *

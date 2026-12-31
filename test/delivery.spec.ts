@@ -977,7 +977,7 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
           .toString(),
       ).toBe("%PDF-");
 
-      // The same bytes staff download, because neither route re-renders.
+      // The same bytes staff download, because one function draws both.
       const staff = await request(httpServer(app))
         .get(`/api/v1/reports/${report.report.id}/versions/${report.versions[0]?.id ?? ""}/pdf`)
         .set(auth(token))
@@ -985,6 +985,25 @@ describe.skipIf(CHROMIUM === null)("report delivery", () => {
 
       // `toBe` on the whole file would print it.
       expect(undated(opened.body) === undated(staff.body)).toBe(true);
+    });
+
+    it("serves it in the template the laboratory prints in now", async () => {
+      const { report } = await whatsappSent();
+      const before = undated((await openLink(PROVIDER.lastToken(), 200)).body);
+
+      await request(httpServer(app))
+        .put("/api/v1/branding")
+        .set(auth(token))
+        .send({ primaryColor: "#aa0000", phone: "0674 000000" })
+        .expect(200);
+
+      const after = undated((await openLink(PROVIDER.lastToken(), 200)).body);
+      const staff = await request(httpServer(app))
+        .get(`/api/v1/reports/${report.report.id}/versions/${report.versions[0]?.id ?? ""}/pdf`)
+        .set(auth(token))
+        .expect(200);
+      expect(after === before).toBe(false);
+      expect(after === undated(staff.body)).toBe(true);
     });
 
     it("keeps the document out of caches and out of search engines", async () => {

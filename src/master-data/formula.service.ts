@@ -8,6 +8,7 @@ import { TenantRepositoryFactory } from "../tenant/tenant-scoped.repository.js";
 import type { TenantContext } from "../tenant/types/tenant-context.js";
 import type { ParameterDataType } from "../database/entities/status.js";
 import { TestParameter } from "./entities/test-parameter.entity.js";
+import { powerOfTen, powerWritten } from "./unit-choices.js";
 
 /**
  * Calculated test parameters — the A:G ratio, LDL by Friedewald, eGFR
@@ -277,6 +278,51 @@ export class FormulaService {
   }
 
   /**
+   * The same formula, once what it reads or what it answers in has moved by a
+   * power of ten (`UnitsService`).
+   *
+   * `inputs` says how far each parameter's values moved, by code, and `own` how
+   * far the answer has to. `[HCT]` that is now in L/L becomes `([HCT] * 100)`,
+   * and moving it back leaves `[HCT]` again: a power of ten already standing
+   * there is combined with, never piled on, so changing a unit to and fro does
+   * not grow the formula.
+   */
+  rescale(formula: string, inputs: ReadonlyMap<string, number>, own: number): string {
+    const { tokens, references } = this.parse(formula);
+    if (own === 0 && !references.some((code) => inputs.has(code))) return formula;
+
+    const scaled: Token[] = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index] as Token;
+      const power = token.kind === "ref" ? (inputs.get(token.code) ?? 0) : 0;
+      if (power === 0) {
+        scaled.push(token);
+        continue;
+      }
+
+      const alone = isSymbol(tokens[index - 1], "(") && isSymbol(tokens[index + 3], ")");
+      const standing = alone ? powerAfter(tokens, index + 1) : null;
+      if (standing !== null) {
+        scaled.pop();
+        index += 3;
+      }
+      const factor = (standing ?? 0) - power;
+      scaled.push(...(factor === 0 ? [token] : bracketed([token, ...times(factor)])));
+    }
+
+    if (own === 0) return normalise(scaled);
+
+    // The whole answer, already multiplied at the end: `( … ) * 100`.
+    const standing = powerAfter(scaled, scaled.length - 2);
+    const inner = standing === null ? scaled : scaled.slice(0, -2);
+    const whole = isOneFactor(inner);
+    const factor = own + (whole ? (standing ?? 0) : 0);
+    const body = whole ? inner : bracketed(scaled);
+
+    return normalise(factor === 0 ? body : [...body, ...times(factor)]);
+  }
+
+  /**
    * Evaluate a formula against measured values, in PostgreSQL, over NUMERIC.
    *
    * `values` maps a parameter code to what was measured, as a **string** —
@@ -524,6 +570,42 @@ function assertWellFormed(formula: string, tokens: readonly Token[]): void {
     const token = tokens[index];
     fail(token ? `"${describe(token)}" is unexpected` : "it has trailing input");
   }
+}
+
+const isSymbol = (token: Token | undefined, symbol: string): boolean =>
+  (token?.kind === "paren" || token?.kind === "operator") && token.symbol === symbol;
+
+const bracketed = (tokens: readonly Token[]): Token[] => [
+  { kind: "paren", symbol: "(" },
+  ...tokens,
+  { kind: "paren", symbol: ")" },
+];
+
+/** `* 100`, for a power of two. */
+const times = (power: number): Token[] => [
+  { kind: "operator", symbol: "*" },
+  { kind: "number", literal: powerOfTen(power) },
+];
+
+/** The power in `* 100`, when that is what stands at `index`. */
+function powerAfter(tokens: readonly Token[], index: number): number | null {
+  const number = tokens[index + 1];
+  return isSymbol(tokens[index], "*") && number?.kind === "number"
+    ? powerWritten(number.literal)
+    : null;
+}
+
+/** One value, or one pair of brackets round everything. */
+function isOneFactor(tokens: readonly Token[]): boolean {
+  if (tokens.length === 1) return true;
+  if (!isSymbol(tokens[0], "(")) return false;
+
+  let depth = 0;
+  return tokens.every((token, index) => {
+    if (isSymbol(token, "(")) depth += 1;
+    if (isSymbol(token, ")")) depth -= 1;
+    return depth > 0 || index === tokens.length - 1;
+  });
 }
 
 function describe(token: Token): string {

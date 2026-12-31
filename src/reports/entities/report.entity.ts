@@ -22,7 +22,7 @@ import { ReportVersion } from "./report-version.entity.js";
  *
  * `report_number` never changes and neither does this row's id. What
  * changes is which version is current, and every previous one stays
- * retrievable with the PDF it was released as (§28).
+ * retrievable with what it said (§28).
  *
  * ## Where its fields come from
  *

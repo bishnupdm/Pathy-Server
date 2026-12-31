@@ -5,10 +5,13 @@ import type { ReportBranch, ReportDocument, ReportSignatoryBlock } from "./repor
  * What one version of a report says and how it looks, as
  * `report_versions.content` holds it (docs/DATABASE.md §28).
  *
- * The whole of it: the PDF is drawn from this and nothing else, so a name, a
- * result, a range or a letterhead changed later cannot reach a report already
- * made. The one thing outside it is the pictures, which are named by file id.
- * That is why a picture a report may name is never deleted when it is replaced.
+ * Every word and figure of a report is drawn from `document`, so a name, a result or
+ * a range changed later cannot reach one already made. Its signatures are named by
+ * file id, which is why a picture a report may name is never deleted when it is
+ * replaced.
+ *
+ * `chrome` is the design it was made in, kept as a record. The PDF is drawn in the
+ * template as it is now (docs/UI_IMPLEMENTATION_PLAN.md §BO).
  *
  * **It is read back years later.** A field added to `ReportDocument` is missing
  * from every report made before it, so the renderer has to manage without.

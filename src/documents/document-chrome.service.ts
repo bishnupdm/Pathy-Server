@@ -21,8 +21,8 @@ import type { DocumentType } from "./document-types.js";
  *
  * Two ways in and one way out.
  *
- * - `forBranch` resolves what applies **now** — a preview, and any document
- *   that carries no stamp.
+ * - `forBranch` resolves what applies **now** — a preview, a report, and any
+ *   document that carries no stamp.
  * - `forVersion` resolves a **stored snapshot** — a bill or a receipt being
  *   re-rendered, which must look the way it looked when it was issued.
  *
@@ -85,11 +85,6 @@ export class DocumentChromeService {
   }
 
   // ------------------------------------------------------------- internals
-
-  /** Inline a snapshot's images: a draft being previewed, or a report's own. */
-  async fromSnapshot(context: TenantContext, snapshot: TemplateSnapshot): Promise<DocumentChrome> {
-    return this.inline(context, snapshot);
-  }
 
   /** Images the editor may need to draw and the chrome does not carry. */
   async spareArtwork(

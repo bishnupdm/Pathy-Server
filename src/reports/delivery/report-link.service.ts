@@ -138,7 +138,7 @@ export class ReportLinkService {
    *
    * Keyed on the digest, never the token: the plaintext exists only in the
    * message the patient received. The join to `report_versions` is what
-   * makes what this token opens what that version was released as —
+   * makes this token open what that version says —
    * so a link minted for version 1 cannot start serving version 2.
    */
   private async resolve(token: string): Promise<Resolved | null> {

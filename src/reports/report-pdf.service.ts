@@ -16,9 +16,10 @@ import { withDates } from "./report-content.js";
  * The PDF of one version of a report: opened in the laboratory, emailed, or
  * followed from a patient's link. All of them ask here.
  *
- * It is drawn from what the version holds each time, and kept nowhere. A
- * version made before versions held their content has its own PDF, and that is
- * what it goes on giving.
+ * What it says is what the version holds. How it looks is the template its branch
+ * prints in now, whenever it was released (the owner's decision, 2026-12-31). It is
+ * drawn each time and kept nowhere. A version made before versions held their content
+ * has its own PDF, and that is what it goes on giving.
  */
 @Injectable()
 export class ReportPdfService {
@@ -33,10 +34,11 @@ export class ReportPdfService {
 
   /** Whoever calls this has already decided that the caller may read it. */
   async ofVersion(context: TenantContext, versionId: string): Promise<Buffer> {
-    const { fileId, content } = await this.repositories
+    const { fileId, content, report } = await this.repositories
       .for(ReportVersion, context)
       .createQueryBuilder("version")
       .addSelect("version.content")
+      .innerJoinAndSelect("version.report", "report")
       .andWhere("version.id = :versionId", { versionId })
       .getOneOrFail();
 
@@ -45,7 +47,7 @@ export class ReportPdfService {
 
     const [document, chrome] = await Promise.all([
       this.documents.inline(context, withDates(content.document)),
-      this.chrome.fromSnapshot(context, content.chrome),
+      this.chrome.forBranch(context, report.branchId, "REPORT"),
     ]);
 
     return this.pdf.render(this.html.render(document, chrome), pdfOptionsFor(chrome));

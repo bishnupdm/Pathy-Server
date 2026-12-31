@@ -422,6 +422,41 @@ describe("a laboratory that signs its own results off", () => {
     expect(blank?.verifiedBy ?? null).toBeNull();
   });
 
+  it("takes the rest of a panel once part of it is signed", async () => {
+    const parameter = (name: string, code: string, displayOrder: number, formula: string | null) =>
+      dataSource.getRepository(TestParameter).save({
+        tenantId: alpha.tenant.id,
+        testId: sugar.id,
+        name,
+        code,
+        dataType: "NUMERIC" as const,
+        unit: "mg/dL",
+        isCalculated: formula !== null,
+        formula,
+        displayOrder,
+      });
+    const later = await parameter("Glucose, post prandial", "GLU-PP", 2, null);
+    const derived = await parameter("Glucose, halved", "GLU-H", 3, "([GLU] / 2)");
+
+    const placed = await order();
+    await receiveSpecimen(placed.id);
+    const line = lineOf(placed);
+    const submit = (testParameterId: string, value: string) =>
+      request(httpServer(app))
+        .post(`/api/v1/order-items/${line}/results/submit`)
+        .set(auth(benchToken))
+        .send({ values: [{ testParameterId, value }] })
+        .expect(200);
+
+    await submit(glucose.id, "96");
+    await submit(later.id, "140");
+
+    // Signed with the first part, and still that signature: one version.
+    const { rows } = await sheetOf(line);
+    expect(rows.every((row) => row.result?.status === "VERIFIED")).toBe(true);
+    expect(rows.find((row) => row.parameter.id === derived.id)?.result?.version).toBe(1);
+  });
+
   it("still refuses to sign a result with no specimen behind it", async () => {
     // Configured as needing a tube, and no tube is ever received. With the
     // specimen guards on, entry is refused — and that refusal has to hold

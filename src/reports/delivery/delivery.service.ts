@@ -385,7 +385,8 @@ export class DeliveryService {
   /** Why nobody here can send it from the laboratory's own WhatsApp, or null. */
   private byHandReason(patient: Patient, consented: boolean): string | null {
     if (this.config.publicBaseUrl === "") {
-      return "Report links are not set up for this deployment. Set PUBLIC_BASE_URL.";
+      // Read at the front desk, so it names no setting. `docs/DEPLOYMENT.md` does.
+      return "Patients have no web address to open their report at. Whoever set up this system can add it.";
     }
     if (patient.phone === null) return "This patient has no phone number on record.";
     if (whatsappNumber(patient.phone) === null) {

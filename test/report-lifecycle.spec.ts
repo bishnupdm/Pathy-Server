@@ -57,6 +57,7 @@ interface ReportRow {
 }
 
 interface ReportDetail {
+  outOfDate: boolean;
   report: ReportRow;
   versions: ReportVersionRow[];
 }
@@ -337,12 +338,22 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       await request(httpServer(app)).get(`/api/v1/reports/${reportId}`).set(auth(t)).expect(200),
     );
 
-  const pdfOf = async (reportId: string, versionId: string, t: string = token) => {
+  const pdfOf = async (reportId: string, versionId: string) => {
     const response = await request(httpServer(app))
       .get(`/api/v1/reports/${reportId}/versions/${versionId}/pdf`)
-      .set(auth(t))
+      .set(auth(token))
       .expect(200);
     return Buffer.from(response.body as Buffer);
+  };
+
+  /** The tests on the only report version there is. */
+  const printedTests = async (): Promise<string[]> => {
+    const rows = await dataSource.query<{ test: string }[]>(
+      `SELECT section->>'testName' AS test
+         FROM "report_versions", jsonb_array_elements("content" #> '{document,sections}') section
+        ORDER BY 1`,
+    );
+    return rows.map((row) => row.test);
   };
 
   /** An order with one verified liver panel, ready to report. */
@@ -728,6 +739,50 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       expect(results.every((row) => row.status === "RELEASED")).toBe(true);
     });
 
+    it("goes out with a test signed after the report was made", async () => {
+      const order = await orderAndReceive([liver.id, glucose.id]);
+      await reportAndVerify(lineFor(order, liver), totalProtein.id, "7.2");
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+      expect(generated.outOfDate).toBe(false);
+      expect((await detailOf(generated.report.id)).outOfDate).toBe(false);
+
+      await reportAndVerify(lineFor(order, glucose), glucoseParameter.id, "5.1");
+      expect((await detailOf(generated.report.id)).outOfDate).toBe(true);
+
+      const released = dataOf<ReportDetail>(await release(generated.report.id));
+      expect(released.outOfDate).toBe(false);
+      expect(released.versions.map((version) => version.versionNumber)).toEqual([1]);
+      expect(await printedTests()).toEqual(["Fasting Glucose", "Liver Panel"]);
+    });
+
+    it("stops when a result is signed while the report is being released", async () => {
+      const order = await orderAndReceive([liver.id, glucose.id]);
+      await reportAndVerify(lineFor(order, liver), totalProtein.id, "7.2");
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+
+      const documents = app.get(ReportDocumentService);
+      const assemble = documents.assemble.bind(documents);
+      const between = vi.spyOn(documents, "assemble").mockImplementationOnce(async (...asked) => {
+        const document = await assemble(...asked);
+        await reportAndVerify(lineFor(order, glucose), glucoseParameter.id, "5.1");
+        return document;
+      });
+      await release(generated.report.id, token, 409);
+      between.mockRestore();
+
+      // Nothing went out, and nothing says that it did.
+      const after = await detailOf(generated.report.id);
+      expect(after.report.status).toBe("GENERATED");
+      expect(after.versions[0]?.releasedAt).toBeNull();
+      const results = await dataSource.query<{ status: string }[]>(
+        `SELECT "status" FROM "results"`,
+      );
+      expect(results.map((row) => row.status)).toEqual(["VERIFIED", "VERIFIED"]);
+
+      await release(generated.report.id);
+      expect(await printedTests()).toEqual(["Fasting Glucose", "Liver Panel"]);
+    });
+
     it("refuses a second release", async () => {
       const order = await verifiedOrder();
       const generated = dataOf<ReportDetail>(await generate(order.id));
@@ -893,9 +948,6 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       expect(before).toContain(PNG.toString("base64"));
 
       await picture(signature).expect(200);
-      await picture(`${branch}/report-identity/letterhead`).expect(200);
-      await send("put", `${branch}/report-identity`).send({ legalName: "New Name" }).expect(200);
-      await send("put", "branding").send({ primaryColor: "#aa0000", phone: "1" }).expect(200);
       for (const change of [
         `UPDATE "patients" SET "first_name" = 'Other', "date_of_birth" = '2020-01-01'`,
         `UPDATE "tests" SET "name" = 'Other test', "method" = 'Other method'`,
@@ -913,10 +965,44 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
 
       const amended = dataOf<ReportDetail>(await amend(generated.report.id, "Everything."));
       const after = await words(amended);
-      for (const word of ["New Name", "Other Kumar", "Other test", "Other signatory", "#aa0000"]) {
+      for (const word of ["Other Kumar", "Other test", "Other signatory"]) {
         expect(after).toContain(word);
         expect(before).not.toContain(word);
       }
+      drawn.mockRestore();
+    });
+
+    /** What it says is held, and how it looks is the laboratory's of now (§BO). */
+    it("is drawn in the template as it is now, whenever it was released", async () => {
+      const html = app.select(ReportsModule).get(ReportHtmlService, { strict: true });
+      const drawn = vi.spyOn(html, "render");
+      const order = await verifiedOrder();
+      const { report } = dataOf<ReportDetail>(await generate(order.id));
+      const released = dataOf<ReportDetail>(await release(report.id));
+      const words = async () => {
+        await pdfOf(report.id, released.versions[0]?.id ?? "");
+        return drawn.mock.results.at(-1)?.value as string;
+      };
+      const before = await words();
+
+      // A new look, and a patient whose name was changed as well.
+      const put = (path: string, body: object) =>
+        request(httpServer(app)).put(`/api/v1/${path}`).set(auth(token)).send(body).expect(200);
+      await put("branding", { primaryColor: "#aa0000", phone: "0674 000000" });
+      await put(`branches/${alpha.branch.id}/report-identity`, { legalName: "New Name" });
+      await dataSource.query(`UPDATE "patients" SET "first_name" = 'Other'`);
+
+      const now = await words();
+      for (const word of ["New Name", "#aa0000", "0674 000000"]) {
+        expect(now).toContain(word);
+        expect(before).not.toContain(word);
+      }
+      expect(now).toContain("Ramesh Kumar");
+      expect(now).not.toContain("Other Kumar");
+
+      // One that a correction replaced is still what it said, in the same new look.
+      await amend(report.id, "Re-read.");
+      expect(await words()).toBe(now);
       drawn.mockRestore();
     });
 
@@ -951,10 +1037,11 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
           mimeType: "application/pdf",
           bytes: Buffer.from("%PDF-1.7 the one the patient has"),
         });
-      await dataSource.query(`UPDATE "report_versions" SET "content" = NULL, "file_id" = $1`, [
-        stored.id,
-      ]);
-      await release(generated.report.id);
+      await dataSource.query(
+        `UPDATE "report_versions" SET "content" = NULL, "file_id" = $1, "released_at" = now()`,
+        [stored.id],
+      );
+      await dataSource.query(`UPDATE "reports" SET "status" = 'RELEASED', "released_at" = now()`);
 
       const pdf = await pdfOf(generated.report.id, versionId);
       expect(pdf.toString()).toBe("%PDF-1.7 the one the patient has");
@@ -962,6 +1049,26 @@ describe.skipIf(CHROMIUM === null)("report lifecycle", () => {
       const amended = dataOf<ReportDetail>(await amend(generated.report.id, "Re-read."));
       expect(amended.versions.map((version) => version.fileId)).toEqual([null, stored.id]);
       expect((await pdfOf(generated.report.id, versionId)).equals(pdf)).toBe(true);
+    });
+
+    it("releases an older one that was still waiting as what the results say now", async () => {
+      const order = await verifiedOrder();
+      const generated = dataOf<ReportDetail>(await generate(order.id));
+      const stored = await app
+        .get(FilesService)
+        .store(systemContext(alpha.tenant.id, [alpha.branch.id]), {
+          entityType: "REPORT",
+          entityId: generated.report.id,
+          mimeType: "application/pdf",
+          bytes: Buffer.from("%PDF-1.7 from before"),
+        });
+      await dataSource.query(`UPDATE "report_versions" SET "content" = NULL, "file_id" = $1`, [
+        stored.id,
+      ]);
+
+      const released = dataOf<ReportDetail>(await release(generated.report.id));
+      expect(released.versions[0]?.fileId).toBeNull();
+      expect(await printedTests()).toEqual(["Liver Panel"]);
     });
 
     it("keeps every prior version retrievable", async () => {

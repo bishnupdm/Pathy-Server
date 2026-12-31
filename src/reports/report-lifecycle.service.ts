@@ -62,6 +62,17 @@ const UNACKNOWLEDGED_CRITICAL = `
      )
 `;
 
+/** The signed results a report of this order would print. */
+const SIGNED_RESULTS = `
+    FROM "order_item_results" r
+    JOIN "order_items" oi
+      ON oi."id" = r."order_item_id" AND oi."tenant_id" = r."tenant_id"
+   WHERE r."tenant_id" = $1
+     AND oi."order_id" = $2
+     AND oi."status" <> 'CANCELLED'
+     AND r."status" IN ('VERIFIED', 'RELEASED')
+`;
+
 /**
  * The report lifecycle (docs/PHASES.md Phase 12.2, docs/DATABASE.md §27,
  * §28).
@@ -76,7 +87,8 @@ const UNACKNOWLEDGED_CRITICAL = `
  * version is a working document, nothing outside the laboratory refers to it,
  * and the same reasoning makes a result draft freely editable.
  *
- * **Release** stamps the version and the report, and moves the results it
+ * **Release** makes the version again, so that nothing signed since is left
+ * off it, stamps the version and the report, and moves the results it
  * printed to `RELEASED` — the status `RESULT_STATUSES` reserved for this
  * phase. It refuses while any critical value on the order is
  * unacknowledged, which is the promise Phase 11.2 made when it built
@@ -138,7 +150,7 @@ export class ReportLifecycleService {
       releasedAt: null,
     });
 
-    return this.dataSource.transaction(async (manager) => {
+    const made = await this.dataSource.transaction(async (manager) => {
       const reports = this.repositories.inTransaction(Report, context, manager);
       const versions = this.repositories.inTransaction(ReportVersion, context, manager);
 
@@ -177,46 +189,42 @@ export class ReportLifecycleService {
       } else {
         // The unreleased version is a working document. Making it again
         // keeps its number: nothing outside the laboratory has seen it.
-        await versions.update(
-          { id: superseded.id },
-          { content, fileId: null, generatedAt: new Date(), createdBy: context.userId },
-        );
-        // One made before versions held their content had a PDF. Inside the
-        // transaction, or the delete sees it still referenced.
-        if (superseded.fileId !== null) {
-          await this.files.remove(context, superseded.fileId, manager);
-        }
+        await this.settle(manager, context, superseded, { content, createdBy: context.userId });
       }
 
       return this.detail(context, report.id, manager);
     });
+
+    await this.forgetPdf(context, existing?.currentVersion);
+    return made;
   }
 
   /**
-   * Release the current version to the patient.
+   * Release the current version to the patient, saying what the results say now.
+   *
+   * It is made again first, exactly as `generate` makes it. One made earlier
+   * would go out without a test signed since, and `markResultsReleased` would
+   * still call that test's results released.
    *
    * Refuses an unacknowledged critical value: Phase 11.2 built
    * `critical_value_acknowledgements` on the promise that a report carrying
    * one could not be released, and this is where that promise is kept.
    */
   async release(context: TenantContext, reportId: string): Promise<ReportDetailView> {
-    return this.dataSource.transaction(async (manager) => {
-      const reports = this.repositories.inTransaction(Report, context, manager);
+    const held = await this.load(context, reportId);
+    this.assertReleasable(held);
+
+    const { manager: outside } = this.dataSource;
+    const signed = await this.signedOn(outside, context, held.orderId);
+    const content = await this.contentFor(context, held.orderId, {
+      number: held.reportNumber,
+      version: held.currentVersion?.versionNumber ?? 1,
+      releasedAt: null,
+    });
+
+    const released = await this.dataSource.transaction(async (manager) => {
       const report = await this.load(context, reportId, manager);
-
-      if (report.status === "RELEASED") {
-        throw new ConflictException({
-          code: ApiErrorCode.CONFLICT,
-          message: `Report ${report.reportNumber} has already been released.`,
-        });
-      }
-
-      if (report.currentVersionId === null) {
-        throw new ConflictException({
-          code: ApiErrorCode.CONFLICT,
-          message: "This report has no generated version to release.",
-        });
-      }
+      const current = this.assertReleasable(report);
 
       await this.assertCriticalValuesAcknowledged(manager, context, report.orderId);
 
@@ -224,28 +232,29 @@ export class ReportLifecycleService {
 
       // Conditional on the status the caller was shown, so two people
       // releasing one report at once cannot both succeed.
-      const released = await reports.update(
-        { id: report.id, status: In(AWAITING_RELEASE) },
-        { status: "RELEASED" as const, releasedAt: at },
-      );
+      const { affected } = await this.repositories
+        .inTransaction(Report, context, manager)
+        .update(
+          { id: report.id, status: In(AWAITING_RELEASE) },
+          { status: "RELEASED" as const, releasedAt: at },
+        );
 
-      if (released.affected === 0) {
-        throw new ConflictException({
-          code: ApiErrorCode.CONFLICT,
-          message:
-            "This report has been changed by someone else since you loaded it. " +
-            "Reload and try again.",
-        });
-      }
+      if (affected === 0) throw this.changedMeanwhile();
 
-      await this.repositories
-        .inTransaction(ReportVersion, context, manager)
-        .update({ id: report.currentVersionId }, { releasedAt: at });
-
+      await this.settle(manager, context, current, { content, generatedAt: at, releasedAt: at });
       await this.markResultsReleased(manager, context, report.orderId);
+
+      // Asked after they are marked, so a result signed while the report was
+      // being made is either on it or stops it.
+      if ((await this.signedOn(manager, context, report.orderId)) !== signed) {
+        throw this.changedMeanwhile();
+      }
 
       return this.detail(context, report.id, manager);
     });
+
+    await this.forgetPdf(context, held.currentVersion);
+    return released;
   }
 
   /**
@@ -300,14 +309,7 @@ export class ReportLifecycleService {
         { status: "AMENDED" as const, releasedAt: null, currentVersionId: created.id },
       );
 
-      if (amended.affected === 0) {
-        throw new ConflictException({
-          code: ApiErrorCode.CONFLICT,
-          message:
-            "This report has been changed by someone else since you loaded it. " +
-            "Reload and try again.",
-        });
-      }
+      if (amended.affected === 0) throw this.changedMeanwhile();
 
       // A delivery that has already gone out stays exactly as it is — the
       // patient holds that document and pretending otherwise would be a
@@ -388,7 +390,19 @@ export class ReportLifecycleService {
         : this.repositories.for(ReportVersion, context)
     ).find({ where: { reportId }, order: { versionNumber: "DESC" } });
 
-    return { report: reportView(report), versions };
+    return {
+      report: reportView(report),
+      versions,
+      outOfDate:
+        report.status !== "RELEASED" &&
+        report.currentVersionId !== null &&
+        (await this.signedSince(
+          manager ?? this.dataSource.manager,
+          context,
+          report.orderId,
+          report.currentVersionId,
+        )),
+    };
   }
 
   /** The report for an order, or null where none has been generated. */
@@ -400,8 +414,8 @@ export class ReportLifecycleService {
   }
 
   /**
-   * The PDF of one version, and never of any other: what the laboratory
-   * opens is what the patient was sent.
+   * The PDF of one version, and never of any other: what it says is what the
+   * patient was sent.
    */
   async versionPdf(
     context: TenantContext,
@@ -456,10 +470,8 @@ export class ReportLifecycleService {
       });
     }
 
-    // The design in force now, whole. Not the `template_version_id` an invoice
-    // carries: changing the laboratory's logo, address or colours makes no new
-    // version of a design, so a report naming one could print older letterhead
-    // than the preview somebody approved.
+    // The design in force now, whole, for the record of what it was made in. The PDF
+    // is drawn in the design of the day it is asked for (`ReportPdfService`).
     const order = await this.order(context, orderId);
     const chrome = await this.chrome.snapshotFor(context, order.branchId, "REPORT");
 
@@ -484,6 +496,94 @@ export class ReportLifecycleService {
     return this.repositories
       .for(Report, context)
       .findOne({ where: { orderId }, relations: { currentVersion: true } });
+  }
+
+  /** Its unreleased version, or why there is none to release. */
+  private assertReleasable(report: Report): ReportVersion {
+    if (report.status === "RELEASED") {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: `Report ${report.reportNumber} has already been released.`,
+      });
+    }
+
+    if (!report.currentVersion) {
+      throw new ConflictException({
+        code: ApiErrorCode.CONFLICT,
+        message: "This report has no generated version to release.",
+      });
+    }
+
+    return report.currentVersion;
+  }
+
+  private changedMeanwhile(): ConflictException {
+    return new ConflictException({
+      code: ApiErrorCode.CONFLICT,
+      message:
+        "This report has been changed by someone else since you loaded it. " +
+        "Reload and try again.",
+    });
+  }
+
+  /** Writes what an unreleased version says, in place of what it said. */
+  private async settle(
+    manager: EntityManager,
+    context: TenantContext,
+    version: ReportVersion,
+    change: Partial<Pick<ReportVersion, "content" | "createdBy" | "generatedAt" | "releasedAt">>,
+  ): Promise<void> {
+    await this.repositories
+      .inTransaction(ReportVersion, context, manager)
+      .update({ id: version.id }, { generatedAt: new Date(), ...change, fileId: null });
+  }
+
+  /**
+   * Removes the PDF of a version made before versions held their content, now
+   * that `settle` has replaced it.
+   *
+   * Once that is saved, and never inside it: the store has a connection of its
+   * own, and where there is only one the two would wait for each other for ever.
+   */
+  private async forgetPdf(
+    context: TenantContext,
+    version: ReportVersion | null | undefined,
+  ): Promise<void> {
+    if (version?.fileId) await this.files.remove(context, version.fileId);
+  }
+
+  /** Which signatures an order's report rests on. It differs once any of them does. */
+  private async signedOn(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+  ): Promise<string> {
+    const [row] = await manager.query<{ signed: string }[]>(
+      `SELECT concat_ws(' ', count(*), max(r."verified_at")) AS signed ${SIGNED_RESULTS}`,
+      [context.tenantId, orderId],
+    );
+    return row?.signed ?? "";
+  }
+
+  /** Whether a result has been signed since this version was made. */
+  private async signedSince(
+    manager: EntityManager,
+    context: TenantContext,
+    orderId: string,
+    versionId: string,
+  ): Promise<boolean> {
+    const rows = await manager.query<unknown[]>(
+      `
+        SELECT 1 ${SIGNED_RESULTS}
+           AND r."verified_at" > (
+             SELECT v."generated_at" FROM "report_versions" v
+              WHERE v."tenant_id" = $1 AND v."id" = $3
+           )
+         LIMIT 1
+      `,
+      [context.tenantId, orderId, versionId],
+    );
+    return rows.length > 0;
   }
 
   /** Another laboratory's report is a 404, never a 403. */

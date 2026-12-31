@@ -19,11 +19,11 @@ import type { ReportContent } from "../report-content.js";
  *
  * ## What it says is the record, and the PDF is drawn from it
  *
- * `content` holds everything the document says and how it looks, settled when
- * the version was made. The PDF is drawn from that each time it is asked for
- * and kept nowhere, so a result, a name or a letterhead changed since cannot
- * reach it. What can move is the drawing: a later change to the layout code
- * reaches old reports as well, and never their words or figures.
+ * `content` holds everything the document says, settled when the version was made.
+ * The PDF is drawn from that each time it is asked for and kept nowhere, so a result
+ * or a name changed since cannot reach it. What can move is the drawing: it is in the
+ * branch's template as it is now, and a later change to the layout code reaches old
+ * reports as well. Neither changes a word or a figure the version holds.
  *
  * A version made before `content` existed has `file_id`, its own PDF, and goes
  * on giving that. A CHECK allows one or the other.
