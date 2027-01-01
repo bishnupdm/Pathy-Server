@@ -12,6 +12,7 @@ import {
   chromeWatermarkHtml,
 } from "../documents/document-chrome.html.js";
 import type { ChromeBody, DocumentChrome } from "../documents/document-chrome.js";
+import { TEXT_BLOCK_MAX_PX, TEXT_SIZE_PX } from "../documents/document-types.js";
 
 import type { ResultFlag } from "../database/entities/status.js";
 import type {
@@ -108,7 +109,7 @@ export class ReportHtmlService {
 <head>
 <meta charset="utf-8" />
 <title>${escape(document.patient.name)} — ${escape(document.order.number)}</title>
-<style>${STYLES}${chrome === undefined ? "" : chromeCss(chrome)}</style>
+<style>${STYLES}${chrome === undefined ? "" : chromeCss(chrome)}${textSizeCss(chrome)}</style>
 </head>
 <body>
 ${document.watermark === null ? "" : `<div class="watermark">${escape(document.watermark)}</div>`}
@@ -489,6 +490,21 @@ ${culture.note === null ? "" : `<p class="note">${paragraphs(culture.note)}</p>`
   }
 }
 
+/**
+ * What `text` multiplies by. A template from before there was a choice has none.
+ * The patient's block stops growing where its columns would meet.
+ */
+function textSizeCss(chrome?: DocumentChrome): string {
+  if (chrome === undefined) return "";
+  const size = chrome.body.textSizePx ?? TEXT_SIZE_PX.usual;
+  const block = Math.min(size, TEXT_BLOCK_MAX_PX[chrome.page.size]);
+
+  return `
+  :root { --report-text: ${String(size / TEXT_SIZE_PX.usual)}; }
+  .parties { --report-text: ${String(block / TEXT_SIZE_PX.usual)}; }
+`;
+}
+
 /** One label-and-value pair in the parties block. */
 function field(label: string, value: string): string {
   return `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`;
@@ -574,6 +590,13 @@ function titleCase(value: string): string {
 }
 
 /**
+ * A size that follows the template's text size
+ * (docs/UI_IMPLEMENTATION_PLAN.md §BQ). Everything the report itself says is
+ * set through this, and `.report-sheet` in `globals.css` mirrors it.
+ */
+const text = (points: number): string => `calc(${String(points)}pt * var(--report-text, 1))`;
+
+/**
  * The document stylesheet.
  *
  * Millimetres, because the output is A4 and a report's margins are a
@@ -588,7 +611,7 @@ const STYLES = `
   body {
     margin: 0;
     font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-    font-size: 9.5pt;
+    font-size: ${text(9.5)};
     line-height: 1.45;
     color: #16181d;
   }
@@ -606,6 +629,8 @@ const STYLES = `
     z-index: 0;
   }
   header, section, footer { position: relative; z-index: 1; }
+  /* The template's head and foot do not follow the text size. */
+  .doc-band { font-size: 9.5pt; }
   .letterhead {
     display: flex;
     justify-content: space-between;
@@ -630,23 +655,26 @@ const STYLES = `
     margin: 4mm 0 6mm;
     padding-bottom: 3mm;
     border-bottom: 0.2mm solid #c9ccd4;
+    font-size: ${text(9.5)};
   }
   .parties dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.5mm 4mm; align-content: start; align-items: baseline; }
   .parties .stamps { display: flex; flex-direction: column; align-items: flex-end; gap: 1mm; }
   /* Smaller type on the same lines, so the rows run level across. */
-  .parties .stamps dl { font-size: 8pt; line-height: 13.775pt; gap: 0.5mm 3mm; }
+  .parties .stamps dl { font-size: ${text(8)}; line-height: ${text(13.775)}; gap: 0.5mm 3mm; }
   .parties .stamps dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
   /* Out by its own white edge, so the bars line up with the labels
      and the page's edge. With its margins it is two rows tall. */
-  .barcode { width: 42mm; height: 9mm; display: block; margin: 0.8mm -3mm 0.92mm; }
+  .barcode { width: 42mm; height: calc(${text(27.55)} - 0.719mm); display: block; margin: 0.8mm -3mm 0.92mm; }
   .parties dl div { display: contents; }
-  .parties dt { margin: 0; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
+  /* In larger text, a little less than its line, or it makes its row taller
+     than the one beside it. */
+  .parties dt { margin: 0 0 calc(2pt * (1 - max(var(--report-text, 1), 1))); font-size: ${text(8)}; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; }
   .parties dd { margin: 0; font-weight: 600; }
   /* The report number and its version are one fact and read as one line. */
   .parties .issue dd { white-space: nowrap; }
   .department {
     margin: 6mm 0 2mm;
-    font-size: 10pt;
+    font-size: ${text(10)};
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.12em;
@@ -659,27 +687,27 @@ const STYLES = `
   .department:first-child { margin-top: 0; }
   .test { margin-bottom: 7mm; break-inside: auto; }
   .test-head { display: flex; align-items: baseline; gap: 4mm; border-bottom: 0.2mm solid #c9ccd4; }
-  .test-head h3 { margin: 0 0 1.5mm; font-size: 11pt; }
+  .test-head h3 { margin: 0 0 1.5mm; font-size: ${text(11)}; }
   .unverified {
-    font-size: 8pt;
+    font-size: ${text(8)};
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: #9a3412;
   }
   .awaiting {
-    font-size: 8pt;
+    font-size: ${text(8)};
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: #6b7280;
   }
-  .method, .specimen { margin: 1mm 0; font-size: 8.5pt; color: #4a4f5a; }
+  .method, .specimen { margin: 1mm 0; font-size: ${text(8.5)}; color: #4a4f5a; }
   table.values { width: 100%; border-collapse: collapse; margin-top: 2mm; }
   table.values thead { display: table-header-group; }
   table.values th {
     text-align: left;
-    font-size: 8pt;
+    font-size: ${text(8)};
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: #6b7280;
@@ -691,13 +719,13 @@ const STYLES = `
   table.values tbody tr + tr td { border-top: 0.15mm solid #e5e7eb; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .abnormal { font-weight: 700; }
-  .flag { font-size: 8pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .flag { font-size: ${text(8)}; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
   .isolate { margin-top: 4mm; break-inside: avoid; }
-  .isolate h4 { margin: 0 0 1mm; font-size: 10pt; }
+  .isolate h4 { margin: 0 0 1mm; font-size: ${text(10)}; }
   .prose { margin-top: 4mm; break-inside: avoid-page; }
   .prose h4 {
     margin: 0 0 1mm;
-    font-size: 8.5pt;
+    font-size: ${text(8.5)};
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: #6b7280;
@@ -705,25 +733,25 @@ const STYLES = `
   .prose p { margin: 0 0 2mm; text-align: justify; }
   .attribution {
     margin: 2mm 0 0;
-    font-size: 8pt;
+    font-size: ${text(8)};
     color: #4a4f5a;
     border-top: 0.15mm solid #e5e7eb;
     padding-top: 1mm;
   }
-  .note { margin-top: 2mm; font-size: 8.5pt; color: #4a4f5a; }
+  .note { margin-top: 2mm; font-size: ${text(8.5)}; color: #4a4f5a; }
   .note p { margin: 0 0 1.5mm; }
   .interim {
     margin: 3mm 0 0;
     padding: 1.5mm 2.5mm;
     border: 1px solid #d97706;
-    font-size: 9pt;
+    font-size: ${text(9)};
     break-inside: avoid;
   }
   .empty { color: #6b7280; font-style: italic; }
   .end {
     margin: 6mm 0 0;
     text-align: center;
-    font-size: 8.5pt;
+    font-size: ${text(8.5)};
     letter-spacing: 0.08em;
     color: #6b7280;
   }
@@ -737,7 +765,7 @@ const STYLES = `
   .signature { flex: 1; break-inside: avoid; }
   .signature img { max-height: 16mm; max-width: 50mm; display: block; margin-bottom: 1mm; }
   .signature .rule { height: 16mm; border-bottom: 0.2mm solid #16181d; margin-bottom: 1mm; }
-  .signature p { margin: 0; font-size: 8.5pt; color: #4a4f5a; }
-  .signature .name { font-weight: 700; font-size: 9.5pt; color: #16181d; }
+  .signature p { margin: 0; font-size: ${text(8.5)}; color: #4a4f5a; }
+  .signature .name { font-weight: 700; font-size: ${text(9.5)}; color: #16181d; }
   footer.note { margin-top: 8mm; padding-top: 3mm; border-top: 0.2mm solid #c9ccd4; }
 `;

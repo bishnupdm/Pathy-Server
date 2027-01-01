@@ -25,7 +25,7 @@ import type {
   PageSize,
 } from "./document-types.js";
 import { DocumentTemplateVersion } from "./entities/document-template-version.entity.js";
-import { FONT_STACKS } from "./document-types.js";
+import { FONT_STACKS, TEXT_SIZE_PX } from "./document-types.js";
 import type { ContactGlyph } from "./curve-theme.js";
 import { DocumentTemplate } from "./entities/document-template.entity.js";
 import type { UpdateDocumentTemplateDto } from "./dto/document-template.dto.js";
@@ -103,6 +103,7 @@ export interface DocumentTemplateView extends Omit<
   | "headerHeightMm"
   | "footerHeightMm"
   | "signatureHeightMm"
+  | "textSizePx"
 > {
   marginTopMm: number;
   marginRightMm: number;
@@ -113,6 +114,7 @@ export interface DocumentTemplateView extends Omit<
   headerHeightMm: number;
   footerHeightMm: number;
   signatureHeightMm: number;
+  textSizePx: number;
   /** True when this row is a branch's override rather than the default. */
   isOverride: boolean;
   /** The version in force. Null only before the first has been written. */
@@ -706,6 +708,9 @@ export class DocumentTemplatesService {
       showWatermark: template.showBodyWatermark,
       showReferringDoctor: template.showReferringDoctor,
       showPatientContact: template.showPatientContact,
+      // Only where it is read: a new key in a bill's snapshot would make every
+      // stored one look out of date.
+      ...(template.documentType === "REPORT" ? { textSizePx: Number(template.textSizePx) } : {}),
       showUnits: template.showUnits,
       showReferenceRanges: template.showReferenceRanges,
       showAbnormalFlags: template.showAbnormalFlags,
@@ -884,6 +889,7 @@ export class DocumentTemplatesService {
       showBodyWatermark: false,
       showReferringDoctor: true,
       showPatientContact: false,
+      textSizePx: TEXT_SIZE_PX.usual.toFixed(1),
       showUnits: true,
       showReferenceRanges: true,
       showAbnormalFlags: true,
@@ -906,10 +912,10 @@ export class DocumentTemplatesService {
   private changesFrom(dto: UpdateDocumentTemplateDto): Partial<DocumentTemplate> {
     const changes: Partial<DocumentTemplate> = {};
 
-    // Millimetres are stored as NUMERIC and TypeORM wants a string. This is
+    // Measurements are stored as NUMERIC and TypeORM wants a string. This is
     // page geometry rather than money, so `toFixed` is the formatting of a
     // measurement, not arithmetic on an amount.
-    const millimetres = new Set([
+    const measurements = new Set([
       "marginTopMm",
       "marginRightMm",
       "marginBottomMm",
@@ -919,6 +925,7 @@ export class DocumentTemplatesService {
       "headerHeightMm",
       "footerHeightMm",
       "signatureHeightMm",
+      "textSizePx",
     ]);
 
     for (const [key, value] of Object.entries(dto)) {
@@ -927,7 +934,7 @@ export class DocumentTemplatesService {
       // declare — the DTO's field names are the entity's by construction,
       // and a per-field mapping of fifty-eight columns would be fifty-eight
       // chances to mistype one.
-      (changes as Record<string, unknown>)[key] = millimetres.has(key)
+      (changes as Record<string, unknown>)[key] = measurements.has(key)
         ? (value as number).toFixed(1)
         : value;
     }
@@ -1009,6 +1016,7 @@ export class DocumentTemplatesService {
       headerHeightMm: Number(template.headerHeightMm),
       footerHeightMm: Number(template.footerHeightMm),
       signatureHeightMm: Number(template.signatureHeightMm),
+      textSizePx: Number(template.textSizePx),
       isOverride: template.branchId !== null,
       currentVersionNumber: latest?.versionNumber ?? null,
     };

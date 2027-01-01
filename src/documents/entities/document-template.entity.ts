@@ -255,6 +255,10 @@ export class DocumentTemplate extends BaseEntity {
   showPatientContact!: boolean;
 
   // Report
+  /** The size the results print in. The head and the foot do not follow it. */
+  @Column({ name: "text_size_px", type: "numeric", precision: 4, scale: 1, default: 12.7 })
+  textSizePx!: string;
+
   @Column({ name: "show_units", type: "boolean", default: true })
   showUnits!: boolean;
 

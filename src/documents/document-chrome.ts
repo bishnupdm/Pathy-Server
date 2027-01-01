@@ -150,6 +150,8 @@ export interface ChromeBody {
   showWatermark: boolean;
   showReferringDoctor: boolean;
   showPatientContact: boolean;
+  /** The report's alone. Absent from a bill, and from versions stored before it. */
+  textSizePx?: number;
   showUnits: boolean;
   showReferenceRanges: boolean;
   showAbnormalFlags: boolean;

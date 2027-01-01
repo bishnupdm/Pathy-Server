@@ -14,6 +14,7 @@ import { BillDocumentService } from "../src/billing/document/bill-document.servi
 import { BillHtmlService } from "../src/billing/document/bill-html.service.js";
 import { SampleType } from "../src/master-data/entities/sample-type.entity.js";
 import { Test as LabTest } from "../src/master-data/entities/test.entity.js";
+import type { DocumentChrome } from "../src/documents/document-chrome.js";
 import { DocumentChromeService } from "../src/documents/document-chrome.service.js";
 import {
   chromeCss,
@@ -23,6 +24,8 @@ import {
   pdfOptionsFor,
 } from "../src/documents/document-chrome.html.js";
 import { probeImage } from "../src/files/image-probe.js";
+import type { ReportDocument } from "../src/reports/report-document.js";
+import { ReportHtmlService } from "../src/reports/report-html.service.js";
 import {
   createTestingApp,
   dataOf,
@@ -43,6 +46,7 @@ interface TemplateRow {
   name: string;
   status: string;
   pageSize: string;
+  textSizePx: number;
   headerMode: string;
   headerFileId: string | null;
   headerHeightMm: number;
@@ -745,6 +749,90 @@ describe("document templates", () => {
   });
 
   // ----------------------------------------------- historical preservation
+
+  /** docs/UI_IMPLEMENTATION_PLAN.md §BQ. */
+  describe("the report's text size", () => {
+    const save = (body: object) =>
+      request(httpServer(app)).put("/api/v1/document-templates/REPORT").set(auth(token)).send(body);
+
+    const resolved = (type: "REPORT" | "INVOICE" | "RECEIPT" = "REPORT") =>
+      chromes.forBranch(alpha.context, alpha.branch.id, type);
+
+    /** The size the results print in, and the patient's block. */
+    const printed = async (chrome?: DocumentChrome) => {
+      const html = new ReportHtmlService().render(
+        {
+          branch: { name: "Alpha", footer: null },
+          patient: { name: "Ananya", code: "P1", gender: "FEMALE", age: "34 y" },
+          order: { number: "2600001", priority: "ROUTINE", referringDoctor: null },
+          report: null,
+          timeline: { registeredAt: null, collectedAt: null, receivedAt: null, reportedAt: null },
+          awaiting: [],
+          sections: [],
+          signatories: [],
+          watermark: null,
+        } as unknown as ReportDocument,
+        chrome ?? (await resolved()),
+      );
+      const scales = [...html.matchAll(/(?::root|\.parties) \{ --report-text: ([\d.]+)/g)];
+      return scales.map((match) => Number((Number(match[1]) * 12.7).toFixed(1)));
+    };
+
+    it("starts at what it always was, prints at the size typed, and goes back on reset", async () => {
+      expect((await resolved()).body.textSizePx).toBe(12.7);
+      expect(await printed()).toEqual([12.7, 12.7]);
+
+      const saved = dataOf<TemplateRow>(await save({ textSizePx: 14.5 }).expect(200));
+      expect(saved.textSizePx).toBe(14.5);
+      expect(await printed()).toEqual([14.5, 14.5]);
+
+      const reset = await request(httpServer(app))
+        .post("/api/v1/document-templates/REPORT/reset")
+        .set(auth(token))
+        .expect(200);
+      expect(dataOf<TemplateRow>(reset).textSizePx).toBe(12.7);
+    });
+
+    it("stops the patient's block where its columns would meet", async () => {
+      await save({ textSizePx: 18 }).expect(200);
+      expect(await printed()).toEqual([18, 16]);
+
+      await save({ pageSize: "A5" }).expect(200);
+      expect(await printed()).toEqual([18, 12.7]);
+
+      await save({ textSizePx: 11 }).expect(200);
+      expect(await printed()).toEqual([11, 11]);
+    });
+
+    it("draws a template from before there was a choice as it was", async () => {
+      const chrome = await resolved();
+      const body = { ...chrome.body };
+      delete body.textSizePx;
+      expect(await printed({ ...chrome, body })).toEqual([12.7, 12.7]);
+    });
+
+    it("refuses a size that would not fit, here and in the database", async () => {
+      await save({ textSizePx: 9.5 }).expect(400);
+      await save({ textSizePx: 19 }).expect(400);
+      await save({}).expect(200);
+      await expect(
+        dataSource.query(`UPDATE "document_templates" SET "text_size_px" = 19`),
+      ).rejects.toThrow("ck_document_templates_text_size");
+    });
+
+    it("goes to a branch that starts from the laboratory's design", async () => {
+      await save({ textSizePx: 14 }).expect(200);
+      const own = await request(httpServer(app))
+        .post(`/api/v1/document-templates/REPORT/override?branchId=${alpha.branch.id}`)
+        .set(auth(token));
+      expect(dataOf<TemplateRow>(own).textSizePx).toBe(14);
+    });
+
+    it("says nothing of it on a bill, so a bill's stored design still matches", async () => {
+      expect((await resolved("INVOICE")).body).not.toHaveProperty("textSizePx");
+      expect((await resolved("RECEIPT")).body).not.toHaveProperty("textSizePx");
+    });
+  });
 
   describe("historical preservation", () => {
     it("pins an invoice to the template version it was raised under", async () => {

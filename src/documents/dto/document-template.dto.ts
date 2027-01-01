@@ -27,6 +27,7 @@ import {
   LETTERHEAD_SPACE_MM,
   MARGIN_MM,
   PAGE_SIZES,
+  TEXT_SIZE_PX,
 } from "../document-types.js";
 import type {
   Alignment,
@@ -220,6 +221,13 @@ export class UpdateDocumentTemplateDto {
   @IsOptional() @IsBoolean() showReferringDoctor?: boolean;
 
   @IsOptional() @IsBoolean() showPatientContact?: boolean;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 1 })
+  @Min(TEXT_SIZE_PX.min)
+  @Max(TEXT_SIZE_PX.max)
+  textSizePx?: number;
 
   @IsOptional() @IsBoolean() showUnits?: boolean;
 

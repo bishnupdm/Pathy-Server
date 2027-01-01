@@ -82,6 +82,24 @@ export const PAGE_SIZES = ["A4", "A5"] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
 
 /**
+ * The size a report's results print in, in pixels. Its other sizes, such as the
+ * headings, move with it. The head and the foot do not: they are fitted to bands
+ * measured in millimetres.
+ *
+ * `usual` is what every report was before there was a choice: 9.5pt.
+ */
+export const TEXT_SIZE_PX = { min: 10, max: 18, usual: 12.7 } as const;
+
+/**
+ * Where the patient's block stops growing. Its three columns fill an A5 page
+ * already, and past 16px on A4 a long name prints over the dates.
+ *
+ * Both are mirrored in the browser's `features/document-templates/types.ts`,
+ * under test.
+ */
+export const TEXT_BLOCK_MAX_PX = { A4: 16, A5: 12.7 } as const;
+
+/**
  * The fonts a document may be set in.
  *
  * A closed list, and every one of them is a stack of families that are
